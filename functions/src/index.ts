@@ -77,6 +77,7 @@ interface PooledPhoto {
   url: string;
   sharpness: number;
   takenByName: string;
+  isDetail?: boolean;
 }
 
 async function loadMemberHouseDistance(params: {
@@ -548,7 +549,12 @@ export const submitOrMergeTreasure = onCall(
         const url = typeof item.url === 'string' ? item.url.trim() : '';
         if (!url) continue;
         const sharpness = Math.max(0, Math.min(100, Number(item.sharpness) || 0));
-        incomingPhotos.push({ url, sharpness, takenByName: user.displayName });
+        incomingPhotos.push({
+          url,
+          sharpness,
+          takenByName: user.displayName,
+          ...(item.isDetail === true ? { isDetail: true } : {}),
+        });
       }
     } else if (typeof treasure.heroPhotoUrl === 'string' && treasure.heroPhotoUrl.trim().length > 0) {
       incomingPhotos.push({
@@ -582,6 +588,7 @@ export const submitOrMergeTreasure = onCall(
                 url: String(p.url),
                 sharpness: Math.max(0, Math.min(100, Number(p.sharpness) || 0)),
                 takenByName: String(p.takenByName ?? existing.discoveredByName ?? 'Family Member'),
+                ...(p.isDetail === true ? { isDetail: true } : {}),
               }))
           : [];
 
@@ -603,7 +610,7 @@ export const submitOrMergeTreasure = onCall(
         const bestPhoto = kept[0];
         const keptAdditional = kept.slice(1);
         const droppedUrls = dropped.map((p) => p.url);
-        const shouldPromotePhoto = Boolean(bestPhoto && bestPhoto.sharpness > existingSharpness);
+        const shouldPromotePhoto = Boolean(bestPhoto && bestPhoto.url !== existing.heroPhotoUrl);
 
         const contributors: Array<{ uid: string; name: string; contributedAt: string; note: string }> =
           Array.isArray(existing.contributors) ? [...existing.contributors] : [];

@@ -213,6 +213,30 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
     expect(filtered.dropped.map((p) => p.url)).toEqual(['transition-blur.jpg']);
   });
 
+  it('keeps an overview ceramic photo as hero even when the bottom stamp close-up scores sharper', () => {
+    const filtered = filterSharpPhotoSet([
+      { url: 'gravy-boat-front.jpg', sharpness: 48.2, isDetail: false },
+      { url: 'gravy-boat-stamp.jpg', sharpness: 54.5, isDetail: true },
+    ]);
+    expect(filtered.kept.map((p) => p.url)).toEqual([
+      'gravy-boat-front.jpg',
+      'gravy-boat-stamp.jpg',
+    ]);
+    expect(filtered.dropped).toEqual([]);
+  });
+
+  it('keeps a sharp detail stamp even when it scores >12 points below a high-detail textured overview', () => {
+    const filtered = filterSharpPhotoSet([
+      { url: 'gravy-boat-front.jpg', sharpness: 78.0, isDetail: false },
+      { url: 'gravy-boat-stamp.jpg', sharpness: 54.5, isDetail: true },
+    ]);
+    expect(filtered.kept.map((p) => p.url)).toEqual([
+      'gravy-boat-front.jpg',
+      'gravy-boat-stamp.jpg',
+    ]);
+    expect(filtered.dropped).toEqual([]);
+  });
+
   it('uses Flash-Lite, Helium, and Neon as the default Gemini cascade models', () => {
     expect(DEFAULT_MODEL_NAMES).toEqual({
       stage1Scout: 'gemini-3.5-flash-lite',

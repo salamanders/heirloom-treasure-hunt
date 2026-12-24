@@ -288,7 +288,9 @@ export function CameraHuntView({
   const lastAccelMagRef = useRef<number | null>(null);
   const latestAccelDeltaRef = useRef<number>(0);
 
-  const capturedPhotosRef = useRef<Array<{ dataUrl: string; sharpness: number }>>([]);
+  const capturedPhotosRef = useRef<
+    Array<{ dataUrl: string; sharpness: number; isDetail?: boolean }>
+  >([]);
   const guidingCloserStartedAtRef = useRef<number>(0);
   const closerBaselineCapturedRef = useRef<boolean>(false);
   const closerBaselineHashRef = useRef<string>('');
@@ -521,13 +523,13 @@ export function CameraHuntView({
     [resetWatchdog]
   );
 
-  // Check 150m house proximity before allowing scanning or saving treasures.
+  // Check 150m house proximity once per house mount before allowing scanning or saving treasures.
   useEffect(() => {
     let active = true;
     (async () => {
       try {
         const coords = await requestBrowserCoordinates();
-        const check = await checkScanProximity(house, coords);
+        const check = await checkScanProximity({ houseId: house.houseId }, coords);
         if (!active) return;
         setProximityDistance(check.distanceMeters);
         if (!check.allowed) {
@@ -537,15 +539,20 @@ export function CameraHuntView({
           setGuidanceText(
             `You are about ${check.distanceMeters} meters from ${house.nickname}. Scanning new items only works within 150 meters of the house, so nobody can peek at a neighbor's things.`
           );
-        } else if (stage === 'outside-house-blocked') {
-          setStage('scouting');
-          setGuidanceHeading('Back Inside the Family House');
-          setGuidanceText('Location confirmed. Ready to look around for treasures.');
-          resetWatchdog();
+        } else {
+          setStage((prev) => {
+            if (prev === 'outside-house-blocked') {
+              setGuidanceHeading('Back Inside the Family House');
+              setGuidanceText('Location confirmed. Ready to look around for treasures.');
+              resetWatchdog();
+              return 'scouting';
+            }
+            return prev;
+          });
         }
       } catch (err) {
         if (!active) return;
-        logClientError('scan_proximity_check', err, { houseId: house.houseId, stage });
+        logClientError('scan_proximity_check', err, { houseId: house.houseId });
         setErrorBanner(
           err instanceof Error ? err.message : 'Could not verify distance from the house.'
         );
@@ -554,7 +561,7 @@ export function CameraHuntView({
     return () => {
       active = false;
     };
-  }, [clearOverlayAndTracker, house, resetWatchdog, stage]);
+  }, [clearOverlayAndTracker, house.houseId, house.nickname, resetWatchdog]);
 
   // Manage live rear camera stream ONCE for the lifetime of CameraHuntView.
   // Because <video> stays mounted across stage changes, srcObject is never lost.
@@ -625,7 +632,7 @@ export function CameraHuntView({
     async (
       targetTitle: string,
       preliminarySummary: string,
-      photos: Array<{ dataUrl: string; sharpness: number }>,
+      photos: Array<{ dataUrl: string; sharpness: number; isDetail?: boolean }>,
       matchedId: string | null,
       tokenOverride?: number
     ) => {
@@ -717,7 +724,7 @@ export function CameraHuntView({
           firstSharpness = clean.sharpness;
         } else if (candidate.cropDataUrl) {
           firstUrl = candidate.cropDataUrl;
-          firstSharpness = 0;
+          firstSharpness = 50;
         }
       }
 
@@ -726,7 +733,9 @@ export function CameraHuntView({
       setGuidanceHeading('Looking Closely at This Item');
       setGuidanceText(`Checking details on the ${candidate.label}...`);
 
-      const initialPhotos = firstUrl ? [{ dataUrl: firstUrl, sharpness: firstSharpness }] : [];
+      const initialPhotos = firstUrl
+        ? [{ dataUrl: firstUrl, sharpness: firstSharpness, isDetail: false }]
+        : [];
       capturedPhotosRef.current = initialPhotos;
 
       try {
@@ -1101,7 +1110,7 @@ export function CameraHuntView({
               const myToken = ++flowTokenRef.current;
               const nextPhotos = [
                 ...capturedPhotosRef.current,
-                { dataUrl: best.dataUrl, sharpness: best.sharpnessScore },
+                { dataUrl: best.dataUrl, sharpness: best.sharpnessScore, isDetail: true },
               ];
               capturedPhotosRef.current = nextPhotos;
               burstBufferRef.current.clear();

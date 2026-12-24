@@ -10,7 +10,8 @@ export interface ScoreBreakdown {
   coolnessScore: number;           // 1..100 total, ZERO resale value influence
 }
 
-export const MIN_ADDITIONAL_PHOTO_SHARPNESS = 55;
+export const MIN_OVERVIEW_HERO_SHARPNESS = 25;
+export const MIN_ADDITIONAL_PHOTO_SHARPNESS = 45;
 export const MAX_ADDITIONAL_SHARPNESS_DROP = 12;
 export const MAX_ADDITIONAL_PHOTOS = 8;
 
@@ -56,12 +57,16 @@ export function normalizeAuthenticityStatus(value: unknown): AuthenticityStatus 
 
 export function isKeepableAdditionalPhoto(
   photoSharpness: number,
-  heroSharpness: number
+  heroSharpness: number,
+  isDetail?: boolean
 ): boolean {
-  return (
-    photoSharpness >= MIN_ADDITIONAL_PHOTO_SHARPNESS &&
-    photoSharpness >= heroSharpness - MAX_ADDITIONAL_SHARPNESS_DROP
-  );
+  if (photoSharpness < MIN_ADDITIONAL_PHOTO_SHARPNESS) {
+    return false;
+  }
+  if (isDetail) {
+    return true;
+  }
+  return photoSharpness >= heroSharpness - MAX_ADDITIONAL_SHARPNESS_DROP;
 }
 
 export function poolAndSortPhotos<T extends { url: string; sharpness: number }>(
@@ -78,25 +83,31 @@ export function poolAndSortPhotos<T extends { url: string; sharpness: number }>(
 }
 
 /**
- * Sorts photos sharpest-first, always keeps the single crispest photo (hero),
- * and keeps up to 8 additional photos only when they pass the sharpness bar.
+ * Sorts photos sharpest-first, prefers the sharpest overview photo (non-detail, >= 25) as hero,
+ * and keeps up to 8 additional photos when they pass the sharpness bar (close-up detail mark shots
+ * skip the relative hero-sharpness drop so smooth ceramics/stamps aren't discarded).
  */
-export function filterSharpPhotoSet<T extends { sharpness: number }>(
+export function filterSharpPhotoSet<T extends { sharpness: number; isDetail?: boolean }>(
   photos: T[]
 ): { kept: T[]; dropped: T[] } {
   if (photos.length === 0) {
     return { kept: [], dropped: [] };
   }
   const sorted = [...photos].sort((a, b) => b.sharpness - a.sharpness);
-  const hero = sorted[0];
+  const overviewIndex = sorted.findIndex(
+    (p) => !p.isDetail && p.sharpness >= MIN_OVERVIEW_HERO_SHARPNESS
+  );
+  const heroIndex = overviewIndex >= 0 ? overviewIndex : 0;
+  const hero = sorted[heroIndex];
   const kept: T[] = [hero];
   const dropped: T[] = [];
 
-  for (let i = 1; i < sorted.length; i++) {
+  for (let i = 0; i < sorted.length; i++) {
+    if (i === heroIndex) continue;
     const candidate = sorted[i];
     if (
       kept.length - 1 < MAX_ADDITIONAL_PHOTOS &&
-      isKeepableAdditionalPhoto(candidate.sharpness, hero.sharpness)
+      isKeepableAdditionalPhoto(candidate.sharpness, hero.sharpness, candidate.isDetail)
     ) {
       kept.push(candidate);
     } else {

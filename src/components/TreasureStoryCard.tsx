@@ -22,7 +22,7 @@ export function TreasureStoryCard({
     .filter(Boolean);
 
   const crispAdditionalPhotos = treasure.additionalPhotos.filter((photo) =>
-    isKeepableAdditionalPhoto(photo.sharpness, treasure.heroPhotoSharpness)
+    isKeepableAdditionalPhoto(photo.sharpness, treasure.heroPhotoSharpness, photo.isDetail)
   );
 
   const scoreLine = `${treasure.houseRank ? `Ranked #${treasure.houseRank} — ` : ''}${treasure.coolnessScore} Coolness Points`;

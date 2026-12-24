@@ -58,6 +58,7 @@ export interface TreasurePhoto {
   url: string;
   sharpness: number;
   takenByName: string;
+  isDetail?: boolean;
 }
 
 export interface TreasureRecord {

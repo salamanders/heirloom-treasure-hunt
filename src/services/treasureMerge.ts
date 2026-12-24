@@ -68,7 +68,7 @@ export function mergeOrInsertTreasure(params: {
   existingList: TreasureRecord[];
   matchedExistingTreasureId: string | null;
   research: HistorianResearchResult;
-  photos: Array<{ url: string; sharpness: number }>;
+  photos: Array<{ url: string; sharpness: number; isDetail?: boolean }>;
   finder: UserProfile;
   nowIso?: string;
   newId?: string;
@@ -81,6 +81,7 @@ export function mergeOrInsertTreasure(params: {
     url: p.url,
     sharpness: p.sharpness,
     takenByName: params.finder.displayName,
+    ...(p.isDetail ? { isDetail: true } : {}),
   }));
 
   const existingIndex = params.matchedExistingTreasureId
@@ -106,7 +107,7 @@ export function mergeOrInsertTreasure(params: {
     const { kept } = filterSharpPhotoSet(pooled);
     const bestPhoto = kept[0];
     const promotedSharpPhoto = Boolean(
-      bestPhoto && bestPhoto.sharpness > existing.heroPhotoSharpness
+      bestPhoto && bestPhoto.url !== existing.heroPhotoUrl
     );
 
     const alreadyListed = existing.contributors.some((c) => c.uid === params.finder.uid);

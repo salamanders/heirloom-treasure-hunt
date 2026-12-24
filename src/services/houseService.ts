@@ -183,7 +183,7 @@ export async function joinFamilyHouse(
  * Reading saved stories is always allowed even after driving home.
  */
 export async function checkScanProximity(
-  house: HouseMembership,
+  house: { houseId: string },
   coords: Coordinates
 ): Promise<{ allowed: boolean; distanceMeters: number }> {
   return callCloudFunction<
@@ -287,12 +287,12 @@ export async function saveOrMergeHouseTreasure(params: {
   existingTreasures: TreasureRecord[];
   matchedExistingTreasureId: string | null;
   research: HistorianResearchResult;
-  photos: Array<{ dataUrl: string; sharpness: number }>;
+  photos: Array<{ dataUrl: string; sharpness: number; isDetail?: boolean }>;
 }): Promise<{ savedTreasure: TreasureRecord; updatedList: TreasureRecord[]; merged: boolean }> {
   const services = requireFirebaseServices();
 
   const photoId = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  const uploadedPhotos: Array<{ url: string; sharpness: number }> = [];
+  const uploadedPhotos: Array<{ url: string; sharpness: number; isDetail?: boolean }> = [];
 
   for (let idx = 0; idx < params.photos.length; idx++) {
     const photo = params.photos[idx];
@@ -303,7 +303,11 @@ export async function saveOrMergeHouseTreasure(params: {
     );
     await uploadString(storageRef, photo.dataUrl, 'data_url');
     const url = await getDownloadURL(storageRef);
-    uploadedPhotos.push({ url, sharpness: photo.sharpness });
+    uploadedPhotos.push({
+      url,
+      sharpness: photo.sharpness,
+      ...(photo.isDetail ? { isDetail: true } : {}),
+    });
   }
 
   await callCloudFunction('submitOrMergeTreasure', {
