@@ -1,0 +1,13 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "treasures",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "coolnessScore", "order": "DESCENDING" },
+        { "fieldPath": "updatedAt", "order": "DESCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}

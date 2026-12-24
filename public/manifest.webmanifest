@@ -1,0 +1,10 @@
+{
+  "name": "Family Heirloom Treasure Hunt",
+  "short_name": "Heirloom Hunt",
+  "description": "Discover family heirlooms and the stories behind them without sound or confusing symbols.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F7F3EB",
+  "theme_color": "#8C3B20",
+  "orientation": "portrait"
+}

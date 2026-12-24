@@ -1,0 +1,492 @@
+import type { BoundingBox2D, ScoutCandidate } from '../types/treasure';
+
+export interface BufferedFrame {
+  dataUrl: string;
+  sharpnessScore: number;
+  capturedAtMs: number;
+  smallGray: Uint8Array;
+}
+
+export interface CandidateSelectionDecision {
+  mode: 'none' | 'guide-closer' | 'auto-lock' | 'crop-picker';
+  primary?: ScoutCandidate;
+  candidates: ScoutCandidate[];
+  guidanceText: string;
+}
+
+const SMALL_GRID_SIZE = 32;
+
+/**
+ * Computes a normalized 0–100 sharpness score using grayscale 3x3 Laplacian variance.
+ * Higher values mean crisper edges and less hand-shake blur.
+ */
+export function computeLaplacianSharpness(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number
+): number {
+  if (width < 3 || height < 3 || data.length < width * height * 4) {
+    return 0;
+  }
+
+  // Convert RGBA to luminance values.
+  const gray = new Float32Array(width * height);
+  for (let i = 0; i < width * height; i++) {
+    const offset = i * 4;
+    gray[i] = 0.299 * data[offset] + 0.587 * data[offset + 1] + 0.114 * data[offset + 2];
+  }
+
+  let sum = 0;
+  let sumSq = 0;
+  let count = 0;
+
+  // Sample interior pixels with a stride on large images for fast 60fps scoring.
+  const step = Math.max(1, Math.floor(Math.min(width, height) / 160));
+  for (let y = 1; y < height - 1; y += step) {
+    const row = y * width;
+    for (let x = 1; x < width - 1; x += step) {
+      const idx = row + x;
+      const lap =
+        gray[idx - width] +
+        gray[idx + width] +
+        gray[idx - 1] +
+        gray[idx + 1] -
+        4 * gray[idx];
+      sum += lap;
+      sumSq += lap * lap;
+      count++;
+    }
+  }
+
+  if (count === 0) return 0;
+  const mean = sum / count;
+  const variance = Math.max(0, sumSq / count - mean * mean);
+
+  // Smooth logarithmic curve giving crisp high-contrast photos headroom around 65–98 and blurred around 15–55.
+  const normalized = Math.min(100, (Math.log1p(variance) / Math.log1p(6500)) * 100);
+  return Math.round(normalized * 10) / 10;
+}
+
+let scratchCanvas: HTMLCanvasElement | null = null;
+
+function rgbaToGrayUint8(data: Uint8ClampedArray, pixelCount: number): Uint8Array {
+  const gray = new Uint8Array(pixelCount);
+  for (let i = 0; i < pixelCount; i++) {
+    const o = i * 4;
+    gray[i] = Math.round(0.299 * data[o] + 0.587 * data[o + 1] + 0.114 * data[o + 2]);
+  }
+  return gray;
+}
+
+export function sampleSourceCropToGray(
+  source: CanvasImageSource,
+  sx: number,
+  sy: number,
+  sw: number,
+  sh: number,
+  gridSize: number
+): Uint8Array {
+  if (!scratchCanvas) {
+    scratchCanvas = document.createElement('canvas');
+  }
+  if (scratchCanvas.width !== gridSize || scratchCanvas.height !== gridSize) {
+    scratchCanvas.width = gridSize;
+    scratchCanvas.height = gridSize;
+  }
+  const ctx = scratchCanvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return new Uint8Array(gridSize * gridSize);
+
+  ctx.drawImage(source, sx, sy, sw, sh, 0, 0, gridSize, gridSize);
+  const img = ctx.getImageData(0, 0, gridSize, gridSize).data;
+  return rgbaToGrayUint8(img, gridSize * gridSize);
+}
+
+export function extractSmallGrayscale(
+  canvas: HTMLCanvasElement,
+  gridSize: number = SMALL_GRID_SIZE
+): Uint8Array {
+  return sampleSourceCropToGray(canvas, 0, 0, canvas.width, canvas.height, gridSize);
+}
+
+/**
+ * Mean absolute luminance difference (0–255) between two downsampled frames.
+ */
+export function computeFrameDelta(
+  prevSmallGray: Uint8Array,
+  currSmallGray: Uint8Array
+): number {
+  const len = Math.min(prevSmallGray.length, currSmallGray.length);
+  if (len === 0) return 255;
+  let total = 0;
+  for (let i = 0; i < len; i++) {
+    total += Math.abs(prevSmallGray[i] - currSmallGray[i]);
+  }
+  return total / len;
+}
+
+/**
+ * Compact 64-bit average perceptual hash represented as a 16-char hex string.
+ * Prevents re-sending an unchanged room view to Gemini.
+ */
+export function computeScenePerceptualHash(smallGray: Uint8Array): string {
+  const buckets = new Float64Array(64);
+  const bucketCounts = new Uint32Array(64);
+  for (let i = 0; i < smallGray.length; i++) {
+    const bucket = Math.floor((i * 64) / smallGray.length);
+    buckets[bucket] += smallGray[i];
+    bucketCounts[bucket]++;
+  }
+
+  let avgSum = 0;
+  for (let b = 0; b < 64; b++) {
+    if (bucketCounts[b] > 0) buckets[b] /= bucketCounts[b];
+    avgSum += buckets[b];
+  }
+  const overallAvg = avgSum / 64;
+
+  let hex = '';
+  for (let nibbleIdx = 0; nibbleIdx < 16; nibbleIdx++) {
+    let nibble = 0;
+    for (let bit = 0; bit < 4; bit++) {
+      if (buckets[nibbleIdx * 4 + bit] >= overallAvg) {
+        nibble |= 1 << (3 - bit);
+      }
+    }
+    hex += nibble.toString(16);
+  }
+  return hex;
+}
+
+export function sceneHashDistance(hashA: string, hashB: string): number {
+  if (!hashA || !hashB || hashA.length !== hashB.length) return 64;
+  let distance = 0;
+  for (let i = 0; i < hashA.length; i++) {
+    let xor = parseInt(hashA[i], 16) ^ parseInt(hashB[i], 16);
+    while (xor > 0) {
+      distance += xor & 1;
+      xor >>= 1;
+    }
+  }
+  return distance;
+}
+
+/**
+ * Rolling burst buffer that keeps the last N frames from a ~1.2s settle window
+ * and returns the single least-blurry shot so shaky hands still get crisp photos.
+ */
+export class RollingSharpFrameBuffer {
+  private readonly maxFrames: number;
+  private frames: BufferedFrame[] = [];
+
+  constructor(maxFrames: number = 6) {
+    this.maxFrames = Math.max(1, maxFrames);
+  }
+
+  push(frame: BufferedFrame): void {
+    this.frames.push(frame);
+    if (this.frames.length > this.maxFrames) {
+      this.frames.shift();
+    }
+  }
+
+  getSharpest(): BufferedFrame | null {
+    if (this.frames.length === 0) return null;
+    let best = this.frames[0];
+    for (let i = 1; i < this.frames.length; i++) {
+      if (this.frames[i].sharpnessScore > best.sharpnessScore) {
+        best = this.frames[i];
+      }
+    }
+    return best;
+  }
+
+  clear(): void {
+    this.frames = [];
+  }
+
+  get size(): number {
+    return this.frames.length;
+  }
+}
+
+/**
+ * Detects when the phone has been set down on a table (prolonged near-zero motion)
+ * so cloud Gemini calls pause automatically and wake back up when picked up.
+ */
+export class RestingPhoneDetector {
+  private readonly restThresholdMs: number;
+  private readonly motionEpsilon: number;
+  private lastMotionAtMs: number;
+  private isRestingState = false;
+
+  constructor(restThresholdMs: number = 90_000, motionEpsilon: number = 2.6) {
+    this.restThresholdMs = restThresholdMs;
+    this.motionEpsilon = motionEpsilon;
+    this.lastMotionAtMs = 0;
+  }
+
+  reset(nowMs: number): void {
+    this.lastMotionAtMs = nowMs;
+    this.isRestingState = false;
+  }
+
+  update(frameDelta: number, nowMs: number, accelMagnitudeDelta: number = 0): {
+    isResting: boolean;
+    justPaused: boolean;
+    justWoke: boolean;
+    idleSeconds: number;
+  } {
+    if (this.lastMotionAtMs === 0) {
+      this.lastMotionAtMs = nowMs;
+    }
+
+    const moved = frameDelta >= this.motionEpsilon || accelMagnitudeDelta >= 0.45;
+    let justPaused = false;
+    let justWoke = false;
+
+    if (moved) {
+      this.lastMotionAtMs = nowMs;
+      if (this.isRestingState) {
+        this.isRestingState = false;
+        justWoke = true;
+      }
+    } else if (!this.isRestingState && nowMs - this.lastMotionAtMs >= this.restThresholdMs) {
+      this.isRestingState = true;
+      justPaused = true;
+    }
+
+    return {
+      isResting: this.isRestingState,
+      justPaused,
+      justWoke,
+      idleSeconds: Math.max(0, Math.floor((nowMs - this.lastMotionAtMs) / 1000)),
+    };
+  }
+}
+
+export function getBoxAreaRatio(box: BoundingBox2D): number {
+  const [ymin, xmin, ymax, xmax] = box;
+  const h = Math.max(0, Math.min(1000, ymax) - Math.max(0, ymin));
+  const w = Math.max(0, Math.min(1000, xmax) - Math.max(0, xmin));
+  return (w * h) / 1_000_000;
+}
+
+export function getBoxCenterOffsetFromMiddle(box: BoundingBox2D): number {
+  const [ymin, xmin, ymax, xmax] = box;
+  const cy = (ymin + ymax) / 2;
+  const cx = (xmin + xmax) / 2;
+  return Math.hypot(cx - 500, cy - 500);
+}
+
+/**
+ * Computes the exact source sub-rectangle visible under CSS `object-fit: cover`
+ * so sampling, cropping, and overlay boxes match what the user sees on screen.
+ */
+export function computeCoverCropRect(
+  videoWidth: number,
+  videoHeight: number,
+  viewWidth: number,
+  viewHeight: number
+): { sx: number; sy: number; sw: number; sh: number } {
+  const safeVW = Math.max(1, videoWidth);
+  const safeVH = Math.max(1, videoHeight);
+  const safeViewW = Math.max(1, viewWidth);
+  const safeViewH = Math.max(1, viewHeight);
+
+  if (videoWidth <= 0 || videoHeight <= 0 || viewWidth <= 0 || viewHeight <= 0) {
+    return { sx: 0, sy: 0, sw: safeVW, sh: safeVH };
+  }
+
+  const videoAspect = safeVW / safeVH;
+  const viewAspect = safeViewW / safeViewH;
+
+  if (videoAspect > viewAspect) {
+    const sh = safeVH;
+    const sw = safeVH * viewAspect;
+    return { sx: (safeVW - sw) / 2, sy: 0, sw, sh };
+  }
+
+  const sw = safeVW;
+  const sh = safeVW / viewAspect;
+  return { sx: 0, sy: (safeVH - sh) / 2, sw, sh };
+}
+
+/**
+ * Only draw a pointer arrow for small, off-center targets.
+ * Suppresses arrows when an item already fills a large share of the frame or sits near the middle.
+ */
+export function shouldShowPointerArrow(box: BoundingBox2D): boolean {
+  if (getBoxAreaRatio(box) >= 0.22) {
+    return false;
+  }
+  return getBoxCenterOffsetFromMiddle(box) > 150;
+}
+
+/**
+ * Computes safe arrow endpoints strictly inside the canvas margins so an arrow
+ * can never hug a screen border or point off-screen.
+ */
+export function computePointerArrowEndpoints(
+  box: BoundingBox2D,
+  width: number,
+  height: number
+): { fromX: number; fromY: number; toX: number; toY: number } | null {
+  if (!shouldShowPointerArrow(box) || width < 100 || height < 100) {
+    return null;
+  }
+
+  const margin = 36;
+  const clampX = (v: number) => Math.max(margin, Math.min(width - margin, v));
+  const clampY = (v: number) => Math.max(margin, Math.min(height - margin, v));
+
+  const [ymin, xmin, ymax, xmax] = box;
+  const cx = ((xmin + xmax) / 2000) * width;
+  const cy = ((ymin + ymax) / 2000) * height;
+  const midX = width / 2;
+  const midY = height / 2;
+
+  const dx = cx - midX;
+  const dy = cy - midY;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 1) return null;
+
+  const ux = dx / dist;
+  const uy = dy / dist;
+
+  // Compute the box half-extent projected along the approach direction so the tip stops cleanly before the box center.
+  const halfW = Math.max(0, (xmax - xmin) / 2000) * width;
+  const halfH = Math.max(0, (ymax - ymin) / 2000) * height;
+  const insetAlong =
+    Math.min(
+      Math.abs(ux) > 0.001 ? halfW / Math.abs(ux) : Number.POSITIVE_INFINITY,
+      Math.abs(uy) > 0.001 ? halfH / Math.abs(uy) : Number.POSITIVE_INFINITY
+    ) + 12;
+
+  const fromX = clampX(midX + dx * 0.22);
+  const fromY = clampY(midY + dy * 0.22);
+  const rawTipDist = Math.max(dist * 0.3, Math.min(dist - insetAlong, dist * 0.85));
+  const toX = clampX(midX + ux * rawTipDist);
+  const toY = clampY(midY + uy * rawTipDist);
+
+  if (Math.hypot(toX - fromX, toY - fromY) < 28) {
+    return null;
+  }
+
+  return { fromX, fromY, toX, toY };
+}
+
+/**
+ * Decides hands-free camera progression:
+ * - Single dominant item filling >= 28% of the frame (or >= 22% centered alone) -> auto-lock.
+ * - Multiple distinct interesting items sharing the frame -> Multi-Item Cropped Card Picker.
+ * - Small distant items -> gentle bounding box + directional arrow guiding user closer.
+ */
+export function classifyCandidateSelection(
+  candidates: ScoutCandidate[]
+): CandidateSelectionDecision {
+  if (!candidates || candidates.length === 0) {
+    return {
+      mode: 'none',
+      candidates: [],
+      guidanceText: 'Slowly point your camera around the room. Keep it steady for a moment.',
+    };
+  }
+
+  const ranked = [...candidates].sort((a, b) => getBoxAreaRatio(b.box2d) - getBoxAreaRatio(a.box2d));
+  const largest = ranked[0];
+  const largestArea = getBoxAreaRatio(largest.box2d);
+  const largestCenterDist = getBoxCenterOffsetFromMiddle(largest.box2d);
+
+  if (candidates.length === 1) {
+    if (largestArea >= 0.28 || (largestArea >= 0.22 && largestCenterDist <= 180)) {
+      return {
+        mode: 'auto-lock',
+        primary: largest,
+        candidates: ranked,
+        guidanceText: `Hold steady — looking closely at the ${largest.label}.`,
+      };
+    }
+    return {
+      mode: 'guide-closer',
+      primary: largest,
+      candidates: ranked,
+      guidanceText: largest.plainInstruction || `Walk closer to the ${largest.label}.`,
+    };
+  }
+
+  // Multiple items in frame: only auto-lock if one completely dominates the view.
+  const secondArea = getBoxAreaRatio(ranked[1].box2d);
+  if (largestArea >= 0.42 && largestArea > secondArea * 2.1) {
+    return {
+      mode: 'auto-lock',
+      primary: largest,
+      candidates: ranked,
+      guidanceText: `Hold steady — looking closely at the ${largest.label}.`,
+    };
+  }
+
+  // Check if multiple items are clearly large enough (by area OR length, e.g. tall silverware)
+  // to present as large cropped photo cards.
+  const prominent = ranked.filter((c) => {
+    const [ymin, xmin, ymax, xmax] = c.box2d;
+    const h = Math.max(0, Math.min(1000, ymax) - Math.max(0, ymin)) / 1000;
+    const w = Math.max(0, Math.min(1000, xmax) - Math.max(0, xmin)) / 1000;
+    return getBoxAreaRatio(c.box2d) >= 0.035 || Math.max(h, w) >= 0.32;
+  });
+  if (prominent.length >= 2) {
+    return {
+      mode: 'crop-picker',
+      candidates: prominent.slice(0, 4),
+      guidanceText: 'We spotted a few interesting things here. Touch the picture of the one you want to look closer at.',
+    };
+  }
+
+  return {
+    mode: 'guide-closer',
+    primary: largest,
+    candidates: ranked,
+    guidanceText: `Walk closer to see these items clearly, or step toward the ${largest.label}.`,
+  };
+}
+
+/**
+ * Extracts a padded JPEG crop from a canvas using Gemini normalized [ymin, xmin, ymax, xmax] (0..1000) coordinates.
+ */
+export function cropNormalizedBoxToDataUrl(
+  sourceCanvas: HTMLCanvasElement,
+  box: BoundingBox2D,
+  paddingRatio: number = 0.14
+): string {
+  const [ymin, xmin, ymax, xmax] = box;
+  const sw = sourceCanvas.width;
+  const sh = sourceCanvas.height;
+
+  const rawX = (Math.max(0, xmin) / 1000) * sw;
+  const rawY = (Math.max(0, ymin) / 1000) * sh;
+  const rawW = ((Math.min(1000, xmax) - Math.max(0, xmin)) / 1000) * sw;
+  const rawH = ((Math.min(1000, ymax) - Math.max(0, ymin)) / 1000) * sh;
+
+  const padX = rawW * paddingRatio;
+  const padY = rawH * paddingRatio;
+
+  const sx = Math.max(0, Math.floor(rawX - padX));
+  const sy = Math.max(0, Math.floor(rawY - padY));
+  const ex = Math.min(sw, Math.ceil(rawX + rawW + padX));
+  const ey = Math.min(sh, Math.ceil(rawY + rawH + padY));
+  const cw = Math.max(1, ex - sx);
+  const ch = Math.max(1, ey - sy);
+
+  const cropCanvas = document.createElement('canvas');
+  const maxDim = 520;
+  const scale = Math.min(1, maxDim / Math.max(cw, ch));
+  cropCanvas.width = Math.max(1, Math.round(cw * scale));
+  cropCanvas.height = Math.max(1, Math.round(ch * scale));
+
+  const ctx = cropCanvas.getContext('2d');
+  if (!ctx) return '';
+  ctx.fillStyle = '#F7F3EB';
+  ctx.fillRect(0, 0, cropCanvas.width, cropCanvas.height);
+  ctx.drawImage(sourceCanvas, sx, sy, cw, ch, 0, 0, cropCanvas.width, cropCanvas.height);
+
+  return cropCanvas.toDataURL('image/jpeg', 0.88);
+}

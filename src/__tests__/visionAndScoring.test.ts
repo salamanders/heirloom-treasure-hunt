@@ -1,0 +1,223 @@
+import { describe, expect, it } from 'vitest';
+import {
+  RestingPhoneDetector,
+  RollingSharpFrameBuffer,
+  classifyCandidateSelection,
+  computeLaplacianSharpness,
+  computeScenePerceptualHash,
+  sceneHashDistance,
+} from '../vision/frameAnalyzer';
+import {
+  clampScoreBreakdown,
+  filterSharpPhotoSet,
+  mergeOrInsertTreasure,
+} from '../services/treasureMerge';
+import { DEFAULT_MODEL_NAMES } from '../services/firebase';
+import type { HistorianResearchResult, ScoutCandidate, UserProfile } from '../types/treasure';
+
+function makeCheckerboard(size: number, blurPasses: number): Uint8ClampedArray {
+  const gray = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      gray[y * size + x] = (Math.floor(x / 4) + Math.floor(y / 4)) % 2 === 0 ? 240 : 20;
+    }
+  }
+  for (let pass = 0; pass < blurPasses; pass++) {
+    const next = new Float32Array(gray);
+    for (let y = 1; y < size - 1; y++) {
+      for (let x = 1; x < size - 1; x++) {
+        const i = y * size + x;
+        next[i] =
+          (gray[i] +
+            gray[i - 1] +
+            gray[i + 1] +
+            gray[i - size] +
+            gray[i + size]) /
+          5;
+      }
+    }
+    gray.set(next);
+  }
+  const rgba = new Uint8ClampedArray(size * size * 4);
+  for (let i = 0; i < size * size; i++) {
+    const v = Math.round(gray[i]);
+    rgba[i * 4] = v;
+    rgba[i * 4 + 1] = v;
+    rgba[i * 4 + 2] = v;
+    rgba[i * 4 + 3] = 255;
+  }
+  return rgba;
+}
+
+describe('Stage 0 vision engine', () => {
+  it('scores crisp images significantly sharper than blurred images', () => {
+    const sharpScore = computeLaplacianSharpness(makeCheckerboard(64, 0), 64, 64);
+    const blurredScore = computeLaplacianSharpness(makeCheckerboard(64, 6), 64, 64);
+    expect(sharpScore).toBeGreaterThan(blurredScore + 20);
+  });
+
+  it('picks the sharpest frame out of a shaky burst buffer', () => {
+    const buffer = new RollingSharpFrameBuffer(4);
+    const gray = new Uint8Array(64).fill(120);
+    buffer.push({ dataUrl: 'blurry', sharpnessScore: 18, capturedAtMs: 1, smallGray: gray });
+    buffer.push({ dataUrl: 'sharpest', sharpnessScore: 84, capturedAtMs: 2, smallGray: gray });
+    buffer.push({ dataUrl: 'medium', sharpnessScore: 52, capturedAtMs: 3, smallGray: gray });
+    expect(buffer.getSharpest()?.dataUrl).toBe('sharpest');
+  });
+
+  it('auto-locks when a single major item fills >= 28% of the frame', () => {
+    const singleLarge: ScoutCandidate[] = [
+      {
+        id: 'p1',
+        label: 'French church etching',
+        plainInstruction: 'Hold steady',
+        interestReason: 'Old print',
+        box2d: [150, 150, 820, 820], // ~44.9% area
+      },
+    ];
+    expect(classifyCandidateSelection(singleLarge).mode).toBe('auto-lock');
+  });
+
+  it('guides closer when a single distant item fills < 22% of the frame', () => {
+    const distant: ScoutCandidate[] = [
+      {
+        id: 'p2',
+        label: 'Framed painting',
+        plainInstruction: 'Walk closer',
+        interestReason: 'Old print',
+        box2d: [250, 350, 550, 620], // ~8.1% area
+      },
+    ];
+    expect(classifyCandidateSelection(distant).mode).toBe('guide-closer');
+  });
+
+  it('opens the multi-item cropped card picker when three silverware pieces appear together', () => {
+    const silverware: ScoutCandidate[] = [
+      { id: 's1', label: 'Serving spoon', plainInstruction: '', interestReason: '', box2d: [190, 220, 810, 350] },
+      { id: 's2', label: 'Fish fork', plainInstruction: '', interestReason: '', box2d: [210, 460, 820, 540] },
+      { id: 's3', label: 'Butter knife', plainInstruction: '', interestReason: '', box2d: [200, 670, 810, 740] },
+    ];
+    const decision = classifyCandidateSelection(silverware);
+    expect(decision.mode).toBe('crop-picker');
+    expect(decision.candidates).toHaveLength(3);
+  });
+
+  it('pauses scanning after 90 seconds resting on a table and wakes immediately on camera or gyro motion', () => {
+    const detector = new RestingPhoneDetector(90_000, 2.6);
+    detector.reset(1000);
+    expect(detector.update(0.4, 45_000).isResting).toBe(false);
+    const paused = detector.update(0.3, 92_000);
+    expect(paused.isResting).toBe(true);
+    expect(paused.justPaused).toBe(true);
+
+    // Wakes via gyro/accelerometer delta even when camera frame delta is 0.
+    const wokeByGyro = detector.update(0, 95_000, 0.8);
+    expect(wokeByGyro.isResting).toBe(false);
+    expect(wokeByGyro.justWoke).toBe(true);
+
+    const pausedAgain = detector.update(0.2, 186_000, 0);
+    expect(pausedAgain.isResting).toBe(true);
+    const wokeByFrame = detector.update(10.0, 189_000, 0);
+    expect(wokeByFrame.isResting).toBe(false);
+    expect(wokeByFrame.justWoke).toBe(true);
+  });
+
+  it('produces identical hashes for identical views and distinct hashes for changed views', () => {
+    const a = new Uint8Array(1024).map((_, i) => (i % 32 < 16 ? 20 : 230));
+    const b = new Uint8Array(1024).map((_, i) => (Math.floor(i / 32) < 16 ? 20 : 230));
+    expect(sceneHashDistance(computeScenePerceptualHash(a), computeScenePerceptualHash(a))).toBe(0);
+    expect(sceneHashDistance(computeScenePerceptualHash(a), computeScenePerceptualHash(b))).toBeGreaterThan(10);
+  });
+});
+
+describe('Coolness score and uniform multi-photo sharpest merge', () => {
+  const grandma: UserProfile = {
+    uid: 'u1',
+    displayName: 'Grandma Rose',
+    email: 'rose@example.com',
+  };
+  const grandson: UserProfile = {
+    uid: 'u2',
+    displayName: 'Sam',
+    email: 'sam@example.com',
+  };
+
+  it('allows reproductions to earn high Coolness Scores when story and conversation spark shine', () => {
+    const score = clampScoreBreakdown({
+      ageAndAuthenticityScore: 22,
+      conversationSparkScore: 34,
+      historicalStoryScore: 18,
+    });
+    expect(score.coolnessScore).toBe(74);
+  });
+
+  it('pools multiple photos of an item, promotes the sharpest photo, and credits both relatives', () => {
+    const research: HistorianResearchResult = {
+      title: 'Bavarian Beer Garden Stein',
+      eraGuess: 'Mid-1900s',
+      visualSummary: 'Ceramic stein with pewter lid',
+      authenticityStatus: 'Reproduction with a Great Story',
+      ageAndAuthenticityScore: 22,
+      conversationSparkScore: 34,
+      historicalStoryScore: 18,
+      coolnessScore: 74,
+      historicalStory: 'Historic ceramic beer garden stein.',
+      groundingSources: [],
+    };
+
+    const first = mergeOrInsertTreasure({
+      existingList: [],
+      matchedExistingTreasureId: null,
+      research,
+      photos: [
+        { url: 'blurry-first.jpg', sharpness: 38 },
+        { url: 'angle-closeup.jpg', sharpness: 74 },
+      ],
+      finder: grandma,
+      newId: 'stein_1',
+      nowIso: '2026-12-20T10:00:00.000Z',
+    });
+
+    expect(first.savedTreasure.heroPhotoUrl).toBe('angle-closeup.jpg');
+    expect(first.savedTreasure.additionalPhotos).toHaveLength(0);
+
+    const second = mergeOrInsertTreasure({
+      existingList: first.treasures,
+      matchedExistingTreasureId: 'stein_1',
+      research,
+      photos: [{ url: 'crisp-second.jpg', sharpness: 82 }],
+      finder: grandson,
+      nowIso: '2026-12-20T11:00:00.000Z',
+    });
+
+    expect(second.merged).toBe(true);
+    expect(second.promotedSharpPhoto).toBe(true);
+    expect(second.savedTreasure.heroPhotoUrl).toBe('crisp-second.jpg');
+    expect(second.savedTreasure.discoveredByName).toBe('Grandma Rose');
+    expect(second.savedTreasure.contributors).toHaveLength(2);
+    expect(second.savedTreasure.additionalPhotos.map((p) => p.url)).toEqual([
+      'angle-closeup.jpg',
+    ]);
+  });
+
+  it('drops blurry runner-up photos like the 40.6 stained-glass transition frame next to a 60.7 hero', () => {
+    const filtered = filterSharpPhotoSet([
+      { url: 'transition-blur.jpg', sharpness: 40.6 },
+      { url: 'sharp-panel.jpg', sharpness: 60.7 },
+      { url: 'sharp-detail.jpg', sharpness: 56.2 },
+    ]);
+    expect(filtered.kept.map((p) => p.url)).toEqual([
+      'sharp-panel.jpg',
+      'sharp-detail.jpg',
+    ]);
+    expect(filtered.dropped.map((p) => p.url)).toEqual(['transition-blur.jpg']);
+  });
+
+  it('uses Flash-Lite, Helium, and Neon as the default Gemini cascade models', () => {
+    expect(DEFAULT_MODEL_NAMES).toEqual({
+      stage1Scout: 'gemini-3.5-flash-lite',
+      stage2Coach: 'gemini-helium',
+      stage3Historian: 'gemini-4-neon',
+    });
+  });
+});

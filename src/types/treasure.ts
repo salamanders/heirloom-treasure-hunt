@@ -1,0 +1,117 @@
+import type { AuthenticityStatus } from '../../functions/src/treasureRules';
+
+export type { AuthenticityStatus };
+
+export type BoundingBox2D = [ymin: number, xmin: number, ymax: number, xmax: number];
+
+export interface ScoutCandidate {
+  id: string;
+  label: string;
+  plainInstruction: string;
+  interestReason: string;
+  box2d: BoundingBox2D; // Normalized 0..1000 coordinates from Gemini
+  cropDataUrl?: string;
+}
+
+export interface ScoutResult {
+  items: ScoutCandidate[];
+  roomSummary: string;
+  modelUsed: string;
+}
+
+export interface CloserLookGuidance {
+  matchedExistingTreasureId: string | null;
+  workingTitle: string;
+  visualSummary: string;
+  preliminarySummary: string;
+  needsCloserLook: boolean;
+  guidanceText: string;
+  targetBox2d: BoundingBox2D | null;
+}
+
+export interface GroundingSource {
+  title: string;
+  url: string;
+}
+
+export interface HistorianResearchResult {
+  title: string;
+  eraGuess: string;
+  visualSummary: string;
+  authenticityStatus: AuthenticityStatus;
+  ageAndAuthenticityScore: number; // 0..45
+  conversationSparkScore: number; // 0..35
+  historicalStoryScore: number; // 0..20
+  coolnessScore: number; // 1..100 (zero resale value influence)
+  historicalStory: string;
+  groundingSources: GroundingSource[];
+}
+
+export interface TreasureContributor {
+  uid: string;
+  name: string;
+  contributedAt: string;
+  note: string;
+}
+
+export interface TreasurePhoto {
+  url: string;
+  sharpness: number;
+  takenByName: string;
+}
+
+export interface TreasureRecord {
+  id: string;
+  title: string;
+  eraGuess: string;
+  visualSummary: string;
+  authenticityStatus: AuthenticityStatus;
+  coolnessScore: number;
+  heroPhotoUrl: string;
+  heroPhotoSharpness: number;
+  additionalPhotos: TreasurePhoto[];
+  historicalStory: string;
+  discoveredByUid: string;
+  discoveredByName: string;
+  discoveredAtIso: string;
+  contributors: TreasureContributor[];
+  groundingSources: GroundingSource[];
+  houseRank?: number;
+  mergedNotice?: string;
+}
+
+export interface UserProfile {
+  uid: string;
+  displayName: string;
+  email: string;
+}
+
+export interface HouseMembership {
+  houseId: string;
+  nickname: string;
+  role: 'creator' | 'member';
+  sixDigitCode?: string;
+  joinedAtIso: string;
+}
+
+export interface Coordinates {
+  lat: number;
+  lng: number;
+}
+
+export type AppScreen =
+  | 'welcome'
+  | 'house-gate'
+  | 'hunt'
+  | 'leaderboard';
+
+export type HuntStage =
+  | 'idle-resting'
+  | 'scouting'
+  | 'guide-closer'
+  | 'crop-picker'
+  | 'inspecting'
+  | 'guiding-closer'
+  | 'researching'
+  | 'story-card'
+  | 'outside-house-blocked';

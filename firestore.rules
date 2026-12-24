@@ -1,0 +1,154 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — Heirloom Treasure Hunt
+// ===============================================================
+//
+// Security Architecture: "Zero-Neighbor-Peeking Vault"
+// All mutations across the entire database are strictly server-only
+// (executed via 2nd-gen Cloud Functions using the Firebase Admin SDK).
+// Client writes are denied everywhere, eliminating client-side schema
+// pollution, ownership hijacking, privilege escalation, DoS payloads,
+// and GPS/code-check bypasses.
+//
+// Collection: /houseSecrets/{houseId}
+// Document ID: houseId
+// Access: Strictly server-only (Admin SDK). Never readable/writable by clients.
+// Fields (server-managed):
+//   - lat: number (required) - anchor GPS latitude
+//   - lng: number (required) - anchor GPS longitude
+//   - codeHash: string (required) - salted hash of 6-digit house code
+//   - codeSalt: string (required) - per-house cryptographic salt
+//   - codeLookupKey: string (required) - HMAC lookup key for 6-digit code
+//
+// Collection: /rateLimits/{key}
+// Document ID: hashed/scoped rate-limit bucket key
+// Access: Strictly server-only (Admin SDK) for 6-digit code brute-force throttling.
+//
+// Collection: /houses/{houseId}
+// Document ID: houseId (opaque server-generated ID)
+// Access: get by signed-in members only; list and all writes denied.
+// Note: Must NEVER contain GPS coordinates, street addresses, or code secrets.
+//
+// Collection: /houses/{houseId}/members/{memberUid}
+// Document ID: memberUid (Firebase Auth UID)
+// Access: get by self or signed-in house members; list by signed-in house members;
+//         all writes denied (granted strictly by createHouse / joinHouse Functions).
+// Note (No Mixed Content): Must contain ONLY non-PII membership/display metadata
+//   (e.g., uid, displayName, role, joinedAt) — never email, phone, or location.
+//
+// Collection: /users/{uid}/houseMemberships/{houseId}
+// Document ID: houseId
+// Access: read (get/list) by owning signed-in user only; all writes denied.
+// Purpose: Index written by Cloud Functions so a signed-in user can list ONLY
+//          the houses they already belong to, even after leaving the property.
+// Note: Parent /users/{uid} has no client access (covered by default deny).
+//
+// Collection: /houses/{houseId}/treasures/{treasureId}
+// Document ID: treasureId (opaque server-generated ID)
+// Access: read (get/list) by signed-in house members only; all writes denied
+//         (all creates/merges go through submitOrMergeTreasure Cloud Function,
+//         which enforces active membership AND live <= 150m GPS proximity).
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request is from an authenticated user.
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Check if the signed-in user owns the user-scoped path.
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Check if the signed-in user has an active membership doc in the house.
+    // Guarded with isSignedIn() for defense in depth.
+    function isHouseMember(houseId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/houses/$(houseId)/members/$(request.auth.uid));
+    }
+
+    // ===============================================================
+    // Strictly Server-Only Collections (Admin SDK Only)
+    // ===============================================================
+
+    // Anchor GPS coordinates, street/code hashes, salts, and HMAC lookup keys.
+    match /houseSecrets/{houseId} {
+      allow read, write: if false;
+    }
+
+    // Brute-force throttling buckets for 6-digit house join codes.
+    match /rateLimits/{key} {
+      allow read, write: if false;
+    }
+
+    // ===============================================================
+    // Houses & Subcollections
+    // ===============================================================
+
+    match /houses/{houseId} {
+      // Members may fetch a house document by known ID; listing is forbidden
+      // so no client can enumerate houses.
+      allow get: if isSignedIn() && isHouseMember(houseId);
+      allow list: if false;
+
+      // All house mutations go through createHouse / joinHouse /
+      // submitOrMergeTreasure Cloud Functions.
+      allow create, update, delete: if false;
+
+      // Membership roster for a house.
+      match /members/{memberUid} {
+        // Users may check their own membership doc (avoids an extra exists()
+        // read and returns non-existent without leaking house existence) or
+        // read peer members if already a member of the house.
+        allow get: if isSignedIn() &&
+          (request.auth.uid == memberUid || isHouseMember(houseId));
+        allow list: if isSignedIn() && isHouseMember(houseId);
+
+        // Membership is granted strictly server-side after 6-digit code +
+        // 150m GPS verification.
+        allow write: if false;
+      }
+
+      // Ranked leaderboard and treasure stories for a house.
+      match /treasures/{treasureId} {
+        // Active house members can read and query treasures even after
+        // leaving the house (no collectionGroup match is defined, so
+        // cross-house queries are denied).
+        allow read: if isSignedIn() && isHouseMember(houseId);
+
+        // All creates/merges go through submitOrMergeTreasure Cloud Function
+        // enforcing active membership and live <= 150m GPS proximity.
+        allow write: if false;
+      }
+    }
+
+    // ===============================================================
+    // User-Scoped House Membership Index
+    // ===============================================================
+
+    match /users/{uid}/houseMemberships/{houseId} {
+      // Users can list/get only their own house membership index entries.
+      allow read: if isOwner(uid);
+
+      // Written strictly server-side by Cloud Functions.
+      allow write: if false;
+    }
+
+    // ===============================================================
+    // Default Deny (All Unmatched Paths & Collection Group Queries)
+    // ===============================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

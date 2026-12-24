@@ -15,8 +15,8 @@ See [docs/mvp-scope.md](docs/mvp-scope.md) for the full record of what was kept 
   - **Stage 0 (On-Device, 0 tokens)**: 3x3 Laplacian sharpness burst buffer (picks the least blurry shot internally), motion delta gate, 64-bit perceptual scene hash deduplication, and 90-second resting-phone sleep (camera pixel stillness + passive `devicemotion` gyro/accelerometer events when available).
   - **Stage 1 (`gemini-3.5-flash-lite`)**: Room scout with structured JSON bounding boxes and a pointer arrow guiding closer to distant single items.
   - **Hands-Free Lock-On & Cropped Picture Picker**: Walking closer until one item fills `>= 28%` of the frame locks on automatically. When multiple items share the frame (e.g., silverware in a drawer), large cropped photo cards appear instead of tiny boxes.
-  - **Stage 2 (`gemini-3.8-flash`)**: Deduplicates against existing house finds and optionally guides the camera closer to a specific spot with a custom plain-English prompt and target box. Moving closer automatically captures another sharp photo of the item; staying put automatically researches with the photo(s) already captured (no manual capture or skip buttons).
-  - **Stage 3 (`gemini-4-argon` + Google Search Grounding)**: Calm step-by-step research followed by a persistent Story Card with family conversation questions, additional item pictures, contributor credits, and grounding links.
+  - **Stage 2 (`gemini-helium`)**: Deduplicates against existing house finds and optionally guides the camera closer to a specific spot with a custom plain-English prompt and target box. Moving closer automatically captures another sharp photo of the item; staying put automatically researches with the photo(s) already captured (no manual capture or skip buttons).
+  - **Stage 3 (`gemini-4-neon` + Google Search Grounding)**: Researches verifiable historical facts, maker/material details, and authenticity clues, shown alongside additional sharp item pictures, contributor credits, and grounding links.
   - Model names can be overridden via Firebase Remote Config without redeploying.
 - **Zero-Neighbor-Peeking Vault** (`firestore.rules`, `storage.rules`, `functions/src/index.ts`):
   - Each Google account connects to one family house.
@@ -36,7 +36,7 @@ npm --prefix functions install && npm --prefix functions run build
 
 ## Deploying to Your Own Firebase Blaze Project
 
-1. Create a new Firebase project and attach the **Blaze** billing plan (required for Cloud Functions + `gemini-4-argon`).
+1. Create a new Firebase project and attach the **Blaze** billing plan (required for Cloud Functions + `gemini-4-neon`).
 2. Copy `.env.example` to `.env.local` and fill in your Firebase Web App keys + reCAPTCHA Enterprise App Check site key.
 3. Copy `.firebaserc.example` to `.firebaserc` with your project ID.
 4. Enable **Google Sign-In** in Firebase Authentication and run:

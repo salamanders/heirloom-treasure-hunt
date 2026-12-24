@@ -421,3 +421,8 @@ fabric.properties
 !/gradle/wrapper/gradle-wrapper.jar
 
 # End of https://www.toptal.com/developers/gitignore/api/osx,linux,windows,java,kotlin,android,androidstudio,macos,node
+
+### Firebase Local Config & Cache ###
+.firebaserc
+.firebase/
+functions/lib/

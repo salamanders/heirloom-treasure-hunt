@@ -1,0 +1,30 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isHouseMember(houseId) {
+      return isSignedIn() &&
+        firestore.exists(/databases/(default)/documents/houses/$(houseId)/members/$(request.auth.uid));
+    }
+
+    // Treasure photos are readable strictly by verified members of that house
+    // (including after driving home). Writes are limited to verified members,
+    // image MIME types, and files <= 10 MB.
+    match /houses/{houseId}/treasures/{allPaths=**} {
+      allow read: if isHouseMember(houseId);
+      allow write: if isHouseMember(houseId)
+        && request.resource != null
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+
+    // Deny everything else by default.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
