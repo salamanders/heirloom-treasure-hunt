@@ -34,21 +34,37 @@ pnpm run build
 npm --prefix functions install && npm --prefix functions run build
 ```
 
-## Live Deployment
+## Live Deployment (Zero-Lookup)
 
 - **Firebase Project ID**: `vibe-coding-sandbox`
 - **Firebase Web App ID**: `1:518158985522:web:d0492ad6e4dfb25ee6cf2b` (`Heirloom Treasure Hunt`)
 - **Region**: `us-central1`
-- **App Check Site Key (public)**: `6LdTTFAuAAAAAOl-ex8Q4n8Oklev9zGEcctiauf-`
 - **Hosting URL**: https://vibe-coding-sandbox.web.app
-- **Deploy command**:
-  ```bash
-  # Fetch public web config + App Check site key into .env.local (if missing), build, and deploy:
-  npm run build
-  npm --prefix functions run build
-  npx -y firebase-tools@latest deploy --only firestore,storage,functions,hosting --project vibe-coding-sandbox --non-interactive
-  ```
-  *(If only frontend UI changed, `--only hosting` is enough.)*
+
+If `.env.local` is missing on a fresh VM, write it directly (all values are public client config, no secrets):
+
+```bash
+cat > .env.local <<'EOF'
+VITE_FIREBASE_API_KEY=AIzaSyCpig_OdryOCc1mOEPPozIuNn98fhqDikg
+VITE_FIREBASE_AUTH_DOMAIN=vibe-coding-sandbox.firebaseapp.com
+VITE_FIREBASE_PROJECT_ID=vibe-coding-sandbox
+VITE_FIREBASE_STORAGE_BUCKET=vibe-coding-sandbox.firebasestorage.app
+VITE_FIREBASE_MESSAGING_SENDER_ID=518158985522
+VITE_FIREBASE_APP_ID=1:518158985522:web:d0492ad6e4dfb25ee6cf2b
+VITE_RECAPTCHA_SITE_KEY=6LdTTFAuAAAAAOl-ex8Q4n8Oklev9zGEcctiauf-
+VITE_FUNCTIONS_REGION=us-central1
+EOF
+```
+
+Deploy Hosting (no lockfile is committed, so use `--package-lock=false` if `node_modules` is missing):
+
+```bash
+npm install --package-lock=false # skip if node_modules exists
+npm run build
+npx -y firebase-tools@latest deploy --only hosting --project vibe-coding-sandbox --non-interactive
+```
+
+*(Only if `functions/`, `firestore.rules`, or `storage.rules` changed: `npm --prefix functions install --package-lock=false && npm --prefix functions run build`, then deploy `--only firestore,storage,functions,hosting`.)*
 
 ## Deploying to Your Own Firebase Blaze Project
 
