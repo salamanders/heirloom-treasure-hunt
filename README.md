@@ -34,6 +34,21 @@ pnpm run build
 npm --prefix functions install && npm --prefix functions run build
 ```
 
+## Live Deployment
+
+- **Firebase Project ID**: `vibe-coding-sandbox`
+- **Firebase Web App ID**: `1:518158985522:web:d0492ad6e4dfb25ee6cf2b` (`Heirloom Treasure Hunt`)
+- **Region**: `us-central1`
+- **Hosting URL**: https://vibe-coding-sandbox.web.app
+- **Deploy command**:
+  ```bash
+  # Fetch public web config into .env.local (if missing), build, and deploy:
+  npm run build
+  npm --prefix functions run build
+  npx -y firebase-tools@latest deploy --only firestore,storage,functions,hosting --project vibe-coding-sandbox --non-interactive
+  ```
+  *(If only frontend UI changed, `--only hosting` is enough.)*
+
 ## Deploying to Your Own Firebase Blaze Project
 
 1. Create a new Firebase project and attach the **Blaze** billing plan (required for Cloud Functions + `gemini-4-neon`).
