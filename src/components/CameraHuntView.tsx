@@ -39,9 +39,6 @@ export function CameraHuntView({
 }: CameraHuntViewProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const ensureCameraRef = useRef<
-    ((reason: string, options?: { forceRestart?: boolean; allowRetryAfterDenied?: boolean }) => void) | null
-  >(null);
 
   const scanner = useTreasureScanner({
     user,
@@ -52,14 +49,11 @@ export function CameraHuntView({
     isActive,
     videoRef,
     canvasRef,
-    ensureCameraHealthyRef: ensureCameraRef,
     onClearBackgroundError,
   });
 
   const proximityStatus = useHouseProximity({
     houseId: house.houseId,
-    houseNickname: house.nickname,
-    isActive,
     onBlocked: scanner.handleProximityBlocked,
     onAllowed: scanner.handleProximityAllowed,
     onError: scanner.handleProximityError,
@@ -67,7 +61,6 @@ export function CameraHuntView({
 
   const { cameraError } = useCameraStream({
     videoRef,
-    ensureCameraHealthyRef: ensureCameraRef,
     proximityStatus,
     isActive,
     onPageHidden: scanner.handlePageHiddenReset,

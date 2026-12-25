@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type MutableRefObject, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import type {
   CompletedFindSummary,
   HouseMembership,
@@ -19,7 +19,6 @@ import {
   materializeFrameDataUrl,
   sceneHashDistance,
 } from '../vision/frameAnalyzer';
-import { didTimerJumpAcrossSleep } from '../vision/cameraLifecycle';
 import {
   MIN_VISUAL_DETAIL_SCORE,
   MultiPatchTracker,
@@ -36,7 +35,6 @@ import { logClientError, logClientWarn } from '../services/clientLogger';
 import { toPlainEnglishError } from '../services/plainErrors';
 import { MIN_ADDITIONAL_PHOTO_SHARPNESS } from '../services/treasureMerge';
 import { TRACKER_GRID_SIZE, useFrameCapture } from './useFrameCapture';
-import type { EnsureCameraHealthyFn } from './useCameraStream';
 
 const MIN_GUIDANCE_DWELL_MS = 8_000;
 const MIN_GUIDE_BOX_LOCK_MS = 750;
@@ -70,7 +68,6 @@ interface UseTreasureScannerOptions {
   isActive: boolean;
   videoRef: RefObject<HTMLVideoElement | null>;
   canvasRef: RefObject<HTMLCanvasElement | null>;
-  ensureCameraHealthyRef: MutableRefObject<EnsureCameraHealthyFn | null>;
   onClearBackgroundError: () => void;
 }
 
@@ -88,7 +85,6 @@ export function useTreasureScanner({
   isActive,
   videoRef,
   canvasRef,
-  ensureCameraHealthyRef,
   onClearBackgroundError,
 }: UseTreasureScannerOptions) {
   const frameCapture = useFrameCapture(videoRef);
@@ -118,7 +114,6 @@ export function useTreasureScanner({
   const lastScoutEmbeddingRef = useRef<Float32Array | null>(null);
   const lastScoutAtRef = useRef<number>(0);
   const scoutInFlightRef = useRef<boolean>(false);
-  const scoutStartedAtRef = useRef<number>(0);
   const consecutiveEmptyScoutsRef = useRef<number>(0);
 
   const guidanceLockedUntilRef = useRef<number>(0);
@@ -133,15 +128,6 @@ export function useTreasureScanner({
   const lastAccelMagRef = useRef<number | null>(null);
   const latestAccelDeltaRef = useRef<number>(0);
   const flowTokenRef = useRef<number>(0);
-  const lastSampleTickAtRef = useRef<number>(0);
-  const consecutiveNullFramesRef = useRef<number>(0);
-  const watchdogRef = useRef({
-    startedAt: Date.now(),
-    ticks: 0,
-    minDelta: Number.POSITIVE_INFINITY,
-    maxDelta: 0,
-    lastDelta: -1,
-  });
 
   const [stage, setStage] = useState<HuntStage>('scouting');
   const stageRef = useRef<HuntStage>('scouting');
@@ -150,16 +136,6 @@ export function useTreasureScanner({
   const [guidanceText, setGuidanceText] = useState(INITIAL_GUIDE_TEXT);
   const [scoutCandidates, setScoutCandidates] = useState<ScoutCandidate[]>([]);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
-
-  const resetWatchdog = useCallback(() => {
-    watchdogRef.current = {
-      startedAt: Date.now(),
-      ticks: 0,
-      minDelta: Number.POSITIVE_INFINITY,
-      maxDelta: 0,
-      lastDelta: -1,
-    };
-  }, []);
 
   const paintOverlay = useCallback(
     (boxes: OverlayBox[], showArrow: boolean) => {
@@ -200,16 +176,11 @@ export function useTreasureScanner({
       clearOverlayAndTracker();
       flowTokenRef.current += 1;
       scoutInFlightRef.current = false;
-      scoutStartedAtRef.current = 0;
     }
   }, [clearOverlayAndTracker]);
 
   const wakeAndResetScanStateAfterSleep = useCallback(() => {
-    const now = Date.now();
-    lastSampleTickAtRef.current = now;
-    consecutiveNullFramesRef.current = 0;
-    restDetectorRef.current.reset(now);
-    resetWatchdog();
+    restDetectorRef.current.reset(Date.now());
     lastGrayRef.current = null;
     lastTrackerGrayRef.current = null;
     breadcrumbsRef.current.clear();
@@ -223,7 +194,6 @@ export function useTreasureScanner({
     ) {
       flowTokenRef.current += 1;
       scoutInFlightRef.current = false;
-      scoutStartedAtRef.current = 0;
       guidanceLockedUntilRef.current = 0;
       pendingGuideResetRef.current = false;
       clearScoutSceneMemory();
@@ -234,10 +204,9 @@ export function useTreasureScanner({
     } else if (currentStage === 'scouting' && scoutInFlightRef.current) {
       flowTokenRef.current += 1;
       scoutInFlightRef.current = false;
-      scoutStartedAtRef.current = 0;
       clearScoutSceneMemory();
     }
-  }, [clearOverlayAndTracker, clearScoutSceneMemory, resetWatchdog]);
+  }, [clearOverlayAndTracker, clearScoutSceneMemory]);
 
   const recoverToScoutingOnError = useCallback(
     (heading: string, err: unknown, fallbackMsg: string, resetStage: boolean = true) => {
@@ -249,11 +218,10 @@ export function useTreasureScanner({
       lastScoutHashRef.current = '';
       lastScoutEmbeddingRef.current = null;
       if (resetStage) {
-        resetWatchdog();
         setStage('scouting');
       }
     },
-    [resetWatchdog]
+    []
   );
 
   // Proximity callback bridges
@@ -276,12 +244,11 @@ export function useTreasureScanner({
       if (prev === 'outside-house-blocked') {
         setGuidanceHeading('Back Inside the Family House');
         setGuidanceText('Location confirmed. Ready to look around for treasures.');
-        resetWatchdog();
         return 'scouting';
       }
       return prev;
     });
-  }, [resetWatchdog]);
+  }, []);
 
   const handleProximityError = useCallback((heading: string, text: string, banner: string) => {
     setGuidanceHeading(heading);
@@ -561,8 +528,6 @@ export function useTreasureScanner({
     }) => {
       const myToken = ++flowTokenRef.current;
       scoutInFlightRef.current = true;
-      scoutStartedAtRef.current = Date.now();
-      resetWatchdog();
       setErrorBanner(null);
 
       try {
@@ -712,7 +677,6 @@ export function useTreasureScanner({
       } finally {
         if (flowTokenRef.current === myToken) {
           scoutInFlightRef.current = false;
-          scoutStartedAtRef.current = 0;
         }
       }
     },
@@ -721,7 +685,6 @@ export function useTreasureScanner({
       clearScoutSceneMemory,
       paintOverlay,
       recoverToScoutingOnError,
-      resetWatchdog,
       tagCandidateAndKeepHunting,
     ]
   );
@@ -833,9 +796,6 @@ export function useTreasureScanner({
       return;
     }
 
-    lastSampleTickAtRef.current = Date.now();
-    consecutiveNullFramesRef.current = 0;
-
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
         return;
@@ -846,24 +806,10 @@ export function useTreasureScanner({
       }
 
       const tickNow = Date.now();
-      const jumpedAcrossSleep = didTimerJumpAcrossSleep(lastSampleTickAtRef.current, tickNow);
-      lastSampleTickAtRef.current = tickNow;
-      if (jumpedAcrossSleep) {
-        wakeAndResetScanStateAfterSleep();
-        ensureCameraHealthyRef.current?.('timer_sleep_gap', { forceRestart: true });
-        return;
-      }
-
       const gray64 = frameCaptureRef.current.sampleGray64FromVideo();
       if (!gray64) {
-        consecutiveNullFramesRef.current += 1;
-        if (consecutiveNullFramesRef.current >= 4) {
-          consecutiveNullFramesRef.current = 0;
-          ensureCameraHealthyRef.current?.('null_frames');
-        }
         return;
       }
-      consecutiveNullFramesRef.current = 0;
       breadcrumbsRef.current.push(tickNow, gray64);
 
       const delta = lastGrayRef.current ? computeFrameDelta(lastGrayRef.current, gray64) : 12;
@@ -883,7 +829,6 @@ export function useTreasureScanner({
         return;
       }
       if (restStatus.justWoke) {
-        resetWatchdog();
         guidanceLockedUntilRef.current = 0;
         clearScoutSceneMemory();
         setStage('scouting');
@@ -1019,48 +964,6 @@ export function useTreasureScanner({
         return;
       }
 
-      // Safety backstop in case an AI request never resolves despite SDK/AbortSignal timeouts.
-      if (
-        scoutInFlightRef.current &&
-        scoutStartedAtRef.current > 0 &&
-        now - scoutStartedAtRef.current > 28_000
-      ) {
-        logClientWarn('scout_inflight_forced_reset', 'In-flight scout exceeded 28s; forcing recovery', {
-          elapsedMs: now - scoutStartedAtRef.current,
-          stage: stageRef.current,
-        });
-        flowTokenRef.current += 1;
-        scoutInFlightRef.current = false;
-        scoutStartedAtRef.current = 0;
-        clearScoutSceneMemory();
-        resetWatchdog();
-      }
-
-      if (stageRef.current === 'scouting' && !scoutInFlightRef.current) {
-        const wd = watchdogRef.current;
-        wd.ticks += 1;
-        wd.minDelta = Math.min(wd.minDelta, delta);
-        wd.maxDelta = Math.max(wd.maxDelta, delta);
-        wd.lastDelta = delta;
-
-        if (now - wd.startedAt >= 15_000) {
-          const video = videoRef.current;
-          logClientWarn('scout_stall_watchdog', '15s in scouting without triggering AI scout', {
-            ticks: wd.ticks,
-            minDelta: Number.isFinite(wd.minDelta) ? Math.round(wd.minDelta * 10) / 10 : -1,
-            maxDelta: Math.round(wd.maxDelta * 10) / 10,
-            lastDelta: Math.round(wd.lastDelta * 10) / 10,
-            bufferSize: burstBufferRef.current.size,
-            readyState: video?.readyState ?? -1,
-            videoSize: `${video?.videoWidth ?? 0}x${video?.videoHeight ?? 0}`,
-          });
-          if (!video || video.readyState < 2 || video.videoWidth === 0) {
-            ensureCameraHealthyRef.current?.('watchdog_video_not_ready');
-          }
-          resetWatchdog();
-        }
-      }
-
       if (delta < 22) {
         const probe = frameCaptureRef.current.sampleSharpness320();
         if (probe && probe.sharpness >= MIN_SCOUT_SHARPNESS) {
@@ -1155,13 +1058,9 @@ export function useTreasureScanner({
   }, [
     clearOverlayAndTracker,
     clearScoutSceneMemory,
-    ensureCameraHealthyRef,
     isActive,
     paintOverlay,
-    resetWatchdog,
     runScoutPass,
-    videoRef,
-    wakeAndResetScanStateAfterSleep,
   ]);
 
   const handleSelectCropCandidate = useCallback(
@@ -1182,11 +1081,10 @@ export function useTreasureScanner({
     clearScoutSceneMemory();
     guidanceLockedUntilRef.current = 0;
     clearOverlayAndTracker();
-    resetWatchdog();
     setStage('scouting');
     setGuidanceHeading(INITIAL_GUIDE_HEADING);
     setGuidanceText('Point your camera at another spot in the room.');
-  }, [clearOverlayAndTracker, clearScoutSceneMemory, resetWatchdog]);
+  }, [clearOverlayAndTracker, clearScoutSceneMemory]);
 
   const repaintCurrentOverlays = useCallback(() => {
     if (liveOverlayBoxesRef.current.length > 0) {

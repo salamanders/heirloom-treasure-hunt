@@ -47,7 +47,6 @@ export function App() {
   const [screen, setScreen] = useState<AppScreen>('welcome');
   const [activeHouse, setActiveHouse] = useState<HouseMembership | null>(null);
   const [checkingHouse, setCheckingHouse] = useState(false);
-  const [houseLoadError, setHouseLoadError] = useState<string | null>(null);
   const [treasures, setTreasures] = useState<TreasureRecord[]>([]);
   const [latestCompletedFind, setLatestCompletedFind] = useState<CompletedFindSummary | null>(null);
   const [backgroundError, setBackgroundError] = useState<string | null>(null);
@@ -78,54 +77,13 @@ export function App() {
   // Listen to live Firebase Auth and load the user's single family house.
   useEffect(() => {
     let active = true;
-    let houseRetryTimer: number | undefined;
-    let currentRetryUser: UserProfile | null = null;
-
-    const clearHouseRetry = () => {
-      if (houseRetryTimer !== undefined) {
-        window.clearTimeout(houseRetryTimer);
-        houseRetryTimer = undefined;
-      }
-    };
-
-    const loadHouseForUser = (fbUser: UserProfile) => {
-      clearHouseRetry();
-      currentRetryUser = fbUser;
-      setCheckingHouse(true);
-      getUserHouse(fbUser)
-        .then((house) => {
-          if (!active || currentRetryUser?.uid !== fbUser.uid) return;
-          setHouseLoadError(null);
-          if (house) {
-            setActiveHouse(house);
-            setScreen('hunt');
-          } else {
-            setActiveHouse(null);
-            setScreen('house-gate');
-          }
-          setCheckingHouse(false);
-        })
-        .catch((err) => {
-          logClientError('getUserHouse', err);
-          if (!active || currentRetryUser?.uid !== fbUser.uid) return;
-          setHouseLoadError('Having trouble loading your family house right now. Trying again...');
-          houseRetryTimer = window.setTimeout(() => {
-            if (active && currentRetryUser?.uid === fbUser.uid) {
-              loadHouseForUser(fbUser);
-            }
-          }, 10_000);
-        });
-    };
 
     const unsub = subscribeToAuth((fbUser) => {
       if (!active) return;
-      clearHouseRetry();
       if (!fbUser) {
-        currentRetryUser = null;
         setAuthReady(true);
         setUser(null);
         setActiveHouse(null);
-        setHouseLoadError(null);
         setCheckingHouse(false);
         setScreen('welcome');
         return;
@@ -134,21 +92,34 @@ export function App() {
       setAuthReady(true);
       setBusy(false);
       setUser(fbUser);
-      loadHouseForUser(fbUser);
+      setCheckingHouse(true);
+      getUserHouse(fbUser)
+        .then((house) => {
+          if (!active) return;
+          if (house) {
+            setActiveHouse(house);
+            setScreen('hunt');
+          } else {
+            setActiveHouse(null);
+            setScreen('house-gate');
+          }
+        })
+        .catch((err) => {
+          logClientError('getUserHouse', err);
+          if (!active) return;
+          setErrorMessage(
+            toPlainEnglishError(err, 'Could not load your family house right now.')
+          );
+          setActiveHouse(null);
+          setScreen('house-gate');
+        })
+        .finally(() => {
+          if (active) setCheckingHouse(false);
+        });
     });
-
-    const handleOnline = () => {
-      if (active && currentRetryUser && houseRetryTimer !== undefined) {
-        loadHouseForUser(currentRetryUser);
-      }
-    };
-
-    window.addEventListener('online', handleOnline);
 
     return () => {
       active = false;
-      clearHouseRetry();
-      window.removeEventListener('online', handleOnline);
       unsub();
     };
   }, []);
@@ -168,15 +139,8 @@ export function App() {
     try {
       await signInWithGoogle();
     } catch (err) {
-      const code =
-        err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
-      if (
-        code !== 'auth/popup-closed-by-user' &&
-        code !== 'auth/cancelled-popup-request'
-      ) {
-        logClientError('google_sign_in', err);
-        setErrorMessage(toPlainEnglishError(err, 'Sign-in could not finish.'));
-      }
+      logClientError('google_sign_in', err);
+      setErrorMessage(toPlainEnglishError(err, 'Sign-in could not finish.'));
     } finally {
       setBusy(false);
     }
@@ -238,7 +202,7 @@ export function App() {
         {(!authReady || checkingHouse) && (screen === 'welcome' || screen === 'house-gate') && (
           <section>
             <p role="status" style={{ margin: 0 }}>
-              {houseLoadError || 'Loading your family house...'}
+              Loading your family house...
             </p>
           </section>
         )}

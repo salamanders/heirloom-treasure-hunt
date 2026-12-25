@@ -108,7 +108,6 @@ export function getLiveFirebaseServices(): LiveFirebaseServices | null {
 
   const auth = getAuth(app);
   const googleProvider = new GoogleAuthProvider();
-  googleProvider.setCustomParameters({ prompt: 'select_account' });
 
   const db = getFirestore(app);
   const storage = getStorage(app);
