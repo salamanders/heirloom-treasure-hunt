@@ -7,6 +7,7 @@ import {
 import {
   LocalPatchTracker,
   MIN_VISUAL_DETAIL_SCORE,
+  MultiPatchTracker,
   computeVisualDetailScore,
 } from '../vision/onDeviceVision';
 
@@ -14,14 +15,14 @@ function makeBlankWall(size: number, brightness = 160): Uint8Array {
   return new Uint8Array(size * size).fill(brightness);
 }
 
-function makeTexturedObjectScene(
+function paintTexturedObject(
+  gray: Uint8Array,
   size: number,
   cx: number,
   cy: number,
   bw: number,
   bh: number
-): Uint8Array {
-  const gray = new Uint8Array(size * size).fill(180);
+): void {
   const x0 = Math.max(0, Math.floor(cx - bw / 2));
   const y0 = Math.max(0, Math.floor(cy - bh / 2));
   const x1 = Math.min(size - 1, Math.ceil(cx + bw / 2));
@@ -44,6 +45,17 @@ function makeTexturedObjectScene(
       gray[y * size + x] = v;
     }
   }
+}
+
+function makeTexturedObjectScene(
+  size: number,
+  cx: number,
+  cy: number,
+  bw: number,
+  bh: number
+): Uint8Array {
+  const gray = new Uint8Array(size * size).fill(180);
+  paintTexturedObject(gray, size, cx, cy, bw, bh);
   return gray;
 }
 
@@ -130,5 +142,55 @@ describe('On-device visual detail gate and local 2D patch tracker', () => {
     const lost = tracker.update(blank);
     expect(lost.tracked).toBe(false);
     expect(lost.box).toBeNull();
+  });
+
+  it('tracks multiple objects simultaneously and drops only missing objects', () => {
+    const size = 64;
+    const scale = 1000 / (size - 1);
+    const toBox = (cx: number, cy: number, bw: number, bh: number): [number, number, number, number] => [
+      Math.round((cy - bh / 2) * scale),
+      Math.round((cx - bw / 2) * scale),
+      Math.round((cy + bh / 2) * scale),
+      Math.round((cx + bw / 2) * scale),
+    ];
+
+    const frame1 = new Uint8Array(size * size).fill(180);
+    paintTexturedObject(frame1, size, 16, 18, 12, 12);
+    paintTexturedObject(frame1, size, 46, 20, 12, 12);
+    paintTexturedObject(frame1, size, 32, 48, 12, 12);
+
+    const multi = new MultiPatchTracker(size);
+    const started = multi.startAll(frame1, [
+      { id: 'a', label: 'Brass Clock', color: '#8C3B20', box: toBox(16, 18, 12, 12), isPrimary: true },
+      { id: 'b', label: 'Ceramic Vase', color: '#8C3B20', box: toBox(46, 20, 12, 12), isPrimary: false },
+      { id: 'c', label: 'Framed Print', color: '#8C3B20', box: toBox(32, 48, 12, 12), isPrimary: false },
+    ]);
+    expect(started).toBe(3);
+
+    // Frame 2: all three objects shift slightly together.
+    const frame2 = new Uint8Array(size * size).fill(180);
+    paintTexturedObject(frame2, size, 18, 20, 12, 12);
+    paintTexturedObject(frame2, size, 48, 22, 12, 12);
+    paintTexturedObject(frame2, size, 34, 50, 12, 12);
+
+    const res2 = multi.updateAll(frame2);
+    expect(res2.lostAll).toBe(false);
+    expect(res2.boxes.map((b) => b.id)).toEqual(['a', 'b', 'c']);
+
+    // Frame 3: item 'b' is removed; 'a' and 'c' stay tracked.
+    const frame3 = new Uint8Array(size * size).fill(180);
+    paintTexturedObject(frame3, size, 18, 20, 12, 12);
+    paintTexturedObject(frame3, size, 34, 50, 12, 12);
+
+    const res3 = multi.updateAll(frame3);
+    expect(res3.lostAll).toBe(false);
+    expect(res3.boxes.map((b) => b.id)).toEqual(['a', 'c']);
+
+    // Frame 4: whole view pans to a blank wall -> lostAll triggers cleanly.
+    const blank = makeBlankWall(size, 180);
+    const res4 = multi.updateAll(blank);
+    expect(res4.lostAll).toBe(true);
+    expect(res4.boxes).toHaveLength(0);
+    expect(multi.activeCount).toBe(0);
   });
 });

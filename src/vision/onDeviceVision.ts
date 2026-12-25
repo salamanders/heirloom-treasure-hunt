@@ -228,6 +228,8 @@ function extractNormalizedTemplate(
   return { values: raw, std };
 }
 
+const nccPatchScratch = new Float32Array(TEMPLATE_SIZE * TEMPLATE_SIZE);
+
 function computeNcc(
   template: Float32Array,
   gray: Uint8Array,
@@ -252,7 +254,7 @@ function computeNcc(
     return -1;
   }
 
-  const patch = new Float32Array(total);
+  const patch = nccPatchScratch;
   let sum = 0;
   for (let ty = 0; ty < TEMPLATE_SIZE; ty++) {
     const sy = yStart + (ty / denom) * bh;
@@ -450,5 +452,136 @@ export class LocalPatchTracker {
     this.template = null;
     this.active = false;
     this.lostCount = 0;
+  }
+}
+
+export const MAX_TRACKED_BOXES = 4;
+
+export interface TrackedOverlayCandidate {
+  id: string;
+  label: string;
+  color: string;
+  box: BoundingBox2D;
+  confidence: number;
+  isPrimary: boolean;
+}
+
+export interface MultiTrackUpdateResult {
+  boxes: TrackedOverlayCandidate[];
+  lostAll: boolean;
+}
+
+interface MultiTrackSlot {
+  id: string;
+  label: string;
+  color: string;
+  isPrimary: boolean;
+  lastBox: BoundingBox2D;
+  lastConfidence: number;
+  tracker: LocalPatchTracker;
+}
+
+/**
+ * Tracks up to 4 Gemini-spotted bounding boxes simultaneously against a shared
+ * 64x64 grayscale frame so all interesting items stay boxed as the user moves.
+ */
+export class MultiPatchTracker {
+  private readonly gridSize: number;
+  private slots: MultiTrackSlot[] = [];
+  private hadActiveSlots = false;
+
+  constructor(gridSize: number = TRACKER_GRID_SIZE) {
+    this.gridSize = gridSize;
+  }
+
+  startAll(
+    refGray: Uint8Array,
+    items: Array<{
+      id: string;
+      label: string;
+      color: string;
+      box: BoundingBox2D;
+      isPrimary: boolean;
+    }>
+  ): number {
+    this.clear();
+    for (const item of items.slice(0, MAX_TRACKED_BOXES)) {
+      const tracker = new LocalPatchTracker(this.gridSize);
+      if (tracker.start(refGray, item.box)) {
+        this.slots.push({
+          id: item.id,
+          label: item.label,
+          color: item.color,
+          isPrimary: item.isPrimary,
+          lastBox: item.box,
+          lastConfidence: 1,
+          tracker,
+        });
+      }
+    }
+    this.hadActiveSlots = this.slots.length > 0;
+    return this.slots.length;
+  }
+
+  updateAll(currGray: Uint8Array): MultiTrackUpdateResult {
+    if (this.slots.length === 0) {
+      return { boxes: [], lostAll: false };
+    }
+
+    const surviving: MultiTrackSlot[] = [];
+    const boxes: TrackedOverlayCandidate[] = [];
+
+    for (const slot of this.slots) {
+      const res = slot.tracker.update(currGray);
+      if (res.tracked && res.box) {
+        slot.lastBox = res.box;
+        slot.lastConfidence = res.confidence;
+        surviving.push(slot);
+        boxes.push({
+          id: slot.id,
+          label: slot.label,
+          color: slot.color,
+          box: res.box,
+          confidence: res.confidence,
+          isPrimary: slot.isPrimary,
+        });
+      } else if (slot.tracker.isActive) {
+        // Hold last known box across a single borderline jitter frame.
+        slot.lastConfidence = res.confidence;
+        surviving.push(slot);
+        boxes.push({
+          id: slot.id,
+          label: slot.label,
+          color: slot.color,
+          box: slot.lastBox,
+          confidence: res.confidence,
+          isPrimary: slot.isPrimary,
+        });
+      }
+    }
+
+    this.slots = surviving;
+    if (this.slots.length === 0 && this.hadActiveSlots) {
+      this.hadActiveSlots = false;
+      return { boxes: [], lostAll: true };
+    }
+
+    return { boxes, lostAll: false };
+  }
+
+  get isActive(): boolean {
+    return this.slots.length > 0;
+  }
+
+  get activeCount(): number {
+    return this.slots.length;
+  }
+
+  clear(): void {
+    for (const slot of this.slots) {
+      slot.tracker.clear();
+    }
+    this.slots = [];
+    this.hadActiveSlots = false;
   }
 }

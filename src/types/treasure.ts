@@ -110,6 +110,7 @@ export type HuntStage =
   | 'idle-resting'
   | 'scouting'
   | 'guide-closer'
+  | 'locking-on'
   | 'crop-picker'
   | 'inspecting'
   | 'guiding-closer'

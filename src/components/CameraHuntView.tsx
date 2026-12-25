@@ -24,8 +24,8 @@ import {
   sceneHashDistance,
 } from '../vision/frameAnalyzer';
 import {
-  LocalPatchTracker,
   MIN_VISUAL_DETAIL_SCORE,
+  MultiPatchTracker,
   OnDeviceSceneEmbedder,
   computeVisualDetailScore,
 } from '../vision/onDeviceVision';
@@ -46,6 +46,7 @@ import { MultiItemCropPicker } from './MultiItemCropPicker';
 import { TreasureStoryCard } from './TreasureStoryCard';
 
 const MIN_GUIDANCE_DWELL_MS = 8_000;
+const AUTO_LOCK_BOX_PREVIEW_MS = 900;
 const CLOSER_READ_HEADSTART_MS = 5_000;
 const CLOSER_AUTO_RESEARCH_MS = 16_000;
 const TRACKER_GRID_SIZE = 64;
@@ -269,7 +270,7 @@ export function CameraHuntView({
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const embedderRef = useRef<OnDeviceSceneEmbedder | null>(null);
-  const patchTrackerRef = useRef(new LocalPatchTracker(TRACKER_GRID_SIZE));
+  const multiTrackerRef = useRef(new MultiPatchTracker(TRACKER_GRID_SIZE));
   const burstBufferRef = useRef(new RollingSharpFrameBuffer(6));
   const restDetectorRef = useRef(new RestingPhoneDetector(90_000, 2.6));
 
@@ -284,6 +285,7 @@ export function CameraHuntView({
   const pendingGuideResetRef = useRef<boolean>(false);
   const liveOverlayBoxesRef = useRef<OverlayBox[]>([]);
   const trackedCandidateRef = useRef<ScoutCandidate | null>(null);
+  const trackedCandidatesByIdRef = useRef<Map<string, ScoutCandidate>>(new Map());
 
   const lastAccelMagRef = useRef<number | null>(null);
   const latestAccelDeltaRef = useRef<number>(0);
@@ -405,15 +407,16 @@ export function CameraHuntView({
   }, []);
 
   const clearOverlayAndTracker = useCallback(() => {
-    patchTrackerRef.current.clear();
+    multiTrackerRef.current.clear();
     liveOverlayBoxesRef.current = [];
     trackedCandidateRef.current = null;
+    trackedCandidatesByIdRef.current.clear();
     paintOverlayCanvas([], false);
   }, [paintOverlayCanvas]);
 
-  // Clear overlays whenever we leave the two live-guidance stages.
+  // Clear overlays whenever we leave the live-guidance or pre-lock stages.
   useEffect(() => {
-    if (stage !== 'guide-closer' && stage !== 'guiding-closer') {
+    if (stage !== 'guide-closer' && stage !== 'guiding-closer' && stage !== 'locking-on') {
       paintOverlayCanvas([], false);
     }
   }, [paintOverlayCanvas, stage]);
@@ -761,7 +764,15 @@ export function CameraHuntView({
           };
           liveOverlayBoxesRef.current = [overlay];
           if (liveGray) {
-            patchTrackerRef.current.start(liveGray, guidance.targetBox2d);
+            multiTrackerRef.current.startAll(liveGray, [
+              {
+                id: 'closer_target',
+                label: guidance.workingTitle,
+                color: '#1B4D89',
+                box: guidance.targetBox2d,
+                isPrimary: true,
+              },
+            ]);
           }
           paintOverlayCanvas([overlay], true);
 
@@ -850,7 +861,40 @@ export function CameraHuntView({
 
         const decision = classifyCandidateSelection(withCrops);
         if (decision.mode === 'auto-lock' && decision.primary) {
-          // Reuse the crisp buffered scout frame instead of snapping a mid-motion frame 1.6s later.
+          const primaryId = decision.primary.id;
+          const ordered = [
+            decision.primary,
+            ...withCrops.filter((c) => c.id !== primaryId),
+          ];
+          const lockOverlays: OverlayBox[] = ordered.map((c) => ({
+            box: c.box2d,
+            label: c.label,
+            color: c.id === primaryId ? '#1E5638' : '#8C3B20',
+          }));
+          trackedCandidatesByIdRef.current = new Map(ordered.map((c) => [c.id, c]));
+          trackedCandidateRef.current = decision.primary;
+          liveOverlayBoxesRef.current = lockOverlays;
+          multiTrackerRef.current.startAll(
+            refGray64,
+            ordered.map((c, idx) => ({
+              id: c.id,
+              label: c.label,
+              color: c.id === primaryId ? '#1E5638' : '#8C3B20',
+              box: c.box2d,
+              isPrimary: idx === 0,
+            }))
+          );
+          paintOverlayCanvas(lockOverlays, false);
+          setStage('locking-on');
+          setGuidanceHeading('Found Something Interesting');
+          setGuidanceText(decision.guidanceText);
+
+          await new Promise<void>((resolve) => {
+            window.setTimeout(resolve, AUTO_LOCK_BOX_PREVIEW_MS);
+          });
+          if (flowTokenRef.current !== myToken) return;
+
+          // Reuse the crisp buffered scout frame instead of snapping a mid-motion frame later.
           await beginInspectionForCandidate(decision.primary, myToken, {
             dataUrl: frameUrl,
             sharpness: frameSharpness,
@@ -867,14 +911,29 @@ export function CameraHuntView({
         }
 
         if (decision.mode === 'guide-closer' && decision.primary) {
-          const overlays: OverlayBox[] = withCrops.map((c) => ({
+          const primaryId = decision.primary.id;
+          const ordered = [
+            decision.primary,
+            ...withCrops.filter((c) => c.id !== primaryId),
+          ];
+          const overlays: OverlayBox[] = ordered.map((c) => ({
             box: c.box2d,
             label: c.label,
             color: '#8C3B20',
           }));
           liveOverlayBoxesRef.current = overlays;
+          trackedCandidatesByIdRef.current = new Map(ordered.map((c) => [c.id, c]));
           trackedCandidateRef.current = decision.primary;
-          patchTrackerRef.current.start(refGray64, decision.primary.box2d);
+          multiTrackerRef.current.startAll(
+            refGray64,
+            ordered.map((c, idx) => ({
+              id: c.id,
+              label: c.label,
+              color: '#8C3B20',
+              box: c.box2d,
+              isPrimary: idx === 0,
+            }))
+          );
           paintOverlayCanvas(overlays, true);
 
           pendingGuideResetRef.current = false;
@@ -905,7 +964,9 @@ export function CameraHuntView({
           false
         );
       } finally {
-        scoutInFlightRef.current = false;
+        if (flowTokenRef.current === myToken) {
+          scoutInFlightRef.current = false;
+        }
       }
     },
     [
@@ -920,19 +981,23 @@ export function CameraHuntView({
     ]
   );
 
-  // Real-time 140ms on-device 2D box tracker loop during guide-closer / guiding-closer.
-  // Keeps boxes stuck to the target as you walk closer and clears immediately if you turn away.
+  // Real-time 140ms on-device 2D box tracker loop during guide-closer / guiding-closer / locking-on.
+  // Keeps all spotted boxes stuck to targets as you move and clears immediately if you turn away.
   useEffect(() => {
-    if (stage !== 'guide-closer' && stage !== 'guiding-closer') {
+    if (stage !== 'guide-closer' && stage !== 'guiding-closer' && stage !== 'locking-on') {
       return;
     }
 
     const handleGuideTrackLost = () => {
+      if (stage === 'locking-on') {
+        flowTokenRef.current += 1;
+        scoutInFlightRef.current = false;
+      }
       clearOverlayAndTracker();
-      if (stage === 'guide-closer') {
-        pendingGuideResetRef.current = true;
+      if (stage === 'guide-closer' || stage === 'locking-on') {
+        pendingGuideResetRef.current = stage === 'guide-closer';
         setStage('scouting');
-        if (Date.now() >= guidanceLockedUntilRef.current) {
+        if (stage === 'locking-on' || Date.now() >= guidanceLockedUntilRef.current) {
           setGuidanceHeading(INITIAL_GUIDE_HEADING);
           setGuidanceText(INITIAL_GUIDE_TEXT);
           pendingGuideResetRef.current = false;
@@ -950,35 +1015,51 @@ export function CameraHuntView({
         return;
       }
 
-      if (!patchTrackerRef.current.isActive) {
+      if (!multiTrackerRef.current.isActive) {
         return;
       }
 
-      const track = patchTrackerRef.current.update(gray64);
-      if (!track.tracked || !track.box) {
+      const trackResult = multiTrackerRef.current.updateAll(gray64);
+      if (trackResult.lostAll || trackResult.boxes.length === 0) {
         handleGuideTrackLost();
         return;
       }
 
-      const currentLabel =
-        stage === 'guiding-closer'
-          ? closerGuidance?.workingTitle || chosenCandidate?.label || 'Item'
-          : trackedCandidateRef.current?.label || 'Item';
-      const currentColor = stage === 'guiding-closer' ? '#1B4D89' : '#8C3B20';
-      const nextOverlay: OverlayBox = {
-        box: track.box,
-        label: currentLabel,
-        color: currentColor,
-      };
-      liveOverlayBoxesRef.current = [nextOverlay];
-      paintOverlayCanvas([nextOverlay], true);
+      const currentPrimaryId = trackedCandidateRef.current?.id;
+      let orderedTracked = [...trackResult.boxes];
+      const primaryIdx = currentPrimaryId
+        ? orderedTracked.findIndex((b) => b.id === currentPrimaryId)
+        : orderedTracked.findIndex((b) => b.isPrimary);
 
-      // Local auto-lock when the user walks closer until the tracked item fills >= 30% of the frame.
+      if (primaryIdx > 0) {
+        const [primaryItem] = orderedTracked.splice(primaryIdx, 1);
+        orderedTracked.unshift(primaryItem);
+      } else if (primaryIdx === -1 && stage === 'guide-closer') {
+        // Original primary left the frame; promote the largest remaining tracked item.
+        orderedTracked.sort((a, b) => getBoxAreaRatio(b.box) - getBoxAreaRatio(a.box));
+        const promoted = trackedCandidatesByIdRef.current.get(orderedTracked[0].id);
+        if (promoted) {
+          trackedCandidateRef.current = promoted;
+        }
+      }
+
+      const nextOverlays: OverlayBox[] = orderedTracked.map((entry) => ({
+        box: entry.box,
+        label: entry.label,
+        color: stage === 'guiding-closer' ? '#1B4D89' : entry.color,
+      }));
+      const showArrow = stage === 'guide-closer' || stage === 'guiding-closer';
+      liveOverlayBoxesRef.current = nextOverlays;
+      paintOverlayCanvas(nextOverlays, showArrow);
+
+      // Local auto-lock when the user walks closer until the primary tracked item fills >= 30% of the frame.
+      const primaryTracked = orderedTracked[0];
       if (
         stage === 'guide-closer' &&
         trackedCandidateRef.current &&
-        track.confidence >= 0.65 &&
-        getBoxAreaRatio(track.box) >= 0.30 &&
+        primaryTracked &&
+        primaryTracked.confidence >= 0.65 &&
+        getBoxAreaRatio(primaryTracked.box) >= 0.30 &&
         Date.now() >= guidanceLockedUntilRef.current
       ) {
         const target = trackedCandidateRef.current;
@@ -990,9 +1071,7 @@ export function CameraHuntView({
     return () => window.clearInterval(trackerTimer);
   }, [
     beginInspectionForCandidate,
-    chosenCandidate?.label,
     clearOverlayAndTracker,
-    closerGuidance?.workingTitle,
     paintOverlayCanvas,
     sampleGray64FromVideo,
     stage,
@@ -1003,6 +1082,7 @@ export function CameraHuntView({
   useEffect(() => {
     if (
       stage === 'outside-house-blocked' ||
+      stage === 'locking-on' ||
       stage === 'crop-picker' ||
       stage === 'inspecting' ||
       stage === 'researching' ||
