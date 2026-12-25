@@ -236,10 +236,9 @@ export async function scoutRoomWithGemini(
       title: t.title,
       visualSummary: t.visualSummary,
     })),
-    ...existingTreasures.slice(0, 24).map((t) => ({
+    ...existingTreasures.slice(0, 300).map((t) => ({
       id: t.id,
       title: t.title,
-      visualSummary: t.visualSummary,
     })),
   ];
   const validKnownIds = new Set(catalog.map((c) => c.id));
@@ -436,10 +435,18 @@ export async function researchStoryWithGemini(params: {
     }
   }
 
+  const parseOptionalScore = (value: unknown): number | undefined => {
+    if (value === null || value === undefined || value === '') {
+      return undefined;
+    }
+    const num = typeof value === 'number' ? value : Number(value);
+    return Number.isFinite(num) ? num : undefined;
+  };
+
   const scores = clampScoreBreakdown({
-    ageAndAuthenticityScore: Number(parsed.ageAndAuthenticityScore) || 26,
-    conversationSparkScore: Number(parsed.conversationSparkScore) || 24,
-    historicalStoryScore: Number(parsed.historicalStoryScore) || 14,
+    ageAndAuthenticityScore: parseOptionalScore(parsed.ageAndAuthenticityScore),
+    conversationSparkScore: parseOptionalScore(parsed.conversationSparkScore),
+    historicalStoryScore: parseOptionalScore(parsed.historicalStoryScore),
   });
 
   return {

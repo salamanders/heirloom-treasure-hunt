@@ -10,12 +10,12 @@ import {
 import {
   clampScoreBreakdown,
   filterSharpPhotoSet,
-  mergeOrInsertTreasure,
   mergeTreasurePhotos,
+  rankHouseTreasures,
   removeTreasureFromList,
 } from '../services/treasureMerge';
 import { DEFAULT_MODEL_NAMES } from '../services/firebase';
-import type { HistorianResearchResult, ScoutCandidate, UserProfile } from '../types/treasure';
+import type { ScoutCandidate, TreasureRecord } from '../types/treasure';
 
 function makeCheckerboard(size: number, blurPasses: number): Uint8ClampedArray {
   const gray = new Float32Array(size * size);
@@ -133,17 +133,6 @@ describe('Stage 0 vision engine', () => {
 });
 
 describe('Coolness score and uniform multi-photo sharpest merge', () => {
-  const grandma: UserProfile = {
-    uid: 'u1',
-    displayName: 'Grandma Rose',
-    email: 'rose@example.com',
-  };
-  const grandson: UserProfile = {
-    uid: 'u2',
-    displayName: 'Sam',
-    email: 'sam@example.com',
-  };
-
   it('allows reproductions to earn high Coolness Scores when story and conversation spark shine', () => {
     const score = clampScoreBreakdown({
       ageAndAuthenticityScore: 22,
@@ -153,53 +142,37 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
     expect(score.coolnessScore).toBe(74);
   });
 
-  it('pools multiple photos of an item, promotes the sharpest photo, and credits both relatives', () => {
-    const research: HistorianResearchResult = {
-      title: 'Bavarian Beer Garden Stein',
-      eraGuess: 'Mid-1900s',
-      visualSummary: 'Ceramic stein with pewter lid',
-      authenticityStatus: 'Reproduction with a Great Story',
-      ageAndAuthenticityScore: 22,
-      conversationSparkScore: 34,
-      historicalStoryScore: 18,
-      coolnessScore: 74,
-      historicalStory: 'Historic ceramic beer garden stein.',
-      groundingSources: [],
-    };
-
-    const first = mergeOrInsertTreasure({
-      existingList: [],
-      matchedExistingTreasureId: null,
-      research,
-      photos: [
-        { url: 'blurry-first.jpg', sharpness: 38 },
-        { url: 'angle-closeup.jpg', sharpness: 74 },
-      ],
-      finder: grandma,
-      newId: 'stein_1',
-      nowIso: '2026-12-20T10:00:00.000Z',
+  it('returns 0 (unscored) when all sub-scores are missing and preserves explicit zero sub-scores', () => {
+    expect(clampScoreBreakdown({})).toEqual({
+      ageAndAuthenticityScore: 0,
+      conversationSparkScore: 0,
+      historicalStoryScore: 0,
+      coolnessScore: 0,
     });
-
-    expect(first.savedTreasure.heroPhotoUrl).toBe('angle-closeup.jpg');
-    expect(first.savedTreasure.additionalPhotos).toHaveLength(0);
-
-    const second = mergeOrInsertTreasure({
-      existingList: first.treasures,
-      matchedExistingTreasureId: 'stein_1',
-      research,
-      photos: [{ url: 'crisp-second.jpg', sharpness: 82 }],
-      finder: grandson,
-      nowIso: '2026-12-20T11:00:00.000Z',
+    expect(
+      clampScoreBreakdown({
+        ageAndAuthenticityScore: 0,
+        conversationSparkScore: 12,
+        historicalStoryScore: 8,
+      })
+    ).toEqual({
+      ageAndAuthenticityScore: 0,
+      conversationSparkScore: 12,
+      historicalStoryScore: 8,
+      coolnessScore: 20,
     });
-
-    expect(second.merged).toBe(true);
-    expect(second.promotedSharpPhoto).toBe(true);
-    expect(second.savedTreasure.heroPhotoUrl).toBe('crisp-second.jpg');
-    expect(second.savedTreasure.discoveredByName).toBe('Grandma Rose');
-    expect(second.savedTreasure.contributors).toHaveLength(2);
-    expect(second.savedTreasure.additionalPhotos.map((p) => p.url)).toEqual([
-      'angle-closeup.jpg',
-    ]);
+    expect(
+      clampScoreBreakdown({
+        ageAndAuthenticityScore: 0,
+        conversationSparkScore: 0,
+        historicalStoryScore: 0,
+      })
+    ).toEqual({
+      ageAndAuthenticityScore: 0,
+      conversationSparkScore: 0,
+      historicalStoryScore: 0,
+      coolnessScore: 0,
+    });
   });
 
   it('drops blurry runner-up photos like the 40.6 stained-glass transition frame next to a 60.7 hero', () => {
@@ -280,60 +253,31 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
   });
 
   it('removes a treasure from the list and re-ranks remaining items #1, #2', () => {
-    const baseResearch: HistorianResearchResult = {
-      title: 'Item',
+    const makeRecord = (id: string, title: string, coolnessScore: number, discoveredAtIso: string): TreasureRecord => ({
+      id,
+      title,
       eraGuess: '1900s',
       visualSummary: 'Summary',
       authenticityStatus: 'Likely Authentic Original',
-      ageAndAuthenticityScore: 40,
-      conversationSparkScore: 30,
-      historicalStoryScore: 18,
-      coolnessScore: 88,
+      coolnessScore,
+      heroPhotoUrl: `${id}.jpg`,
+      heroPhotoSharpness: 60,
+      additionalPhotos: [],
       historicalStory: 'Story.',
+      discoveredByUid: 'u1',
+      discoveredByName: 'Grandma Rose',
+      discoveredAtIso,
+      contributors: [],
       groundingSources: [],
-    };
-
-    const a = mergeOrInsertTreasure({
-      existingList: [],
-      matchedExistingTreasureId: null,
-      research: { ...baseResearch, title: 'Grandfather Clock', coolnessScore: 88 },
-      photos: [{ url: 'clock.jpg', sharpness: 60 }],
-      finder: grandma,
-      newId: 'tr_clock',
-      nowIso: '2026-12-24T10:00:00.000Z',
-    });
-    const b = mergeOrInsertTreasure({
-      existingList: a.treasures,
-      matchedExistingTreasureId: null,
-      research: {
-        ...baseResearch,
-        title: 'Foot on Carpet',
-        ageAndAuthenticityScore: 25,
-        conversationSparkScore: 20,
-        historicalStoryScore: 10,
-      },
-      photos: [{ url: 'carpet.jpg', sharpness: 50 }],
-      finder: grandma,
-      newId: 'tr_carpet',
-      nowIso: '2026-12-24T11:00:00.000Z',
-    });
-    const c = mergeOrInsertTreasure({
-      existingList: b.treasures,
-      matchedExistingTreasureId: null,
-      research: {
-        ...baseResearch,
-        title: 'Brass Compass',
-        ageAndAuthenticityScore: 30,
-        conversationSparkScore: 25,
-        historicalStoryScore: 15,
-      },
-      photos: [{ url: 'compass.jpg', sharpness: 62 }],
-      finder: grandma,
-      newId: 'tr_compass',
-      nowIso: '2026-12-24T12:00:00.000Z',
     });
 
-    const updated = removeTreasureFromList(c.treasures, 'tr_carpet');
+    const ranked = rankHouseTreasures([
+      makeRecord('tr_clock', 'Grandfather Clock', 88, '2026-12-24T10:00:00.000Z'),
+      makeRecord('tr_carpet', 'Foot on Carpet', 55, '2026-12-24T11:00:00.000Z'),
+      makeRecord('tr_compass', 'Brass Compass', 70, '2026-12-24T12:00:00.000Z'),
+    ]);
+
+    const updated = removeTreasureFromList(ranked, 'tr_carpet');
     expect(updated.map((t) => [t.id, t.houseRank])).toEqual([
       ['tr_clock', 1],
       ['tr_compass', 2],

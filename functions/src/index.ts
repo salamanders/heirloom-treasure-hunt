@@ -676,7 +676,10 @@ export const submitOrMergeTreasure = onCall(
       const mergedResult = await db.runTransaction(async (tx) => {
         const snap = await tx.get(existingRef);
         if (!snap.exists) {
-          return null;
+          return {
+            skippedDeleted: true as const,
+            droppedUrls: incomingPhotos.map((p) => p.url),
+          };
         }
         const existing = snap.data()!;
         const existingSharpness = Number(existing.heroPhotoSharpness) || 0;
@@ -778,6 +781,7 @@ export const submitOrMergeTreasure = onCall(
 
         tx.update(existingRef, updatedFields);
         return {
+          skippedDeleted: false as const,
           treasureId: matchedId,
           merged: true,
           promotedSharpPhoto: shouldPromotePhoto,
@@ -787,18 +791,29 @@ export const submitOrMergeTreasure = onCall(
         };
       });
 
-      if (mergedResult) {
-        if (mergedResult.droppedUrls.length > 0) {
-          await deleteDroppedStoragePhotos(mergedResult.droppedUrls, houseId);
-        }
+      if (mergedResult.droppedUrls.length > 0) {
+        await deleteDroppedStoragePhotos(mergedResult.droppedUrls, houseId);
+      }
+
+      if (mergedResult.skippedDeleted) {
         return {
-          treasureId: mergedResult.treasureId,
-          merged: mergedResult.merged,
-          promotedSharpPhoto: mergedResult.promotedSharpPhoto,
-          title: mergedResult.title,
-          coolnessScore: mergedResult.coolnessScore,
+          treasureId: matchedId,
+          merged: false,
+          promotedSharpPhoto: false,
+          skippedDeleted: true,
+          title: '',
+          coolnessScore: 0,
         };
       }
+
+      return {
+        treasureId: mergedResult.treasureId,
+        merged: mergedResult.merged,
+        promotedSharpPhoto: mergedResult.promotedSharpPhoto,
+        skippedDeleted: false,
+        title: mergedResult.title,
+        coolnessScore: mergedResult.coolnessScore,
+      };
     }
 
     const pooled = poolAndSortPhotos(incomingPhotos);
@@ -851,6 +866,7 @@ export const submitOrMergeTreasure = onCall(
       treasureId: newRef.id,
       merged: false,
       promotedSharpPhoto: true,
+      skippedDeleted: false,
       title: newTitle,
       coolnessScore,
     };

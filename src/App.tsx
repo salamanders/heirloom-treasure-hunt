@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type {
   AppScreen,
+  CompletedFindSummary,
   HouseMembership,
   TreasureRecord,
   UserProfile,
@@ -19,6 +20,7 @@ import {
   subscribeToAuth,
   subscribeToHouseTreasures,
 } from './services/houseService';
+import { removeTreasureFromList } from './services/treasureMerge';
 import { BackgroundResearchQueue } from './services/backgroundResearch';
 import { WelcomeAuthScreen } from './components/WelcomeAuthScreen';
 import { HouseGateScreen } from './components/HouseGateScreen';
@@ -41,14 +43,11 @@ export function App() {
   const [checkingHouse, setCheckingHouse] = useState(false);
   const [houseLoadError, setHouseLoadError] = useState<string | null>(null);
   const [treasures, setTreasures] = useState<TreasureRecord[]>([]);
-  const [latestCompletedFind, setLatestCompletedFind] = useState<TreasureRecord | null>(null);
+  const [latestCompletedFind, setLatestCompletedFind] = useState<CompletedFindSummary | null>(null);
   const [backgroundError, setBackgroundError] = useState<string | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [busy, setBusy] = useState(() => hasPendingAuthRedirect());
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
-  const treasuresRef = useRef<TreasureRecord[]>(treasures);
-  treasuresRef.current = treasures;
 
   const researchQueueRef = useRef<BackgroundResearchQueue | null>(null);
   if (!researchQueueRef.current) {
@@ -56,10 +55,8 @@ export function App() {
       maxConcurrency: 2,
       closerWaitMs: 4_500,
       checkQuotaFn: reserveHouseResearchQuota,
-      getLatestTreasures: () => treasuresRef.current,
-      onTreasureSaved: ({ savedTreasure, updatedList }) => {
-        setTreasures(updatedList);
-        setLatestCompletedFind(savedTreasure);
+      onTreasureSaved: ({ completedFind }) => {
+        setLatestCompletedFind(completedFind);
       },
       onJobError: ({ workingTitle, error }) => {
         const detail =
@@ -293,13 +290,12 @@ export function App() {
             houseNickname={activeHouse.nickname}
             treasures={treasures}
             onRemoveTreasure={async (treasureId) => {
-              const updated = await removeHouseTreasure({
+              await removeHouseTreasure({
                 houseId: activeHouse.houseId,
                 treasureId,
-                existingTreasures: treasuresRef.current,
               });
               researchQueueRef.current?.forgetTreasure(treasureId);
-              setTreasures(updated);
+              setTreasures((prev) => removeTreasureFromList(prev, treasureId));
               setLatestCompletedFind((prev) => (prev?.id === treasureId ? null : prev));
             }}
             onLookAround={() => {

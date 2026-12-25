@@ -28,11 +28,7 @@ import type {
   UserProfile,
 } from '../types/treasure';
 import { getLiveFirebaseServices } from './firebase';
-import {
-  mergeOrInsertTreasure,
-  rankHouseTreasures,
-  removeTreasureFromList,
-} from './treasureMerge';
+import { rankHouseTreasures } from './treasureMerge';
 import { logClientError, logClientWarn } from './clientLogger';
 
 function createCodedGeoError(code: string, message: string): Error {
@@ -461,21 +457,24 @@ export function subscribeToHouseTreasures(
   });
 }
 
+export interface SaveTreasureResult {
+  treasureId: string;
+  title: string;
+  coolnessScore: number;
+  merged: boolean;
+  skippedDeleted: boolean;
+  uploadedUrlByDataUrl: Record<string, string>;
+}
+
 export async function saveOrMergeHouseTreasure(params: {
   user: UserProfile;
   house: HouseMembership;
   coords: Coordinates;
-  existingTreasures: TreasureRecord[];
   matchedExistingTreasureId: string | null;
   research: HistorianResearchResult;
   photos: Array<{ dataUrl: string; uploadedUrl?: string; sharpness: number; isDetail?: boolean }>;
   photoOnly?: boolean;
-}): Promise<{
-  savedTreasure: TreasureRecord;
-  updatedList: TreasureRecord[];
-  merged: boolean;
-  uploadedUrlByDataUrl: Record<string, string>;
-}> {
+}): Promise<SaveTreasureResult> {
   const services = requireFirebaseServices();
 
   const photoId = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -525,11 +524,25 @@ export async function saveOrMergeHouseTreasure(params: {
     .map((r) => (r.status === 'fulfilled' ? r.value : null))
     .filter((p): p is { url: string; sharpness: number; isDetail?: boolean } => p !== null);
 
-  let serverResult: { treasureId: string; merged: boolean; promotedSharpPhoto: boolean };
+  let serverResult: {
+    treasureId: string;
+    merged: boolean;
+    promotedSharpPhoto: boolean;
+    skippedDeleted?: boolean;
+    title?: string;
+    coolnessScore?: number;
+  };
   try {
     serverResult = await callCloudFunction<
       Record<string, unknown>,
-      { treasureId: string; merged: boolean; promotedSharpPhoto: boolean }
+      {
+        treasureId: string;
+        merged: boolean;
+        promotedSharpPhoto: boolean;
+        skippedDeleted?: boolean;
+        title?: string;
+        coolnessScore?: number;
+      }
     >('submitOrMergeTreasure', {
       houseId: params.house.houseId,
       lat: params.coords.lat,
@@ -558,19 +571,15 @@ export async function saveOrMergeHouseTreasure(params: {
     throw err;
   }
 
-  // Optimistic local merge until live Firestore onSnapshot fires.
-  const outcome = mergeOrInsertTreasure({
-    existingList: params.existingTreasures,
-    matchedExistingTreasureId: params.matchedExistingTreasureId,
-    research: params.research,
-    photos: uploadedPhotos,
-    finder: params.user,
-    newId: serverResult.treasureId,
-  });
   return {
-    savedTreasure: outcome.savedTreasure,
-    updatedList: outcome.treasures,
-    merged: outcome.merged,
+    treasureId: serverResult.treasureId,
+    title: serverResult.title || params.research.title || 'Family Heirloom',
+    coolnessScore:
+      typeof serverResult.coolnessScore === 'number'
+        ? serverResult.coolnessScore
+        : params.research.coolnessScore,
+    merged: serverResult.merged,
+    skippedDeleted: serverResult.skippedDeleted === true,
     uploadedUrlByDataUrl,
   };
 }
@@ -582,8 +591,7 @@ export async function saveOrMergeHouseTreasure(params: {
 export async function removeHouseTreasure(params: {
   houseId: string;
   treasureId: string;
-  existingTreasures: TreasureRecord[];
-}): Promise<TreasureRecord[]> {
+}): Promise<void> {
   await callCloudFunction<
     { houseId: string; treasureId: string },
     { deleted: boolean; treasureId: string }
@@ -591,5 +599,4 @@ export async function removeHouseTreasure(params: {
     houseId: params.houseId,
     treasureId: params.treasureId,
   });
-  return removeTreasureFromList(params.existingTreasures, params.treasureId);
 }

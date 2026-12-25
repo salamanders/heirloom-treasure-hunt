@@ -83,6 +83,13 @@ export interface TreasureRecord {
   mergedNotice?: string;
 }
 
+export interface CompletedFindSummary {
+  id: string;
+  title: string;
+  coolnessScore: number;
+  merged: boolean;
+}
+
 export interface UserProfile {
   uid: string;
   displayName: string;

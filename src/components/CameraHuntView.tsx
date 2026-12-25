@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   BoundingBox2D,
+  CompletedFindSummary,
   HouseMembership,
   HuntStage,
   ScoutCandidate,
@@ -73,7 +74,7 @@ interface CameraHuntViewProps {
   house: HouseMembership;
   treasures: TreasureRecord[];
   researchQueue: BackgroundResearchQueue;
-  latestCompletedFind: TreasureRecord | null;
+  latestCompletedFind: CompletedFindSummary | null;
   backgroundError: string | null;
   onClearBackgroundError: () => void;
   onViewLeaderboard: () => void;
@@ -382,7 +383,9 @@ export function CameraHuntView({
     if (stageRef.current === 'scouting' && Date.now() >= guidanceLockedUntilRef.current) {
       setGuidanceHeading(`Added to List: ${latestCompletedFind.title}`);
       setGuidanceText(
-        `Scored ${latestCompletedFind.coolnessScore} Coolness Points. Open Our Family's Treasure List anytime to read its story, or keep looking around.`
+        latestCompletedFind.coolnessScore > 0
+          ? `Scored ${latestCompletedFind.coolnessScore} Coolness Points. Open Our Family's Treasure List anytime to read its story, or keep looking around.`
+          : "Saved to your family list. Open Our Family's Treasure List anytime to read its story, or keep looking around."
       );
       guidanceLockedUntilRef.current = Date.now() + 4_500;
     }
@@ -1202,10 +1205,14 @@ export function CameraHuntView({
         } else {
           boxPillLabel = `${existingSaved.title} — In Family List`;
           heading = `Already Found: ${existingSaved.title}`;
+          const alreadyScoreText =
+            existingSaved.coolnessScore > 0
+              ? `Already in your list (${existingSaved.coolnessScore} Coolness Points).`
+              : 'Already in your list.';
           text =
             candidate.needsCloserLook && candidate.closerHint
-              ? `Already in your list (${existingSaved.coolnessScore} Coolness Points). ${candidate.closerHint}`
-              : `Already in your list (${existingSaved.coolnessScore} Coolness Points). Point at another item to keep exploring.`;
+              ? `${alreadyScoreText} ${candidate.closerHint}`
+              : `${alreadyScoreText} Point at another item to keep exploring.`;
         }
       } else if (photoUrl) {
         if (activeTagRef.current?.jobId) {

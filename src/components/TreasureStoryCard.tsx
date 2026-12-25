@@ -37,7 +37,11 @@ export function TreasureStoryCard({
 
   const crispAdditionalPhotos = treasure.additionalPhotos.slice(0, MAX_ADDITIONAL_PHOTOS);
 
-  const scoreLine = `${treasure.houseRank ? `Ranked #${treasure.houseRank} — ` : ''}${treasure.coolnessScore} Coolness Points`;
+  const scoreLabel =
+    treasure.coolnessScore > 0
+      ? `${treasure.coolnessScore} Coolness Points`
+      : 'Still checking score';
+  const scoreLine = `${treasure.houseRank ? `Ranked #${treasure.houseRank} — ` : ''}${scoreLabel}`;
 
   const actions: BottomAction[] = [
     {

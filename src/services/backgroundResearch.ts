@@ -1,15 +1,19 @@
 import type {
+  CompletedFindSummary,
   Coordinates,
   HistorianResearchResult,
   HouseMembership,
   InFlightTreasureSummary,
-  TreasureRecord,
   UserProfile,
 } from '../types/treasure';
 import { researchStoryWithGemini } from './aiCascade';
 import { logClientError } from './clientLogger';
 import { getActiveModelNames } from './firebase';
-import { requestBrowserCoordinates, saveOrMergeHouseTreasure } from './houseService';
+import {
+  requestBrowserCoordinates,
+  saveOrMergeHouseTreasure,
+  type SaveTreasureResult,
+} from './houseService';
 import { filterSharpPhotoSet } from './treasureMerge';
 
 export interface CapturedHuntPhoto {
@@ -36,7 +40,6 @@ export interface BackgroundResearchQueueDeps {
   recentDedupeGraceMs?: number;
   closerWaitMs?: number;
   now?: () => number;
-  getLatestTreasures: () => TreasureRecord[];
   researchFn?: (params: {
     photoDataUrls: string[];
     workingTitle: string;
@@ -48,22 +51,14 @@ export interface BackgroundResearchQueueDeps {
     user: UserProfile;
     house: HouseMembership;
     coords: Coordinates;
-    existingTreasures: TreasureRecord[];
     matchedExistingTreasureId: string | null;
     research: HistorianResearchResult;
     photos: CapturedHuntPhoto[];
     photoOnly?: boolean;
-  }) => Promise<{
-    savedTreasure: TreasureRecord;
-    updatedList: TreasureRecord[];
-    merged: boolean;
-    uploadedUrlByDataUrl?: Record<string, string>;
-  }>;
+  }) => Promise<SaveTreasureResult>;
   onTreasureSaved?: (result: {
     jobId: string;
-    savedTreasure: TreasureRecord;
-    updatedList: TreasureRecord[];
-    merged: boolean;
+    completedFind: CompletedFindSummary;
   }) => void;
   onJobError?: (info: { jobId: string; workingTitle: string; error: unknown }) => void;
 }
@@ -116,7 +111,6 @@ export class BackgroundResearchQueue {
   private readonly recentDedupeGraceMs: number;
   private readonly closerWaitMs: number;
   private readonly now: () => number;
-  private readonly getLatestTreasures: () => TreasureRecord[];
   private readonly researchFn: NonNullable<BackgroundResearchQueueDeps['researchFn']>;
   private readonly checkQuotaFn?: BackgroundResearchQueueDeps['checkQuotaFn'];
   private readonly getCoordsFn: NonNullable<BackgroundResearchQueueDeps['getCoordsFn']>;
@@ -134,7 +128,6 @@ export class BackgroundResearchQueue {
     this.recentDedupeGraceMs = deps.recentDedupeGraceMs ?? 6_000;
     this.closerWaitMs = Math.max(0, deps.closerWaitMs ?? 0);
     this.now = deps.now ?? (() => Date.now());
-    this.getLatestTreasures = deps.getLatestTreasures;
     this.researchFn = deps.researchFn ?? researchStoryWithGemini;
     this.checkQuotaFn = deps.checkQuotaFn;
     this.getCoordsFn = deps.getCoordsFn ?? requestBrowserCoordinates;
@@ -400,7 +393,6 @@ export class BackgroundResearchQueue {
         user: job.user,
         house: job.house,
         coords,
-        existingTreasures: this.getLatestTreasures(),
         matchedExistingTreasureId: targetMatchId,
         research,
         photos: crispPhotos,
@@ -408,20 +400,23 @@ export class BackgroundResearchQueue {
       });
 
       this.rememberUploadedUrls(job, saved.uploadedUrlByDataUrl);
-      job.savedTreasureId = saved.savedTreasure.id;
-      job.matchedExistingTreasureId = saved.savedTreasure.id;
 
-      if (job.revision !== myRevision || !this.jobs.has(job.jobId)) {
+      if (job.revision !== myRevision || !this.jobs.has(job.jobId) || saved.skippedDeleted) {
         return;
       }
 
+      job.savedTreasureId = saved.treasureId;
+      job.matchedExistingTreasureId = saved.treasureId;
       job.completedAtMs = this.now();
 
       this.onTreasureSaved?.({
         jobId: job.jobId,
-        savedTreasure: saved.savedTreasure,
-        updatedList: saved.updatedList,
-        merged: saved.merged,
+        completedFind: {
+          id: saved.treasureId,
+          title: saved.title,
+          coolnessScore: saved.coolnessScore,
+          merged: saved.merged,
+        },
       });
     } catch (err) {
       if (job.revision !== myRevision || !this.jobs.has(job.jobId)) {

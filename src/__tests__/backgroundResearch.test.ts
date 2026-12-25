@@ -4,9 +4,9 @@ import { CLOSER_DIRECTIONS, CLOSER_DIRECTION_HINTS } from '../services/aiCascade
 import type {
   HistorianResearchResult,
   HouseMembership,
-  TreasureRecord,
   UserProfile,
 } from '../types/treasure';
+import type { SaveTreasureResult } from '../services/houseService';
 
 const testUser: UserProfile = {
   uid: 'u1',
@@ -36,28 +36,20 @@ function makeResearchResult(title: string, score = 84): HistorianResearchResult 
   };
 }
 
-function makeTreasureRecord(id: string, title: string, photoUrls: string[]): TreasureRecord {
+function makeSaveResult(
+  treasureId: string,
+  title: string,
+  merged: boolean,
+  overrides?: Partial<SaveTreasureResult>
+): SaveTreasureResult {
   return {
-    id,
+    treasureId,
     title,
-    eraGuess: 'Early 1900s',
-    visualSummary: `${title} summary`,
-    authenticityStatus: 'Likely Authentic Original',
     coolnessScore: 84,
-    heroPhotoUrl: photoUrls[0] ?? 'overview.jpg',
-    heroPhotoSharpness: 58,
-    additionalPhotos: photoUrls.slice(1).map((url) => ({
-      url,
-      sharpness: 64,
-      takenByName: 'Grandma Rose',
-      isDetail: true,
-    })),
-    historicalStory: 'Verifiable historical facts.',
-    discoveredByUid: 'u1',
-    discoveredByName: 'Grandma Rose',
-    discoveredAtIso: '2026-12-24T12:00:00.000Z',
-    contributors: [],
-    groundingSources: [],
+    merged,
+    skippedDeleted: false,
+    uploadedUrlByDataUrl: {},
+    ...overrides,
   };
 }
 
@@ -73,7 +65,6 @@ describe('BackgroundResearchQueue and 20-direction close-up enum', () => {
   });
 
   it('supersedes an in-flight single-photo research job when the user leans in for a close-up, saving only once', async () => {
-    let list: TreasureRecord[] = [];
     const resolvers: Array<(res: HistorianResearchResult) => void> = [];
     const researchCalls: string[][] = [];
 
@@ -84,20 +75,13 @@ describe('BackgroundResearchQueue and 20-direction close-up enum', () => {
       });
     });
 
-    const saveFn = vi.fn(async (params: { photos: Array<{ dataUrl: string }> }) => {
-      const saved = makeTreasureRecord(
-        'clock_1',
-        'Seth Thomas Mantel Clock',
-        params.photos.map((p) => p.dataUrl)
-      );
-      list = [saved];
-      return { savedTreasure: saved, updatedList: list, merged: false };
-    });
+    const saveFn = vi.fn(async () =>
+      makeSaveResult('clock_1', 'Seth Thomas Mantel Clock', false, { coolnessScore: 88 })
+    );
 
     const onSaved = vi.fn();
     const queue = new BackgroundResearchQueue({
       maxConcurrency: 2,
-      getLatestTreasures: () => list,
       getCoordsFn: async () => ({ lat: 37.4, lng: -122.1 }),
       researchFn,
       saveFn,
@@ -120,7 +104,7 @@ describe('BackgroundResearchQueue and 20-direction close-up enum', () => {
     ]);
     expect(researchCalls).toEqual([['data:image/jpeg;base64,overview']]);
 
-    // User leans in 3s later while revision 1 is still running in Neon!
+    // User leans in 3s later while revision 1 is still running!
     const attached = queue.attachCloseUpPhoto(jobId, {
       dataUrl: 'data:image/jpeg;base64,dial_closeup',
       sharpness: 68,
@@ -145,34 +129,28 @@ describe('BackgroundResearchQueue and 20-direction close-up enum', () => {
       expect(saveFn).toHaveBeenCalledTimes(1);
     });
     expect(onSaved).toHaveBeenCalledTimes(1);
-    expect(list).toHaveLength(1);
-    expect(list[0].additionalPhotos).toHaveLength(1);
+    expect(onSaved).toHaveBeenCalledWith({
+      jobId,
+      completedFind: {
+        id: 'clock_1',
+        title: 'Seth Thomas Mantel Clock',
+        coolnessScore: 88,
+        merged: false,
+      },
+    });
   });
 
   it('merges into the existing savedTreasureId if a close-up is attached after initial research already finished', async () => {
-    let list: TreasureRecord[] = [];
     const saveFn = vi.fn(
-      async (params: {
-        matchedExistingTreasureId: string | null;
-        photos: Array<{ dataUrl: string }>;
-      }) => {
-        const id = params.matchedExistingTreasureId ?? 'stein_saved_1';
-        const saved = makeTreasureRecord(
-          id,
+      async (params: { matchedExistingTreasureId: string | null }) =>
+        makeSaveResult(
+          params.matchedExistingTreasureId ?? 'stein_saved_1',
           'Bavarian Stein',
-          params.photos.map((p) => p.dataUrl)
-        );
-        list = [saved];
-        return {
-          savedTreasure: saved,
-          updatedList: list,
-          merged: Boolean(params.matchedExistingTreasureId),
-        };
-      }
+          Boolean(params.matchedExistingTreasureId)
+        )
     );
 
     const queue = new BackgroundResearchQueue({
-      getLatestTreasures: () => list,
       getCoordsFn: async () => ({ lat: 37.4, lng: -122.1 }),
       researchFn: async () => makeResearchResult('Bavarian Stein', 82),
       saveFn,
@@ -193,7 +171,6 @@ describe('BackgroundResearchQueue and 20-direction close-up enum', () => {
     });
     expect(saveFn.mock.calls[0][0].matchedExistingTreasureId).toBeNull();
 
-    // Now attach bottom stamp close-up after initial save finished -> must merge into 'stein_saved_1'!
     queue.attachCloseUpPhoto(jobId, {
       dataUrl: 'data:image/jpeg;base64,stein_bottom_stamp',
       sharpness: 61,
@@ -206,24 +183,21 @@ describe('BackgroundResearchQueue and 20-direction close-up enum', () => {
     expect(saveFn.mock.calls[1][0].matchedExistingTreasureId).toBe('stein_saved_1');
   });
 
-  it('evicts forgotten treasures from in-flight catalog and prevents stale saves', async () => {
-    let list: TreasureRecord[] = [];
+  it('evicts forgotten treasures from in-flight catalog and prevents stale saves or announcements', async () => {
     let resolveResearch!: (res: HistorianResearchResult) => void;
+    let resolveSave!: (res: SaveTreasureResult) => void;
 
-    const saveFn = vi.fn(async () => {
-      const saved = makeTreasureRecord('carpet_1', 'Carpet', ['carpet.jpg']);
-      list = [saved];
-      return { savedTreasure: saved, updatedList: list, merged: false };
-    });
+    const saveFn = vi.fn(async () => makeSaveResult('carpet_1', 'Carpet', false));
+    const onSaved = vi.fn();
 
     const queue = new BackgroundResearchQueue({
-      getLatestTreasures: () => list,
       getCoordsFn: async () => ({ lat: 37.4, lng: -122.1 }),
       researchFn: () =>
         new Promise<HistorianResearchResult>((resolve) => {
           resolveResearch = resolve;
         }),
       saveFn,
+      onTreasureSaved: onSaved,
     });
 
     const jobId = queue.enqueue({
@@ -237,7 +211,6 @@ describe('BackgroundResearchQueue and 20-direction close-up enum', () => {
     });
 
     expect(queue.getInFlightCatalog()).toHaveLength(1);
-
     queue.forgetTreasure(jobId);
     expect(queue.getInFlightCatalog()).toHaveLength(0);
 
@@ -246,43 +219,76 @@ describe('BackgroundResearchQueue and 20-direction close-up enum', () => {
     await Promise.resolve();
     expect(saveFn).not.toHaveBeenCalled();
 
-    // Also evicts a completed job matched by savedTreasureId.
-    const savedQueue = new BackgroundResearchQueue({
-      getLatestTreasures: () => list,
+    // Also ignores an in-progress save when forgotten mid-save.
+    const midSaveQueue = new BackgroundResearchQueue({
       getCoordsFn: async () => ({ lat: 37.4, lng: -122.1 }),
-      researchFn: async () => makeResearchResult('Carpet Mistake', 15),
-      saveFn,
+      researchFn: async () => makeResearchResult('Mid Save Item', 50),
+      saveFn: () =>
+        new Promise<SaveTreasureResult>((resolve) => {
+          resolveSave = resolve;
+        }),
+      onTreasureSaved: onSaved,
     });
 
-    savedQueue.enqueue({
+    const midJobId = midSaveQueue.enqueue({
       user: testUser,
       house: testHouse,
-      workingTitle: 'Carpet Mistake',
-      visualSummary: 'Carpet under shoes',
-      preliminarySummary: 'Carpet under shoes',
-      matchedExistingTreasureId: null,
-      initialPhoto: { dataUrl: 'data:image/jpeg;base64,carpet2', sharpness: 42, isDetail: false },
+      workingTitle: 'Mid Save Item',
+      visualSummary: 'Item',
+      preliminarySummary: 'Item',
+      matchedExistingTreasureId: 'item_mid',
+      initialPhoto: { dataUrl: 'data:image/jpeg;base64,mid', sharpness: 50, isDetail: false },
+    });
+
+    await vi.waitFor(() => {
+      expect(typeof resolveSave).toBe('function');
+    });
+    midSaveQueue.forgetTreasure(midJobId);
+    resolveSave(makeSaveResult('item_mid', 'Mid Save Item', true));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it('does not announce or mark completed when server reports skippedDeleted', async () => {
+    const onSaved = vi.fn();
+    const saveFn = vi.fn(async () =>
+      makeSaveResult('deleted_1', '', false, { skippedDeleted: true, coolnessScore: 0 })
+    );
+
+    const queue = new BackgroundResearchQueue({
+      getCoordsFn: async () => ({ lat: 37.4, lng: -122.1 }),
+      researchFn: async () => makeResearchResult('Deleted Vase', 66),
+      saveFn,
+      onTreasureSaved: onSaved,
+    });
+
+    queue.enqueue({
+      user: testUser,
+      house: testHouse,
+      workingTitle: 'Deleted Vase',
+      visualSummary: 'Vase',
+      preliminarySummary: 'Vase',
+      matchedExistingTreasureId: 'deleted_1',
+      initialPhoto: { dataUrl: 'data:image/jpeg;base64,vase', sharpness: 55, isDetail: false },
     });
 
     await vi.waitFor(() => {
       expect(saveFn).toHaveBeenCalledTimes(1);
     });
-    expect(savedQueue.getInFlightCatalog()).toHaveLength(1);
-
-    savedQueue.forgetTreasure('carpet_1');
-    expect(savedQueue.getInFlightCatalog()).toHaveLength(0);
+    await Promise.resolve();
+    expect(onSaved).not.toHaveBeenCalled();
   });
 
   it('skips Stage 3 research and quota checks completely for photoOnly updates', async () => {
     const researchFn = vi.fn(async () => makeResearchResult('Unused', 80));
     const checkQuotaFn = vi.fn(async () => {});
-    const saveFn = vi.fn(async (params: { photoOnly?: boolean; matchedExistingTreasureId: string | null }) => {
-      const saved = makeTreasureRecord(params.matchedExistingTreasureId ?? 'x', 'Clock', ['new_sharp.jpg']);
-      return { savedTreasure: saved, updatedList: [saved], merged: true };
-    });
+    const saveFn = vi.fn(
+      async (params: { photoOnly?: boolean; matchedExistingTreasureId: string | null }) =>
+        makeSaveResult(params.matchedExistingTreasureId ?? 'x', 'Clock', true)
+    );
 
     const queue = new BackgroundResearchQueue({
-      getLatestTreasures: () => [],
       getCoordsFn: async () => ({ lat: 37.4, lng: -122.1 }),
       checkQuotaFn,
       researchFn,
@@ -317,14 +323,10 @@ describe('BackgroundResearchQueue and 20-direction close-up enum', () => {
         researchCalls.push(params.photoDataUrls);
         return makeResearchResult('Antique Vase', 86);
       });
-      const saveFn = vi.fn(async (params: { photos: Array<{ dataUrl: string }> }) => {
-        const saved = makeTreasureRecord('vase_1', 'Antique Vase', params.photos.map((p) => p.dataUrl));
-        return { savedTreasure: saved, updatedList: [saved], merged: false };
-      });
+      const saveFn = vi.fn(async () => makeSaveResult('vase_1', 'Antique Vase', false));
 
       const queue = new BackgroundResearchQueue({
         closerWaitMs: 4_500,
-        getLatestTreasures: () => [],
         getCoordsFn: async () => ({ lat: 37.4, lng: -122.1 }),
         researchFn,
         saveFn,
@@ -356,7 +358,6 @@ describe('BackgroundResearchQueue and 20-direction close-up enum', () => {
         ['data:image/jpeg;base64,vase_front', 'data:image/jpeg;base64,vase_mark'],
       ]);
 
-      // Second job: flushPendingJob starts research immediately without waiting 4.5s.
       const job2 = queue.enqueue({
         user: testUser,
         house: testHouse,
@@ -385,23 +386,21 @@ describe('BackgroundResearchQueue and 20-direction close-up enum', () => {
         photos: Array<{ dataUrl: string; uploadedUrl?: string }>;
       }) => {
         saveCalls.push(params.photos.map((p) => ({ dataUrl: p.dataUrl, uploadedUrl: p.uploadedUrl })));
-        const saved = makeTreasureRecord(params.matchedExistingTreasureId ?? 'lamp_1', 'Tiffany Lamp', [
-          'https://firebasestorage.googleapis.com/v0/b/x/o/lamp_front.jpg',
-        ]);
-        return {
-          savedTreasure: saved,
-          updatedList: [saved],
-          merged: Boolean(params.matchedExistingTreasureId),
-          uploadedUrlByDataUrl: {
-            'data:image/jpeg;base64,lamp_front':
-              'https://firebasestorage.googleapis.com/v0/b/x/o/lamp_front.jpg',
-          },
-        };
+        return makeSaveResult(
+          params.matchedExistingTreasureId ?? 'lamp_1',
+          'Tiffany Lamp',
+          Boolean(params.matchedExistingTreasureId),
+          {
+            uploadedUrlByDataUrl: {
+              'data:image/jpeg;base64,lamp_front':
+                'https://firebasestorage.googleapis.com/v0/b/x/o/lamp_front.jpg',
+            },
+          }
+        );
       }
     );
 
     const queue = new BackgroundResearchQueue({
-      getLatestTreasures: () => [],
       getCoordsFn: async () => ({ lat: 37.4, lng: -122.1 }),
       researchFn: async () => makeResearchResult('Tiffany Lamp', 90),
       saveFn,
@@ -449,7 +448,6 @@ describe('BackgroundResearchQueue and 20-direction close-up enum', () => {
     const onJobError = vi.fn();
 
     const queue = new BackgroundResearchQueue({
-      getLatestTreasures: () => [],
       getCoordsFn: async () => ({ lat: 37.4, lng: -122.1 }),
       checkQuotaFn: async () => {
         throw new Error('Daily limit reached');

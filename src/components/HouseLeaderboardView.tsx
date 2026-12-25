@@ -77,7 +77,9 @@ export function HouseLeaderboardView({
                     )}
                     <div>
                       <p className="leaderboard-rank">
-                        #{rank} — {item.coolnessScore} Coolness Points
+                        {item.coolnessScore > 0
+                          ? `#${rank} — ${item.coolnessScore} Coolness Points`
+                          : `#${rank} — Still checking score`}
                       </p>
                       <p className="leaderboard-title">{item.title}</p>
                       <span className={badgeClass} style={{ marginBlockEnd: '0.35rem', fontSize: '0.95rem' }}>

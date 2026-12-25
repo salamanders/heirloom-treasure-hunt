@@ -15,32 +15,63 @@ export const MIN_ADDITIONAL_PHOTO_SHARPNESS = 45;
 export const MAX_ADDITIONAL_SHARPNESS_DROP = 12;
 export const MAX_ADDITIONAL_PHOTOS = 8;
 
+function toFiniteScore(value: unknown): number | undefined {
+  if (value === null || value === undefined || value === '') {
+    return undefined;
+  }
+  const num = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(num) ? num : undefined;
+}
+
 export function clampScoreBreakdown(
   raw: {
-    ageAndAuthenticityScore: number;
-    conversationSparkScore: number;
-    historicalStoryScore: number;
+    ageAndAuthenticityScore?: number | null;
+    conversationSparkScore?: number | null;
+    historicalStoryScore?: number | null;
   },
-  fallbackCoolnessScore?: number
+  fallbackCoolnessScore?: number | null
 ): ScoreBreakdown {
+  const rawAge = toFiniteScore(raw.ageAndAuthenticityScore);
+  const rawSpark = toFiniteScore(raw.conversationSparkScore);
+  const rawHistory = toFiniteScore(raw.historicalStoryScore);
+  const rawFallback = toFiniteScore(fallbackCoolnessScore);
+
+  const hasAnySubScore =
+    rawAge !== undefined || rawSpark !== undefined || rawHistory !== undefined;
+
+  if (!hasAnySubScore) {
+    if (rawFallback !== undefined && rawFallback > 0) {
+      return {
+        ageAndAuthenticityScore: 0,
+        conversationSparkScore: 0,
+        historicalStoryScore: 0,
+        coolnessScore: Math.max(1, Math.min(100, Math.round(rawFallback))),
+      };
+    }
+    return {
+      ageAndAuthenticityScore: 0,
+      conversationSparkScore: 0,
+      historicalStoryScore: 0,
+      coolnessScore: 0,
+    };
+  }
+
   const ageAndAuthenticityScore = Math.max(
     0,
-    Math.min(45, Math.round(Number(raw.ageAndAuthenticityScore) || 0))
+    Math.min(45, Math.round(rawAge ?? 0))
   );
   const conversationSparkScore = Math.max(
     0,
-    Math.min(35, Math.round(Number(raw.conversationSparkScore) || 0))
+    Math.min(35, Math.round(rawSpark ?? 0))
   );
   const historicalStoryScore = Math.max(
     0,
-    Math.min(20, Math.round(Number(raw.historicalStoryScore) || 0))
+    Math.min(20, Math.round(rawHistory ?? 0))
   );
   const sum = ageAndAuthenticityScore + conversationSparkScore + historicalStoryScore;
-  const rawTotal =
-    sum === 0 && fallbackCoolnessScore !== undefined
-      ? Math.round(Number(fallbackCoolnessScore) || 0)
-      : sum;
-  const coolnessScore = Math.max(1, Math.min(100, rawTotal));
+  const rawTotal = sum === 0 && rawFallback !== undefined ? Math.round(rawFallback) : sum;
+  const coolnessScore =
+    rawTotal <= 0 ? 0 : Math.max(1, Math.min(100, rawTotal));
   return {
     ageAndAuthenticityScore,
     conversationSparkScore,
