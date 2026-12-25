@@ -304,7 +304,7 @@ export function useTreasureScanner({
     if (stageRef.current === 'scouting' && Date.now() >= guidanceLockedUntilRef.current) {
       setGuidanceHeading(`Added to List: ${latestCompletedFind.title}`);
       setGuidanceText(
-        "Saved to your family list. Open Our Family's Hidden History List anytime to read its story, or keep looking around."
+        'Saved. Open History List anytime to read its story, or keep looking around.'
       );
       guidanceLockedUntilRef.current = Date.now() + MIN_GUIDANCE_DWELL_MS;
     }

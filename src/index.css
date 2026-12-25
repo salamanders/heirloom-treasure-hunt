@@ -338,6 +338,22 @@ p, li {
   margin-block-end: 0.75rem;
 }
 
+.story-badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  margin-block-end: 0.75rem;
+}
+
+.story-badge-row .authenticity-badge {
+  margin-block-end: 0;
+}
+
+.story-badge-row .field-hint {
+  margin: 0;
+}
+
 .badge-original {
   background-color: var(--forest-bg);
   color: var(--forest);

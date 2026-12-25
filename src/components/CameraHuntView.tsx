@@ -133,7 +133,7 @@ export function CameraHuntView({
               className="btn btn-secondary bottom-bar-btn"
               onClick={onViewLeaderboard}
             >
-              Our Family&apos;s Hidden History List
+              History List
             </button>
             <button
               type="button"
@@ -169,7 +169,7 @@ export function CameraHuntView({
                 actions={[
                   {
                     id: 'btn-outside-view-list',
-                    label: "Read Our Family's Saved Hidden History List",
+                    label: 'History List',
                     variant: 'primary',
                     onClick: onViewLeaderboard,
                   },

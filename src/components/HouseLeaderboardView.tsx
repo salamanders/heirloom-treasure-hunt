@@ -26,9 +26,9 @@ export function HouseLeaderboardView({
     return (
       <TreasureStoryCard
         treasure={selectedTreasure}
-        primaryBottomActionLabel="Back to Our Family's Hidden History List"
+        primaryBottomActionLabel="History List"
         onPrimaryBottomAction={() => setSelectedId(null)}
-        secondaryBottomActionLabel="Look Around for Hidden History"
+        secondaryBottomActionLabel="Look Around"
         onSecondaryBottomAction={onLookAround}
         onRemoveTreasure={
           onRemoveTreasure
@@ -45,11 +45,7 @@ export function HouseLeaderboardView({
   return (
     <>
       <section className="calm-reveal" aria-labelledby="leaderboard-heading">
-        <h1 id="leaderboard-heading">Our Family&apos;s Hidden History List</h1>
-        <p>
-          Ranked hidden history items inside <strong>{houseNickname}</strong>. Touch any
-          item below to read its story.
-        </p>
+        <h1 id="leaderboard-heading">{houseNickname} — Hidden History</h1>
 
         {treasures.length === 0 ? (
           <div className="status-banner status-info">
@@ -83,8 +79,7 @@ export function HouseLeaderboardView({
                         {item.authenticityStatus}
                       </span>
                       <p className="leaderboard-meta">
-                        Found by {item.discoveredByName} on{' '}
-                        {formatPlainDate(item.discoveredAtIso)}
+                        {item.discoveredByName} · {formatPlainDate(item.discoveredAtIso)}
                       </p>
                     </div>
                   </button>
@@ -99,7 +94,7 @@ export function HouseLeaderboardView({
         actions={[
           {
             id: 'nav-hunt-btn',
-            label: 'Look Around for Hidden History',
+            label: 'Look Around',
             variant: 'primary',
             onClick: onLookAround,
           },

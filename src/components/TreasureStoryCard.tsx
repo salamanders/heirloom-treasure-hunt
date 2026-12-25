@@ -86,9 +86,14 @@ export function TreasureStoryCard({
           </div>
         )}
 
-        <span className={getAuthenticityBadgeClass(treasure.authenticityStatus)}>
-          {treasure.authenticityStatus}
-        </span>
+        <div className="story-badge-row">
+          <span className={getAuthenticityBadgeClass(treasure.authenticityStatus)}>
+            {treasure.authenticityStatus}
+          </span>
+          {treasure.eraGuess && (
+            <span className="field-hint">{treasure.eraGuess}</span>
+          )}
+        </div>
 
         <h1 id="story-card-title">
           {treasure.houseRank ? (
@@ -98,9 +103,6 @@ export function TreasureStoryCard({
           ) : null}
           {treasure.title}
         </h1>
-        <p className="field-hint" style={{ marginBlockEnd: '1rem' }}>
-          Estimated era: <strong>{treasure.eraGuess}</strong>
-        </p>
 
         {treasure.heroPhotoUrl && (
           <img
@@ -110,7 +112,6 @@ export function TreasureStoryCard({
           />
         )}
 
-        <h2>History of This Item</h2>
         {paragraphs.map((para, idx) => (
           <p key={idx}>{para}</p>
         ))}

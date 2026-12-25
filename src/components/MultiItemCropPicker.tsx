@@ -16,10 +16,6 @@ export function MultiItemCropPicker({
     <>
       <section className="crop-picker-section calm-reveal" aria-labelledby="crop-picker-heading">
         <h1 id="crop-picker-heading">Which Item Do You Want to Look Closer At?</h1>
-        <p>
-          We spotted several interesting things at once. Touch the big picture of
-          the one you are curious about—no tiny boxes to aim for.
-        </p>
 
         <div className="crop-picker-grid">
           {candidates.map((candidate) => (

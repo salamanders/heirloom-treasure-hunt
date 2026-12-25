@@ -47,9 +47,7 @@ export function HouseGateScreen({
       <section>
         <h1>Join or Start Your Family&apos;s House</h1>
         <p>
-          Signed in as <strong>{user.displayName}</strong>. Join your
-          family&apos;s house with the six-digit code or start a new house while
-          standing inside it.
+          Signed in as <strong>{user.displayName}</strong>.
         </p>
 
         {(errorMessage || formHint) && (
