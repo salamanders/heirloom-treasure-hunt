@@ -19,6 +19,12 @@ See [docs/mvp-scope.md](docs/mvp-scope.md) for the list of 25 extras that were a
 - Do **not** invent custom wrappers, user-agent sniffing, runtime config overrides, custom `sessionStorage`/`localStorage` state machines, or non-standard workarounds when a standard SDK or browser primitive exists.
 - If you believe a custom workaround is genuinely unavoidable, **stop first**, explain in plain English why the standard approach fails, and get explicit user approval before writing custom code.
 
+## Rule 3: Ultra-Short Phone-Friendly Replies (Hard Rule)
+
+- **Assume the user is on a small phone screen.** No novels, no walls of text.
+- **Lead with the verdict in one line** (e.g., "Not worth doing right now" or "Yes, quick win").
+- **2–4 short lines or bullets max by default.** Give the "should we?" answer first; save step-by-step manuals until the user says "do it" or asks how.
+
 ## Core Product Constraints (Only What Was Requested)
 
 - **Zero icons and zero ambiguous slang.** Use plain, literal everyday English readable by someone under 90 who predates computers and email (e.g., "Take a Picture," not "Post").
