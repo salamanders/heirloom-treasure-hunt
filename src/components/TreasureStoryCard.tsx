@@ -1,9 +1,11 @@
+import { useRef, useState } from 'react';
 import type { TreasureRecord } from '../types/treasure';
 import {
   formatPlainDate,
   getAuthenticityBadgeClass,
   isKeepableAdditionalPhoto,
 } from '../services/treasureMerge';
+import { logClientError } from '../services/clientLogger';
 import { BottomActionBar, type BottomAction } from './BottomActionBar';
 
 interface TreasureStoryCardProps {
@@ -12,6 +14,7 @@ interface TreasureStoryCardProps {
   onPrimaryBottomAction: () => void;
   secondaryBottomActionLabel?: string;
   onSecondaryBottomAction?: () => void;
+  onRemoveTreasure?: () => Promise<void>;
 }
 
 export function TreasureStoryCard({
@@ -20,7 +23,12 @@ export function TreasureStoryCard({
   onPrimaryBottomAction,
   secondaryBottomActionLabel,
   onSecondaryBottomAction,
+  onRemoveTreasure,
 }: TreasureStoryCardProps) {
+  const confirmDialogRef = useRef<HTMLDialogElement>(null);
+  const [removing, setRemoving] = useState(false);
+  const [removeError, setRemoveError] = useState<string | null>(null);
+
   const paragraphs = treasure.historicalStory
     .split(/\n+/)
     .map((p) => p.trim())
@@ -50,6 +58,25 @@ export function TreasureStoryCard({
         ]
       : []),
   ];
+
+  async function handleConfirmRemove() {
+    if (!onRemoveTreasure || removing) return;
+    setRemoving(true);
+    setRemoveError(null);
+    try {
+      await onRemoveTreasure();
+      confirmDialogRef.current?.close();
+    } catch (err) {
+      logClientError('removeHouseTreasure', err, { treasureId: treasure.id });
+      setRemoveError(
+        err instanceof Error
+          ? err.message
+          : 'Could not remove this item right now. Please try again.'
+      );
+    } finally {
+      setRemoving(false);
+    }
+  }
 
   return (
     <>
@@ -134,7 +161,79 @@ export function TreasureStoryCard({
             </ul>
           </div>
         )}
+
+        {onRemoveTreasure && (
+          <div className="section-divider" style={{ marginBlockStart: '1.5rem' }}>
+            <button
+              type="button"
+              id="btn-open-remove-dialog"
+              className="btn btn-danger-outline btn-block"
+              onClick={() => {
+                setRemoveError(null);
+                confirmDialogRef.current?.showModal();
+              }}
+            >
+              Remove This Item From Our List
+            </button>
+          </div>
+        )}
       </article>
+
+      {onRemoveTreasure && (
+        <dialog
+          ref={confirmDialogRef}
+          id="remove-treasure-dialog"
+          className="family-dialog"
+          aria-labelledby="remove-dialog-title"
+          onCancel={(e) => {
+            if (removing) {
+              e.preventDefault();
+            }
+          }}
+          onClose={() => {
+            if (confirmDialogRef.current) {
+              confirmDialogRef.current.returnValue = '';
+            }
+            setRemoveError(null);
+          }}
+        >
+          <h1 id="remove-dialog-title">Remove {treasure.title}?</h1>
+          <p>
+            This will permanently remove this item and its pictures from your
+            family&apos;s treasure list.
+          </p>
+
+          {removeError && (
+            <div role="alert" className="status-banner status-error">
+              {removeError}
+            </div>
+          )}
+
+          <div className="stack-sm" style={{ marginBlockStart: '1.15rem' }}>
+            <form method="dialog">
+              <button
+                type="submit"
+                id="btn-keep-treasure"
+                value="keep"
+                className="btn btn-secondary btn-block"
+                disabled={removing}
+                autoFocus
+              >
+                Keep This Item
+              </button>
+            </form>
+            <button
+              type="button"
+              id="btn-confirm-remove-treasure"
+              className="btn btn-danger btn-block"
+              disabled={removing}
+              onClick={() => void handleConfirmRemove()}
+            >
+              {removing ? 'Removing This Item...' : 'Yes, Remove This Item'}
+            </button>
+          </div>
+        </dialog>
+      )}
 
       <BottomActionBar actions={actions} />
     </>

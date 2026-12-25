@@ -12,6 +12,7 @@ import {
   getUserHouse,
   hasPendingAuthRedirect,
   joinFamilyHouse,
+  removeHouseTreasure,
   requestBrowserCoordinates,
   signInWithGoogle,
   subscribeToAuth,
@@ -255,6 +256,16 @@ export function App() {
           <HouseLeaderboardView
             houseNickname={activeHouse.nickname}
             treasures={treasures}
+            onRemoveTreasure={async (treasureId) => {
+              const updated = await removeHouseTreasure({
+                houseId: activeHouse.houseId,
+                treasureId,
+                existingTreasures: treasuresRef.current,
+              });
+              researchQueueRef.current?.forgetTreasure(treasureId);
+              setTreasures(updated);
+              setLatestCompletedFind((prev) => (prev?.id === treasureId ? null : prev));
+            }}
             onLookAround={() => {
               setErrorMessage(null);
               setScreen('hunt');

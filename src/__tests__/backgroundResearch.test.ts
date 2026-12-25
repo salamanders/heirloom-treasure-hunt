@@ -205,4 +205,71 @@ describe('BackgroundResearchQueue and 20-direction close-up enum', () => {
     });
     expect(saveFn.mock.calls[1][0].matchedExistingTreasureId).toBe('stein_saved_1');
   });
+
+  it('evicts forgotten treasures from in-flight catalog and prevents stale saves', async () => {
+    let list: TreasureRecord[] = [];
+    let resolveResearch!: (res: HistorianResearchResult) => void;
+
+    const saveFn = vi.fn(async () => {
+      const saved = makeTreasureRecord('carpet_1', 'Carpet', ['carpet.jpg']);
+      list = [saved];
+      return { savedTreasure: saved, updatedList: list, merged: false };
+    });
+
+    const queue = new BackgroundResearchQueue({
+      getLatestTreasures: () => list,
+      researchFn: () =>
+        new Promise<HistorianResearchResult>((resolve) => {
+          resolveResearch = resolve;
+        }),
+      saveFn,
+    });
+
+    const jobId = queue.enqueue({
+      user: testUser,
+      house: testHouse,
+      workingTitle: 'Carpet Rug',
+      visualSummary: 'Wall-to-wall carpet',
+      preliminarySummary: 'Wall-to-wall carpet',
+      matchedExistingTreasureId: null,
+      initialPhoto: { dataUrl: 'data:image/jpeg;base64,carpet', sharpness: 40, isDetail: false },
+      cachedCoords: { lat: 37.4, lng: -122.1 },
+    });
+
+    expect(queue.getInFlightCatalog()).toHaveLength(1);
+
+    queue.forgetTreasure(jobId);
+    expect(queue.getInFlightCatalog()).toHaveLength(0);
+
+    resolveResearch(makeResearchResult('Wall-to-Wall Carpet', 12));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(saveFn).not.toHaveBeenCalled();
+
+    // Also evicts a completed job matched by savedTreasureId.
+    const savedQueue = new BackgroundResearchQueue({
+      getLatestTreasures: () => list,
+      researchFn: async () => makeResearchResult('Carpet Mistake', 15),
+      saveFn,
+    });
+
+    savedQueue.enqueue({
+      user: testUser,
+      house: testHouse,
+      workingTitle: 'Carpet Mistake',
+      visualSummary: 'Carpet under shoes',
+      preliminarySummary: 'Carpet under shoes',
+      matchedExistingTreasureId: null,
+      initialPhoto: { dataUrl: 'data:image/jpeg;base64,carpet2', sharpness: 42, isDetail: false },
+      cachedCoords: { lat: 37.4, lng: -122.1 },
+    });
+
+    await vi.waitFor(() => {
+      expect(saveFn).toHaveBeenCalledTimes(1);
+    });
+    expect(savedQueue.getInFlightCatalog()).toHaveLength(1);
+
+    savedQueue.forgetTreasure('carpet_1');
+    expect(savedQueue.getInFlightCatalog()).toHaveLength(0);
+  });
 });

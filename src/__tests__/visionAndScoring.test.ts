@@ -11,6 +11,7 @@ import {
   clampScoreBreakdown,
   filterSharpPhotoSet,
   mergeOrInsertTreasure,
+  removeTreasureFromList,
 } from '../services/treasureMerge';
 import { DEFAULT_MODEL_NAMES } from '../services/firebase';
 import type { HistorianResearchResult, ScoutCandidate, UserProfile } from '../types/treasure';
@@ -243,5 +244,72 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
       stage2Coach: 'gemini-helium',
       stage3Historian: 'gemini-4-neon',
     });
+  });
+
+  it('removes a treasure from the list and re-ranks remaining items #1, #2', () => {
+    const baseResearch: HistorianResearchResult = {
+      title: 'Item',
+      eraGuess: '1900s',
+      visualSummary: 'Summary',
+      authenticityStatus: 'Likely Authentic Original',
+      ageAndAuthenticityScore: 40,
+      conversationSparkScore: 30,
+      historicalStoryScore: 18,
+      coolnessScore: 88,
+      historicalStory: 'Story.',
+      groundingSources: [],
+    };
+
+    const a = mergeOrInsertTreasure({
+      existingList: [],
+      matchedExistingTreasureId: null,
+      research: { ...baseResearch, title: 'Grandfather Clock', coolnessScore: 88 },
+      photos: [{ url: 'clock.jpg', sharpness: 60 }],
+      finder: grandma,
+      newId: 'tr_clock',
+      nowIso: '2026-12-24T10:00:00.000Z',
+    });
+    const b = mergeOrInsertTreasure({
+      existingList: a.treasures,
+      matchedExistingTreasureId: null,
+      research: {
+        ...baseResearch,
+        title: 'Foot on Carpet',
+        ageAndAuthenticityScore: 25,
+        conversationSparkScore: 20,
+        historicalStoryScore: 10,
+      },
+      photos: [{ url: 'carpet.jpg', sharpness: 50 }],
+      finder: grandma,
+      newId: 'tr_carpet',
+      nowIso: '2026-12-24T11:00:00.000Z',
+    });
+    const c = mergeOrInsertTreasure({
+      existingList: b.treasures,
+      matchedExistingTreasureId: null,
+      research: {
+        ...baseResearch,
+        title: 'Brass Compass',
+        ageAndAuthenticityScore: 30,
+        conversationSparkScore: 25,
+        historicalStoryScore: 15,
+      },
+      photos: [{ url: 'compass.jpg', sharpness: 62 }],
+      finder: grandma,
+      newId: 'tr_compass',
+      nowIso: '2026-12-24T12:00:00.000Z',
+    });
+
+    const updated = removeTreasureFromList(c.treasures, 'tr_carpet');
+    expect(updated.map((t) => [t.id, t.houseRank])).toEqual([
+      ['tr_clock', 1],
+      ['tr_compass', 2],
+    ]);
+
+    const updatedMissing = removeTreasureFromList(updated, 'does_not_exist');
+    expect(updatedMissing.map((t) => [t.id, t.houseRank])).toEqual([
+      ['tr_clock', 1],
+      ['tr_compass', 2],
+    ]);
   });
 });

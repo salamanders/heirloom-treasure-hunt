@@ -49,6 +49,13 @@ export function rankHouseTreasures(treasures: TreasureRecord[]): TreasureRecord[
   }));
 }
 
+export function removeTreasureFromList(
+  existingList: TreasureRecord[],
+  treasureId: string
+): TreasureRecord[] {
+  return rankHouseTreasures(existingList.filter((t) => t.id !== treasureId));
+}
+
 export interface MergeOutcome {
   treasures: TreasureRecord[];
   savedTreasure: TreasureRecord;

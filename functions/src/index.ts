@@ -721,6 +721,87 @@ export const submitOrMergeTreasure = onCall(
 );
 
 /**
+ * Deletes a saved treasure and all of its Storage photos.
+ * Allowed for any verified member of the family house from anywhere (no 150m GPS check required).
+ */
+export const deleteTreasure = onCall(
+  { enforceAppCheck: true, region: 'us-central1' },
+  async (request) => {
+    const user = requireSignedIn(request.auth);
+    const { houseId: rawHouseId, treasureId: rawTreasureId } = request.data ?? {};
+    const houseId = typeof rawHouseId === 'string' ? rawHouseId.trim() : '';
+    const treasureId = typeof rawTreasureId === 'string' ? rawTreasureId.trim() : '';
+
+    if (
+      houseId.length < 4 ||
+      treasureId.length < 2 ||
+      houseId.includes('/') ||
+      treasureId.includes('/')
+    ) {
+      throw new HttpsError('invalid-argument', 'Missing item details.');
+    }
+
+    const houseRef = db.collection('houses').doc(houseId);
+    const memberSnap = await houseRef.collection('members').doc(user.uid).get();
+    if (!memberSnap.exists) {
+      throw new HttpsError(
+        'permission-denied',
+        'Only members of this family house can remove items from the list.'
+      );
+    }
+
+    const treasureRef = houseRef.collection('treasures').doc(treasureId);
+    const txResult = await db.runTransaction(async (tx) => {
+      const [treasureSnap, houseSnap] = await Promise.all([
+        tx.get(treasureRef),
+        tx.get(houseRef),
+      ]);
+      if (!treasureSnap.exists) {
+        return { deleted: false, photoUrls: [] as string[] };
+      }
+
+      const data = treasureSnap.data() ?? {};
+      const photoUrls: string[] = [];
+      if (typeof data.heroPhotoUrl === 'string' && data.heroPhotoUrl.trim().length > 0) {
+        photoUrls.push(data.heroPhotoUrl.trim());
+      }
+      if (Array.isArray(data.additionalPhotos)) {
+        for (const item of data.additionalPhotos) {
+          if (
+            item &&
+            typeof item === 'object' &&
+            typeof (item as { url?: unknown }).url === 'string' &&
+            (item as { url: string }).url.trim().length > 0
+          ) {
+            photoUrls.push((item as { url: string }).url.trim());
+          }
+        }
+      }
+
+      tx.delete(treasureRef);
+      if (houseSnap.exists) {
+        const currentCount = Number(houseSnap.data()?.treasureCount) || 0;
+        tx.update(houseRef, {
+          treasureCount: Math.max(0, currentCount - 1),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      }
+
+      return { deleted: true, photoUrls };
+    });
+
+    if (txResult.photoUrls.length > 0) {
+      await deleteDroppedStoragePhotos(txResult.photoUrls, houseId);
+    }
+
+    return {
+      deleted: txResult.deleted,
+      treasureId,
+    };
+  }
+);
+
+/**
  * Returns the 6-digit invite code strictly to an existing house member currently
  * within 150 meters of the house. Backfills encryptedCode for legacy houses created
  * before this feature existed.

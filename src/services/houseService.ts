@@ -22,7 +22,11 @@ import type {
   UserProfile,
 } from '../types/treasure';
 import { getLiveFirebaseServices } from './firebase';
-import { mergeOrInsertTreasure, rankHouseTreasures } from './treasureMerge';
+import {
+  mergeOrInsertTreasure,
+  rankHouseTreasures,
+  removeTreasureFromList,
+} from './treasureMerge';
 import { logClientError, logClientWarn } from './clientLogger';
 
 export function requestBrowserCoordinates(): Promise<Coordinates> {
@@ -430,7 +434,10 @@ export async function saveOrMergeHouseTreasure(params: {
     });
   }
 
-  await callCloudFunction('submitOrMergeTreasure', {
+  const serverResult = await callCloudFunction<
+    Record<string, unknown>,
+    { treasureId: string; merged: boolean; promotedSharpPhoto: boolean }
+  >('submitOrMergeTreasure', {
     houseId: params.house.houseId,
     lat: params.coords.lat,
     lng: params.coords.lng,
@@ -457,10 +464,30 @@ export async function saveOrMergeHouseTreasure(params: {
     research: params.research,
     photos: uploadedPhotos,
     finder: params.user,
+    newId: serverResult.treasureId,
   });
   return {
     savedTreasure: outcome.savedTreasure,
     updatedList: outcome.treasures,
     merged: outcome.merged,
   };
+}
+
+/**
+ * Permanently removes a saved treasure and its Storage photos.
+ * Any verified member of the family house can call this from anywhere.
+ */
+export async function removeHouseTreasure(params: {
+  houseId: string;
+  treasureId: string;
+  existingTreasures: TreasureRecord[];
+}): Promise<TreasureRecord[]> {
+  await callCloudFunction<
+    { houseId: string; treasureId: string },
+    { deleted: boolean; treasureId: string }
+  >('deleteTreasure', {
+    houseId: params.houseId,
+    treasureId: params.treasureId,
+  });
+  return removeTreasureFromList(params.existingTreasures, params.treasureId);
 }

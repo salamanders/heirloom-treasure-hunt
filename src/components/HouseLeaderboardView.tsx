@@ -7,6 +7,7 @@ import { TreasureStoryCard } from './TreasureStoryCard';
 interface HouseLeaderboardViewProps {
   houseNickname: string;
   treasures: TreasureRecord[];
+  onRemoveTreasure?: (treasureId: string) => Promise<void>;
   onLookAround: () => void;
   onOpenInvite: () => void;
 }
@@ -14,6 +15,7 @@ interface HouseLeaderboardViewProps {
 export function HouseLeaderboardView({
   houseNickname,
   treasures,
+  onRemoveTreasure,
   onLookAround,
   onOpenInvite,
 }: HouseLeaderboardViewProps) {
@@ -28,6 +30,14 @@ export function HouseLeaderboardView({
         onPrimaryBottomAction={() => setSelectedId(null)}
         secondaryBottomActionLabel="Look Around for Treasures"
         onSecondaryBottomAction={onLookAround}
+        onRemoveTreasure={
+          onRemoveTreasure
+            ? async () => {
+                await onRemoveTreasure(selectedTreasure.id);
+                setSelectedId(null);
+              }
+            : undefined
+        }
       />
     );
   }

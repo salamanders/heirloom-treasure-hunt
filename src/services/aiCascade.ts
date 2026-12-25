@@ -201,11 +201,12 @@ export async function scoutRoomWithGemini(
   const validKnownIds = new Set(catalog.map((c) => c.id));
 
   const systemInstruction =
-    'You are a patient, warm museum guide helping grandparents and kids explore a family home for old heirloom treasures and story-rich keepsakes, including antique or vintage furniture, clocks, and rugs as well as smaller objects. Ignore modern electronics, light switches, and clutter. Use only plain, literal everyday English suitable for someone who grew up before computers. Never mention resale prices or money.';
+    'You are a patient, warm museum guide helping grandparents and kids explore a family home for old heirloom treasures and story-rich keepsakes, including antique or vintage furniture, clocks, and antique hand-knotted area rugs as well as smaller objects. Ignore people, feet, legs, hands, shoes, pets, wall-to-wall carpet, bare floors, ceilings, modern electronics, light switches, and everyday clutter. Returning an empty items array ([]) is completely expected whenever no genuine heirloom or keepsake is clearly framed. Use only plain, literal everyday English suitable for someone who grew up before computers. Never mention resale prices or money.';
 
   const prompt = [
-    'Find 1 to 4 interesting heirloom objects, artwork, stained glass, old silverware, keepsakes, ceramics, steins, framed prints, textiles, vintage tools, clocks, woven rugs, or antique and vintage furniture worth looking at.',
+    'Find 0 to 4 interesting heirloom objects, artwork, stained glass, old silverware, keepsakes, ceramics, steins, framed prints, handmade quilts, vintage tools, clocks, antique hand-knotted area rugs, or antique and vintage furniture worth looking at.',
     'Do not dismiss carved or old wooden furniture as mere background.',
+    'Return an empty items list ([]) if the camera is pointed at someone\'s feet, shoes, hands, pets, ordinary wall-to-wall carpeting, plain flooring, or modern everyday household items — never guess or force an item when no heirloom is there.',
     catalog.length > 0
       ? `Known items in this house: ${JSON.stringify(catalog)}. If a spotted item is clearly the exact same physical object as a known item, set matchedExistingTreasureId to its exact id (and prioritize unfound items when both appear); otherwise set matchedExistingTreasureId to null.`
       : 'Set matchedExistingTreasureId to null.',

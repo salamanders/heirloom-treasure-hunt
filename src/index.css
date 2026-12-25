@@ -203,6 +203,26 @@ p, li {
   background-color: var(--paper-muted);
 }
 
+.btn-danger {
+  background-color: var(--danger);
+  color: var(--paper-elevated);
+  border-color: var(--danger);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background-color: #6B1717;
+}
+
+.btn-danger-outline {
+  background-color: var(--paper-elevated);
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.btn-danger-outline:hover:not(:disabled) {
+  background-color: var(--danger-bg);
+}
+
 .btn:disabled,
 .btn[aria-disabled='true'] {
   opacity: 0.62;

@@ -219,6 +219,20 @@ export class BackgroundResearchQueue {
     return out;
   }
 
+  forgetTreasure(idOrJobId: string): void {
+    if (!idOrJobId) return;
+    for (const [jobId, job] of this.jobs.entries()) {
+      if (
+        jobId === idOrJobId ||
+        job.savedTreasureId === idOrJobId ||
+        job.matchedExistingTreasureId === idOrJobId
+      ) {
+        job.revision += 1;
+        this.jobs.delete(jobId);
+      }
+    }
+  }
+
   private pruneExpiredCompleted(): void {
     const t = this.now();
     for (const [id, job] of this.jobs.entries()) {
