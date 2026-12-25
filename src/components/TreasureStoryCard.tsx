@@ -38,12 +38,6 @@ export function TreasureStoryCard({
 
   const crispAdditionalPhotos = treasure.additionalPhotos.slice(0, MAX_ADDITIONAL_PHOTOS);
 
-  const scoreLabel =
-    treasure.coolnessScore > 0
-      ? `${treasure.coolnessScore} Coolness Points`
-      : 'Still checking score';
-  const scoreLine = `${treasure.houseRank ? `Ranked #${treasure.houseRank} — ` : ''}${scoreLabel}`;
-
   const actions: BottomAction[] = [
     {
       id: 'btn-story-primary-action',
@@ -96,7 +90,14 @@ export function TreasureStoryCard({
           {treasure.authenticityStatus}
         </span>
 
-        <h1 id="story-card-title">{treasure.title}</h1>
+        <h1 id="story-card-title">
+          {treasure.houseRank ? (
+            <>
+              <span className="leaderboard-rank">#{treasure.houseRank}</span>{' '}
+            </>
+          ) : null}
+          {treasure.title}
+        </h1>
         <p className="field-hint" style={{ marginBlockEnd: '1rem' }}>
           Estimated era: <strong>{treasure.eraGuess}</strong>
         </p>
@@ -108,8 +109,6 @@ export function TreasureStoryCard({
             className="hero-photo"
           />
         )}
-
-        <p className="score-number-line">{scoreLine}</p>
 
         <h2>History of This Item</h2>
         {paragraphs.map((para, idx) => (

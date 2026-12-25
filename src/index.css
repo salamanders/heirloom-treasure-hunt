@@ -561,14 +561,6 @@ p, li {
   margin-block-end: 1rem;
 }
 
-.score-number-line {
-  font-family: var(--font-heading);
-  font-size: clamp(1.45rem, 4.2vw, 1.85rem);
-  font-weight: 700;
-  color: var(--ink);
-  margin: 0 0 1rem;
-}
-
 
 /* Sticky Bottom Thumb Bar */
 .sticky-bottom-bar {
@@ -640,11 +632,7 @@ p, li {
 }
 
 .leaderboard-rank {
-  font-family: var(--font-heading);
-  font-size: 1.15rem;
-  font-weight: 700;
   color: var(--terracotta);
-  margin: 0 0 0.25rem;
 }
 
 .leaderboard-title {

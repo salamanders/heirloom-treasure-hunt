@@ -337,9 +337,7 @@ export function useTreasureScanner({
     if (stageRef.current === 'scouting' && Date.now() >= guidanceLockedUntilRef.current) {
       setGuidanceHeading(`Added to List: ${latestCompletedFind.title}`);
       setGuidanceText(
-        latestCompletedFind.coolnessScore > 0
-          ? `Scored ${latestCompletedFind.coolnessScore} Coolness Points. Open Our Family's Treasure List anytime to read its story, or keep looking around.`
-          : "Saved to your family list. Open Our Family's Treasure List anytime to read its story, or keep looking around."
+        "Saved to your family list. Open Our Family's Treasure List anytime to read its story, or keep looking around."
       );
       guidanceLockedUntilRef.current = Date.now() + MIN_GUIDANCE_DWELL_MS;
     }
@@ -459,14 +457,10 @@ export function useTreasureScanner({
         } else {
           boxPillLabel = `${existingSaved.title} — In Family List`;
           heading = `Already Found: ${existingSaved.title}`;
-          const alreadyScoreText =
-            existingSaved.coolnessScore > 0
-              ? `Already in your list (${existingSaved.coolnessScore} Coolness Points).`
-              : 'Already in your list.';
           text =
             candidate.needsCloserLook && candidate.closerHint
-              ? `${alreadyScoreText} ${candidate.closerHint}`
-              : `${alreadyScoreText} Point at another item to keep exploring.`;
+              ? `Already in your list. ${candidate.closerHint}`
+              : 'Already in your list. Point at another item to keep exploring.';
         }
       } else if (photoUrl) {
         if (activeTagRef.current?.jobId) {

@@ -47,8 +47,8 @@ export function HouseLeaderboardView({
       <section className="calm-reveal" aria-labelledby="leaderboard-heading">
         <h1 id="leaderboard-heading">Our Family&apos;s Treasure List</h1>
         <p>
-          Ranked treasures inside <strong>{houseNickname}</strong>, ordered by
-          Coolness Points. Touch any treasure below to read its history.
+          Ranked treasures inside <strong>{houseNickname}</strong>. Touch any
+          treasure below to read its history.
         </p>
 
         {treasures.length === 0 ? (
@@ -76,12 +76,9 @@ export function HouseLeaderboardView({
                       />
                     )}
                     <div>
-                      <p className="leaderboard-rank">
-                        {item.coolnessScore > 0
-                          ? `#${rank} — ${item.coolnessScore} Coolness Points`
-                          : `#${rank} — Still checking score`}
+                      <p className="leaderboard-title">
+                        <span className="leaderboard-rank">#{rank}</span> {item.title}
                       </p>
-                      <p className="leaderboard-title">{item.title}</p>
                       <span className={badgeClass} style={{ marginBlockEnd: '0.35rem', fontSize: '0.95rem' }}>
                         {item.authenticityStatus}
                       </span>
