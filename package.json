@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "Zero-icon, silent, hands-free family heirloom treasure hunt powered by Firebase AI Logic.",
+  "description": "Zero-icon, silent, hands-free Hidden History app powered by Firebase AI Logic.",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",

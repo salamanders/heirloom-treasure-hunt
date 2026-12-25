@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Non-interactive Firebase Blaze setup helper for Family Heirloom Treasure Hunt.
+# Non-interactive Firebase Blaze setup helper for Hidden History.
 # Never hardcode secrets or print $FIREBASE_TOKEN.
 
 PROJECT_ID="${1:-}"

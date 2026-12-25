@@ -1,4 +1,4 @@
-# Family Heirloom Treasure Hunt
+# Hidden History
 
 A **zero-icon, completely silent, hands-free** Progressive Web App (PWA) for family members to wander around their house together, point their phone cameras at heirlooms, follow gentle visual close-up guidance, and read the stories and conversation questions behind each find.
 
@@ -9,7 +9,7 @@ A **zero-icon, completely silent, hands-free** Progressive Web App (PWA) for fam
 
 See [docs/mvp-scope.md](docs/mvp-scope.md) for the full record of what was kept and removed during the MVP audit.
 
-- **No Icons, No Slang, Big Readable Text**: Plain everyday English buttons (`Look Around for Treasures`, `Our Family's Treasure List`, `Invite Family to This House`, `Close This Window`) in 20px+ `Atkinson Hyperlegible` with 64px+ full-width touch bars.
+- **No Icons, No Slang, Big Readable Text**: Plain everyday English buttons (`Look Around for Hidden History`, `Our Family's Hidden History List`, `Invite Family to This House`, `Close This Window`) in 20px+ `Atkinson Hyperlegible` with 64px+ full-width touch bars.
 - **Silent, Slow, Never Disappearing**: Zero AI voice or sound effects. Bounding boxes and directional pointer arrows guide the eye on the live camera canvas. Story cards stay open until you press the bottom bar.
 - **Hands-Free 4-Stage Quota-Safe AI Cascade** (`src/vision/frameAnalyzer.ts` + `src/services/aiCascade.ts`):
   - **Stage 0 (On-Device, 0 tokens)**: 3x3 Laplacian sharpness burst buffer (picks the least blurry shot internally), motion delta gate, 64-bit perceptual scene hash deduplication, and 90-second resting-phone sleep (camera pixel stillness + passive `devicemotion` gyro/accelerometer events when available).
@@ -22,7 +22,7 @@ See [docs/mvp-scope.md](docs/mvp-scope.md) for the full record of what was kept 
   - Each Google account connects to one family house.
   - Houses use random opaque IDs and **never store or index street addresses**.
   - `houseSecrets/{houseId}` and `rateLimits/{key}` are strictly server-only (`allow read, write: if false`).
-  - Joining a house and scanning/saving treasures require **Google Sign-In + 6-digit code + GPS within 150 meters** (note: browser GPS coordinates are client-reported, so the location check is a proximity guardrail against casual mistakes while the 6-digit house code, App Check, atomic transactional rate limits, per-house failed-join lockouts, and server-side membership are the primary security barriers).
+  - Joining a house and scanning/saving hidden history require **Google Sign-In + 6-digit code + GPS within 150 meters** (note: browser GPS coordinates are client-reported, so the location check is a proximity guardrail against casual mistakes while the 6-digit house code, App Check, atomic transactional rate limits, per-house failed-join lockouts, and server-side membership are the primary security barriers).
   - Verified family members can still read all saved stories after driving home.
 
 ## Tests & Builds

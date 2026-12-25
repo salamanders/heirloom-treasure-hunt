@@ -75,7 +75,7 @@ export function CameraHuntView({
     <>
       {/* Live viewfinder stays permanently mounted so <video>.srcObject is never dropped. */}
       <div className="camera-fullscreen-shell" hidden={isSheetStage}>
-        <h1 className="visually-hidden">Look Around for Treasures</h1>
+        <h1 className="visually-hidden">Look Around for Hidden History</h1>
 
         {activeError && (
           <div
@@ -133,7 +133,7 @@ export function CameraHuntView({
               className="btn btn-secondary bottom-bar-btn"
               onClick={onViewLeaderboard}
             >
-              Our Family&apos;s Treasure List
+              Our Family&apos;s Hidden History List
             </button>
             <button
               type="button"
@@ -169,7 +169,7 @@ export function CameraHuntView({
                 actions={[
                   {
                     id: 'btn-outside-view-list',
-                    label: "Read Our Family's Saved Treasure List",
+                    label: "Read Our Family's Saved Hidden History List",
                     variant: 'primary',
                     onClick: onViewLeaderboard,
                   },

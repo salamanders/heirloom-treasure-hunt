@@ -35,10 +35,10 @@ const InviteFamilyDialog = lazy(() =>
 );
 
 const SCREEN_TITLES: Record<AppScreen, string> = {
-  welcome: 'Welcome | Family Heirloom Treasure Hunt',
-  'house-gate': 'Join Family House | Family Heirloom Treasure Hunt',
-  hunt: 'Look Around for Treasures | Family Heirloom Treasure Hunt',
-  leaderboard: "Our Family's Treasure List | Family Heirloom Treasure Hunt",
+  welcome: 'Welcome | Hidden History',
+  'house-gate': 'Join Family House | Hidden History',
+  hunt: 'Look Around for Hidden History | Hidden History',
+  leaderboard: "Our Family's Hidden History List | Hidden History",
 };
 
 export function App() {

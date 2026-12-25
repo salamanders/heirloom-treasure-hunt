@@ -154,7 +154,7 @@ export function InviteFamilyDialog({
 
       <p className="field-hint">
         For privacy, neighbors down the street cannot join or view your family
-        treasure list even if they guess a street address.
+        hidden history list even if they guess a street address.
       </p>
 
       {house && (

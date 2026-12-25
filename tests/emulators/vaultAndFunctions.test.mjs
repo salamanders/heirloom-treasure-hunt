@@ -177,7 +177,7 @@ async function expectRuleDenied(promise, label) {
   }
 }
 
-describe('Heirloom Treasure Hunt emulator integration tests', () => {
+describe('Hidden History emulator integration tests', () => {
   let owner;
   let member;
   let outsider;

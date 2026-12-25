@@ -205,7 +205,7 @@ export function TreasureStoryCard({
           <h1 id="remove-dialog-title">Remove {treasure.title}?</h1>
           <p>
             This will permanently remove this item and its pictures from your
-            family&apos;s treasure list.
+            family&apos;s hidden history list.
           </p>
 
           {removeError && (

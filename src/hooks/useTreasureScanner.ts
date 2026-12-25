@@ -243,7 +243,7 @@ export function useTreasureScanner({
     setStage((prev) => {
       if (prev === 'outside-house-blocked') {
         setGuidanceHeading('Back Inside the Family House');
-        setGuidanceText('Location confirmed. Ready to look around for treasures.');
+        setGuidanceText('Location confirmed. Ready to look around for hidden history.');
         return 'scouting';
       }
       return prev;
@@ -304,7 +304,7 @@ export function useTreasureScanner({
     if (stageRef.current === 'scouting' && Date.now() >= guidanceLockedUntilRef.current) {
       setGuidanceHeading(`Added to List: ${latestCompletedFind.title}`);
       setGuidanceText(
-        "Saved to your family list. Open Our Family's Treasure List anytime to read its story, or keep looking around."
+        "Saved to your family list. Open Our Family's Hidden History List anytime to read its story, or keep looking around."
       );
       guidanceLockedUntilRef.current = Date.now() + MIN_GUIDANCE_DWELL_MS;
     }
@@ -588,7 +588,7 @@ export function useTreasureScanner({
         if (decision.mode === 'crop-picker') {
           clearOverlayAndTracker();
           setStage('crop-picker');
-          setGuidanceHeading('Several Treasures Spotted Together');
+          setGuidanceHeading('Several Hidden History Items Spotted Together');
           setGuidanceText(decision.guidanceText);
           return;
         }

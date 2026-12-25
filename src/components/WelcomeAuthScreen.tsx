@@ -15,10 +15,10 @@ export function WelcomeAuthScreen({
 
   return (
     <section className="calm-reveal">
-      <h1>Family Heirloom Treasure Hunt</h1>
+      <h1>Hidden History</h1>
       <p>
         Sign in with your Google account to look around your family&apos;s house
-        for heirloom treasures and the stories behind them.
+        for hidden history and the stories behind each item.
       </p>
 
       {errorMessage && (

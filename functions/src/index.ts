@@ -607,15 +607,15 @@ export const submitOrMergeTreasure = onCall(
     const coords = requireValidCoordinates(lat, lng);
 
     if (typeof houseId !== 'string' || !treasure || typeof treasure !== 'object') {
-      throw new HttpsError('invalid-argument', 'Missing treasure details.');
+      throw new HttpsError('invalid-argument', 'Missing hidden history details.');
     }
 
     const { houseRef, distance, maxRadiusMeters } = await loadMemberHouseDistance({
       houseId,
       uid: user.uid,
       coords,
-      invalidIdMessage: 'Missing treasure details.',
-      notMemberMessage: 'Only family members of this house can save treasures here.',
+      invalidIdMessage: 'Missing hidden history details.',
+      notMemberMessage: 'Only family members of this house can save hidden history here.',
     });
 
     const effectiveRadius = effectiveHouseRadiusMeters(accuracyMeters, maxRadiusMeters);
@@ -627,7 +627,7 @@ export const submitOrMergeTreasure = onCall(
       });
       throw new HttpsError(
         'permission-denied',
-        `You must be inside the family house (within ${Math.round(maxRadiusMeters)} meters) to add or update treasures. Reading saved stories still works from home.`
+        `You must be inside the family house (within ${Math.round(maxRadiusMeters)} meters) to add or update hidden history. Reading saved stories still works from home.`
       );
     }
 
@@ -864,7 +864,7 @@ export const submitOrMergeTreasure = onCall(
           uid: user.uid,
           name: user.displayName,
           contributedAt: nowIso,
-          note: 'First discovered this treasure',
+          note: 'First discovered this hidden history',
         },
       ],
       groundingSources: safeGroundingSources,

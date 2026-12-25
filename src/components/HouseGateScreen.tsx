@@ -63,7 +63,7 @@ export function HouseGateScreen({
         <form onSubmit={handleJoinSubmit} aria-labelledby="join-house-heading">
           <h2 id="join-house-heading">Join With a Six-Digit House Code</h2>
           <p className="field-hint" id="join-code-help">
-            Ask the family member who started the treasure hunt for the six
+            Ask the family member who started Hidden History for the six
             numbers shown on their screen. Your phone must be within 150 meters
             of the house.
           </p>
