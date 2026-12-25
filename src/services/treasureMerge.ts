@@ -6,11 +6,13 @@ import type {
   UserProfile,
 } from '../types/treasure';
 import {
+  MAX_ADDITIONAL_PHOTOS,
   MAX_ADDITIONAL_SHARPNESS_DROP,
   MIN_ADDITIONAL_PHOTO_SHARPNESS,
   clampScoreBreakdown,
   filterSharpPhotoSet,
   isKeepableAdditionalPhoto,
+  mergeTreasurePhotos,
   normalizeAuthenticityStatus,
   poolAndSortPhotos,
   sanitizeGroundingSources,
@@ -20,11 +22,13 @@ import {
 
 export type { GroundingSourceRule, ScoreBreakdown };
 export {
+  MAX_ADDITIONAL_PHOTOS,
   MAX_ADDITIONAL_SHARPNESS_DROP,
   MIN_ADDITIONAL_PHOTO_SHARPNESS,
   clampScoreBreakdown,
   filterSharpPhotoSet,
   isKeepableAdditionalPhoto,
+  mergeTreasurePhotos,
   normalizeAuthenticityStatus,
   poolAndSortPhotos,
   sanitizeGroundingSources,

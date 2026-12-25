@@ -26,6 +26,7 @@ import {
 import {
   clampScoreBreakdown,
   filterSharpPhotoSet,
+  mergeTreasurePhotos,
   normalizeAuthenticityStatus,
   poolAndSortPhotos,
   sanitizeGroundingSources,
@@ -660,6 +661,7 @@ export const submitOrMergeTreasure = onCall(
       });
     }
 
+    const photoOnly = treasure.photoOnly === true;
     const nowIso = new Date().toISOString();
 
     const matchedId =
@@ -677,6 +679,15 @@ export const submitOrMergeTreasure = onCall(
         }
         const existing = snap.data()!;
         const existingSharpness = Number(existing.heroPhotoSharpness) || 0;
+        const existingHero: PooledPhoto | null =
+          typeof existing.heroPhotoUrl === 'string' && existing.heroPhotoUrl
+            ? {
+                url: existing.heroPhotoUrl,
+                sharpness: existingSharpness,
+                takenByName: String(existing.discoveredByName ?? 'Family Member'),
+                ...(existing.heroPhotoIsDetail === true ? { isDetail: true } : {}),
+              }
+            : null;
         const existingAdditional: PooledPhoto[] = Array.isArray(existing.additionalPhotos)
           ? existing.additionalPhotos
               .filter((p: unknown) => Boolean(p && typeof p === 'object' && typeof (p as PooledPhoto).url === 'string'))
@@ -688,25 +699,20 @@ export const submitOrMergeTreasure = onCall(
               }))
           : [];
 
-        const pooled = poolAndSortPhotos([
-          ...(typeof existing.heroPhotoUrl === 'string' && existing.heroPhotoUrl
-            ? [
-                {
-                  url: existing.heroPhotoUrl,
-                  sharpness: existingSharpness,
-                  takenByName: String(existing.discoveredByName ?? 'Family Member'),
-                },
-              ]
-            : []),
-          ...existingAdditional,
-          ...incomingPhotos,
+        const existingUrlSet = new Set<string>([
+          ...(existingHero ? [existingHero.url] : []),
+          ...existingAdditional.map((p) => p.url),
         ]);
 
-        const { kept, dropped } = filterSharpPhotoSet(pooled);
-        const bestPhoto = kept[0];
-        const keptAdditional = kept.slice(1);
-        const droppedUrls = dropped.map((p) => p.url);
-        const shouldPromotePhoto = Boolean(bestPhoto && bestPhoto.url !== existing.heroPhotoUrl);
+        const {
+          hero: bestPhoto,
+          additional: keptAdditional,
+          droppedIncoming,
+          promotedSharpPhoto: shouldPromotePhoto,
+        } = mergeTreasurePhotos(existingHero, existingAdditional, incomingPhotos);
+
+        // Only newly incoming blurry/overflow photos can ever be dropped; existing family photos are preserved.
+        const droppedUrls = droppedIncoming.map((p) => p.url);
 
         const contributors: Array<{ uid: string; name: string; contributedAt: string; note: string }> =
           Array.isArray(existing.contributors) ? [...existing.contributors] : [];
@@ -722,20 +728,48 @@ export const submitOrMergeTreasure = onCall(
         }
 
         const existingScore = Number(existing.coolnessScore) || 0;
-        const upgradeStory = coolnessScore >= existingScore || incomingPhotos.length > 1;
+        const hasNewDetailPhoto = incomingPhotos.some(
+          (p) => p.isDetail === true && !existingUrlSet.has(p.url)
+        );
+        const upgradeStory =
+          !photoOnly &&
+          coolnessScore > 0 &&
+          (coolnessScore >= existingScore ||
+            hasNewDetailPhoto ||
+            incomingPhotos.length > 1 ||
+            existingScore === 0);
+
+        const finalTitle = upgradeStory
+          ? (typeof treasure.title === 'string' && treasure.title.trim()
+              ? treasure.title.trim().slice(0, 120)
+              : String(existing.title ?? 'Family Heirloom'))
+          : String(existing.title ?? 'Family Heirloom');
+        const finalScore = upgradeStory ? coolnessScore : existingScore;
 
         const updatedFields: Record<string, unknown> = {
           heroPhotoUrl: bestPhoto?.url ?? String(existing.heroPhotoUrl ?? ''),
           heroPhotoSharpness: bestPhoto?.sharpness ?? existingSharpness,
+          heroPhotoIsDetail: bestPhoto?.isDetail === true,
           additionalPhotos: keptAdditional,
           contributors,
           updatedAt: FieldValue.serverTimestamp(),
         };
 
         if (upgradeStory) {
+          updatedFields.title = finalTitle;
+          updatedFields.eraGuess =
+            typeof treasure.eraGuess === 'string' && treasure.eraGuess.trim()
+              ? treasure.eraGuess.trim().slice(0, 80)
+              : String(existing.eraGuess ?? 'Date being researched');
+          updatedFields.visualSummary =
+            typeof treasure.visualSummary === 'string'
+              ? treasure.visualSummary.trim().slice(0, 300)
+              : String(existing.visualSummary ?? '');
           updatedFields.authenticityStatus = authenticityStatus;
-          updatedFields.coolnessScore = coolnessScore;
-          updatedFields.historicalStory = String(treasure.historicalStory ?? existing.historicalStory).slice(0, 3000);
+          updatedFields.coolnessScore = finalScore;
+          updatedFields.historicalStory = String(
+            treasure.historicalStory ?? existing.historicalStory
+          ).slice(0, 3000);
           updatedFields.groundingSources = Array.isArray(treasure.groundingSources)
             ? safeGroundingSources
             : sanitizeGroundingSources(existing.groundingSources, 10);
@@ -747,6 +781,8 @@ export const submitOrMergeTreasure = onCall(
           merged: true,
           promotedSharpPhoto: shouldPromotePhoto,
           droppedUrls,
+          title: finalTitle,
+          coolnessScore: finalScore,
         };
       });
 
@@ -758,6 +794,8 @@ export const submitOrMergeTreasure = onCall(
           treasureId: mergedResult.treasureId,
           merged: mergedResult.merged,
           promotedSharpPhoto: mergedResult.promotedSharpPhoto,
+          title: mergedResult.title,
+          coolnessScore: mergedResult.coolnessScore,
         };
       }
     }
@@ -767,18 +805,20 @@ export const submitOrMergeTreasure = onCall(
     const bestPhoto = kept[0];
     const keptAdditional = kept.slice(1);
     const droppedNewUrls = dropped.map((p) => p.url);
+    const newTitle = String(treasure.title ?? 'Family Heirloom').slice(0, 120);
 
     const newRef = houseRef.collection('treasures').doc();
     const batch = db.batch();
     batch.set(newRef, {
       id: newRef.id,
-      title: String(treasure.title ?? 'Family Heirloom').slice(0, 120),
+      title: newTitle,
       eraGuess: String(treasure.eraGuess ?? 'Date being researched').slice(0, 80),
       visualSummary: String(treasure.visualSummary ?? '').slice(0, 300),
       authenticityStatus,
       coolnessScore,
       heroPhotoUrl: bestPhoto?.url ?? '',
       heroPhotoSharpness: bestPhoto?.sharpness ?? 0,
+      heroPhotoIsDetail: bestPhoto?.isDetail === true,
       additionalPhotos: keptAdditional,
       historicalStory: String(treasure.historicalStory ?? '').slice(0, 3000),
       discoveredByUid: user.uid,
@@ -810,6 +850,8 @@ export const submitOrMergeTreasure = onCall(
       treasureId: newRef.id,
       merged: false,
       promotedSharpPhoto: true,
+      title: newTitle,
+      coolnessScore,
     };
   }
 );

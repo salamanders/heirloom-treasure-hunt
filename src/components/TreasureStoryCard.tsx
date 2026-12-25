@@ -1,9 +1,9 @@
 import { useRef, useState } from 'react';
 import type { TreasureRecord } from '../types/treasure';
 import {
+  MAX_ADDITIONAL_PHOTOS,
   formatPlainDate,
   getAuthenticityBadgeClass,
-  isKeepableAdditionalPhoto,
   sanitizeGroundingSources,
 } from '../services/treasureMerge';
 import { logClientError } from '../services/clientLogger';
@@ -35,9 +35,7 @@ export function TreasureStoryCard({
     .map((p) => p.trim())
     .filter(Boolean);
 
-  const crispAdditionalPhotos = treasure.additionalPhotos.filter((photo) =>
-    isKeepableAdditionalPhoto(photo.sharpness, treasure.heroPhotoSharpness, photo.isDetail)
-  );
+  const crispAdditionalPhotos = treasure.additionalPhotos.slice(0, MAX_ADDITIONAL_PHOTOS);
 
   const scoreLine = `${treasure.houseRank ? `Ranked #${treasure.houseRank} — ` : ''}${treasure.coolnessScore} Coolness Points`;
 

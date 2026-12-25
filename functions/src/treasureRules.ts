@@ -117,6 +117,86 @@ export function filterSharpPhotoSet<T extends { sharpness: number; isDetail?: bo
   return { kept, dropped };
 }
 
+/**
+ * Merges newly uploaded photos into an existing treasure WITHOUT ever dropping or
+ * deleting previously saved family photos. Only newly incoming blurry or overflow
+ * photos are returned in `droppedIncoming`.
+ */
+export function mergeTreasurePhotos<
+  T extends { url: string; sharpness: number; isDetail?: boolean }
+>(
+  existingHero: T | null,
+  existingAdditional: T[],
+  incomingPhotos: T[]
+): {
+  hero: T | null;
+  additional: T[];
+  droppedIncoming: T[];
+  promotedSharpPhoto: boolean;
+} {
+  const existingUrls = new Set<string>();
+  const preservedAdditional: T[] = [];
+
+  if (existingHero?.url) {
+    existingUrls.add(existingHero.url);
+  }
+  for (const photo of existingAdditional) {
+    if (!photo.url || existingUrls.has(photo.url)) continue;
+    existingUrls.add(photo.url);
+    preservedAdditional.push(photo);
+  }
+
+  const newUnique = poolAndSortPhotos(
+    incomingPhotos.filter((p) => Boolean(p.url && !existingUrls.has(p.url)))
+  );
+
+  if (!existingHero?.url) {
+    const { kept, dropped } = filterSharpPhotoSet(newUnique);
+    const hero = kept[0] ?? null;
+    const additional = [...preservedAdditional, ...kept.slice(1)];
+    return {
+      hero,
+      additional,
+      droppedIncoming: dropped,
+      promotedSharpPhoto: Boolean(hero),
+    };
+  }
+
+  let hero: T = existingHero;
+  let promotedSharpPhoto = false;
+  let promotedUrl: string | null = null;
+
+  const bestNewOverview = newUnique.find((p) => !p.isDetail) ?? null;
+  if (
+    bestNewOverview &&
+    (bestNewOverview.sharpness > existingHero.sharpness ||
+      (existingHero.isDetail === true &&
+        bestNewOverview.sharpness >= MIN_OVERVIEW_HERO_SHARPNESS))
+  ) {
+    hero = bestNewOverview;
+    promotedSharpPhoto = true;
+    promotedUrl = bestNewOverview.url;
+    preservedAdditional.unshift(existingHero);
+  }
+
+  const additional: T[] = [...preservedAdditional];
+  const droppedIncoming: T[] = [];
+
+  for (const candidate of newUnique) {
+    if (promotedUrl && candidate.url === promotedUrl) continue;
+    if (
+      additional.length < MAX_ADDITIONAL_PHOTOS &&
+      isKeepableAdditionalPhoto(candidate.sharpness, hero.sharpness, candidate.isDetail)
+    ) {
+      additional.push(candidate);
+    } else {
+      droppedIncoming.push(candidate);
+    }
+  }
+
+  return { hero, additional, droppedIncoming, promotedSharpPhoto };
+}
+
 export interface GroundingSourceRule {
   title: string;
   url: string;

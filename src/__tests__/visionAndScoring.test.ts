@@ -11,6 +11,7 @@ import {
   clampScoreBreakdown,
   filterSharpPhotoSet,
   mergeOrInsertTreasure,
+  mergeTreasurePhotos,
   removeTreasureFromList,
 } from '../services/treasureMerge';
 import { DEFAULT_MODEL_NAMES } from '../services/firebase';
@@ -236,6 +237,38 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
       'gravy-boat-stamp.jpg',
     ]);
     expect(filtered.dropped).toEqual([]);
+  });
+
+  it('never drops existing family photos on merge even when a sharper new overview arrives', () => {
+    const existingHero = { url: 'old-front.jpg', sharpness: 50, isDetail: false };
+    const existingAdditional = [
+      { url: 'old-back.jpg', sharpness: 46, isDetail: false },
+      { url: 'old-stamp.jpg', sharpness: 48, isDetail: true },
+    ];
+    const merged = mergeTreasurePhotos(existingHero, existingAdditional, [
+      { url: 'new-sharp-front.jpg', sharpness: 95, isDetail: false },
+      { url: 'new-blurry.jpg', sharpness: 30, isDetail: false },
+    ]);
+
+    expect(merged.promotedSharpPhoto).toBe(true);
+    expect(merged.hero?.url).toBe('new-sharp-front.jpg');
+    expect(merged.additional.map((p) => p.url)).toEqual([
+      'old-front.jpg',
+      'old-back.jpg',
+      'old-stamp.jpg',
+    ]);
+    expect(merged.droppedIncoming.map((p) => p.url)).toEqual(['new-blurry.jpg']);
+  });
+
+  it('keeps existing overview hero when a sharper detail stamp arrives on merge', () => {
+    const existingHero = { url: 'ceramic-front.jpg', sharpness: 42, isDetail: false };
+    const merged = mergeTreasurePhotos(existingHero, [], [
+      { url: 'ceramic-stamp.jpg', sharpness: 88, isDetail: true },
+    ]);
+    expect(merged.promotedSharpPhoto).toBe(false);
+    expect(merged.hero?.url).toBe('ceramic-front.jpg');
+    expect(merged.additional.map((p) => p.url)).toEqual(['ceramic-stamp.jpg']);
+    expect(merged.droppedIncoming).toEqual([]);
   });
 
   it('uses Flash-Lite, Helium, and Neon as the default Gemini cascade models', () => {

@@ -13,7 +13,13 @@ import {
   query,
 } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
-import { getDownloadURL, ref, uploadString } from 'firebase/storage';
+import {
+  deleteObject,
+  getDownloadURL,
+  ref,
+  uploadString,
+  type StorageReference,
+} from 'firebase/storage';
 import type {
   Coordinates,
   HistorianResearchResult,
@@ -451,54 +457,95 @@ export async function saveOrMergeHouseTreasure(params: {
   existingTreasures: TreasureRecord[];
   matchedExistingTreasureId: string | null;
   research: HistorianResearchResult;
-  photos: Array<{ dataUrl: string; sharpness: number; isDetail?: boolean }>;
-}): Promise<{ savedTreasure: TreasureRecord; updatedList: TreasureRecord[]; merged: boolean }> {
+  photos: Array<{ dataUrl: string; uploadedUrl?: string; sharpness: number; isDetail?: boolean }>;
+  photoOnly?: boolean;
+}): Promise<{
+  savedTreasure: TreasureRecord;
+  updatedList: TreasureRecord[];
+  merged: boolean;
+  uploadedUrlByDataUrl: Record<string, string>;
+}> {
   const services = requireFirebaseServices();
 
   const photoId = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  const uploadedPhotos: Array<{ url: string; sharpness: number; isDetail?: boolean }> = [];
+  const newlyUploadedRefs: StorageReference[] = [];
+  const uploadedUrlByDataUrl: Record<string, string> = {};
 
-  for (let idx = 0; idx < params.photos.length; idx++) {
-    const photo = params.photos[idx];
-    if (!photo.dataUrl) continue;
+  const cleanupOrphans = async () => {
+    if (newlyUploadedRefs.length === 0) return;
+    await Promise.allSettled(newlyUploadedRefs.map((r) => deleteObject(r)));
+  };
+
+  const uploadTasks = params.photos.map(async (photo, idx) => {
+    if (photo.uploadedUrl) {
+      if (photo.dataUrl) {
+        uploadedUrlByDataUrl[photo.dataUrl] = photo.uploadedUrl;
+      }
+      return {
+        url: photo.uploadedUrl,
+        sharpness: photo.sharpness,
+        ...(photo.isDetail ? { isDetail: true } : {}),
+      };
+    }
+    if (!photo.dataUrl) return null;
     const storageRef = ref(
       services.storage,
       `houses/${params.house.houseId}/treasures/${params.user.uid}/${photoId}_${idx}.jpg`
     );
     await uploadString(storageRef, photo.dataUrl, 'data_url');
+    newlyUploadedRefs.push(storageRef);
     const url = await getDownloadURL(storageRef);
-    uploadedPhotos.push({
+    uploadedUrlByDataUrl[photo.dataUrl] = url;
+    return {
       url,
       sharpness: photo.sharpness,
       ...(photo.isDetail ? { isDetail: true } : {}),
-    });
+    };
+  });
+
+  const settled = await Promise.allSettled(uploadTasks);
+  const firstRejection = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (firstRejection) {
+    await cleanupOrphans();
+    throw firstRejection.reason;
   }
 
-  const serverResult = await callCloudFunction<
-    Record<string, unknown>,
-    { treasureId: string; merged: boolean; promotedSharpPhoto: boolean }
-  >('submitOrMergeTreasure', {
-    houseId: params.house.houseId,
-    lat: params.coords.lat,
-    lng: params.coords.lng,
-    ...(params.coords.accuracyMeters !== undefined
-      ? { accuracyMeters: params.coords.accuracyMeters }
-      : {}),
-    treasure: {
-      matchedExistingTreasureId: params.matchedExistingTreasureId,
-      title: params.research.title,
-      eraGuess: params.research.eraGuess,
-      visualSummary: params.research.visualSummary,
-      authenticityStatus: params.research.authenticityStatus,
-      coolnessScore: params.research.coolnessScore,
-      ageAndAuthenticityScore: params.research.ageAndAuthenticityScore,
-      conversationSparkScore: params.research.conversationSparkScore,
-      historicalStoryScore: params.research.historicalStoryScore,
-      photos: uploadedPhotos,
-      historicalStory: params.research.historicalStory,
-      groundingSources: params.research.groundingSources,
-    },
-  });
+  const uploadedPhotos = settled
+    .map((r) => (r.status === 'fulfilled' ? r.value : null))
+    .filter((p): p is { url: string; sharpness: number; isDetail?: boolean } => p !== null);
+
+  let serverResult: { treasureId: string; merged: boolean; promotedSharpPhoto: boolean };
+  try {
+    serverResult = await callCloudFunction<
+      Record<string, unknown>,
+      { treasureId: string; merged: boolean; promotedSharpPhoto: boolean }
+    >('submitOrMergeTreasure', {
+      houseId: params.house.houseId,
+      lat: params.coords.lat,
+      lng: params.coords.lng,
+      ...(params.coords.accuracyMeters !== undefined
+        ? { accuracyMeters: params.coords.accuracyMeters }
+        : {}),
+      treasure: {
+        matchedExistingTreasureId: params.matchedExistingTreasureId,
+        ...(params.photoOnly ? { photoOnly: true } : {}),
+        title: params.research.title,
+        eraGuess: params.research.eraGuess,
+        visualSummary: params.research.visualSummary,
+        authenticityStatus: params.research.authenticityStatus,
+        coolnessScore: params.research.coolnessScore,
+        ageAndAuthenticityScore: params.research.ageAndAuthenticityScore,
+        conversationSparkScore: params.research.conversationSparkScore,
+        historicalStoryScore: params.research.historicalStoryScore,
+        photos: uploadedPhotos,
+        historicalStory: params.research.historicalStory,
+        groundingSources: params.research.groundingSources,
+      },
+    });
+  } catch (err) {
+    await cleanupOrphans();
+    throw err;
+  }
 
   // Optimistic local merge until live Firestore onSnapshot fires.
   const outcome = mergeOrInsertTreasure({
@@ -513,6 +560,7 @@ export async function saveOrMergeHouseTreasure(params: {
     savedTreasure: outcome.savedTreasure,
     updatedList: outcome.treasures,
     merged: outcome.merged,
+    uploadedUrlByDataUrl,
   };
 }
 
