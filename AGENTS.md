@@ -25,6 +25,11 @@ See [docs/mvp-scope.md](docs/mvp-scope.md) for the list of 25 extras that were a
 - **Lead with the verdict in one line** (e.g., "Not worth doing right now" or "Yes, quick win").
 - **2–4 short lines or bullets max by default.** Give the "should we?" answer first; save step-by-step manuals until the user says "do it" or asks how.
 
+## Rule 4: Always Push After Committing (Hard Rule)
+
+- **Whenever you commit changes, always push them to GitHub (`origin`) immediately.** Never leave unpushed commits sitting locally where archiving a thread loses them.
+- If a push fails, tell the user clearly why so no work is silently left behind.
+
 ## Core Product Constraints (Only What Was Requested)
 
 - **Zero icons and zero ambiguous slang.** Use plain, literal everyday English readable by someone under 90 who predates computers and email (e.g., "Take a Picture," not "Post").
