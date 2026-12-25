@@ -14,7 +14,7 @@ export function WelcomeAuthScreen({
   const liveReady = isLiveFirebaseConfigured();
 
   return (
-    <section className="ledger-card calm-reveal">
+    <section className="calm-reveal">
       <h1>Family Heirloom Treasure Hunt</h1>
       <p>
         Sign in with your Google account to look around your family&apos;s house

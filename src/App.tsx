@@ -17,7 +17,6 @@ import {
   subscribeToAuth,
   subscribeToHouseTreasures,
 } from './services/houseService';
-import { HeaderNav } from './components/HeaderNav';
 import { WelcomeAuthScreen } from './components/WelcomeAuthScreen';
 import { HouseGateScreen } from './components/HouseGateScreen';
 import { InviteFamilyDialog } from './components/InviteFamilyDialog';
@@ -183,22 +182,16 @@ export function App() {
 
   return (
     <div className={isHuntScreen ? 'app-shell app-shell-hunt' : 'app-shell'}>
-      <HeaderNav
-        currentScreen={screen}
-        activeHouse={activeHouse}
-        onNavigate={(next) => {
-          setErrorMessage(null);
-          setScreen(next);
-        }}
-        onOpenInvite={() => setInviteOpen(true)}
-      />
+      <a href="#main-content" className="skip-link">
+        Skip to main screen
+      </a>
 
       <main
         id="main-content"
         className={isHuntScreen ? 'main-content main-content-hunt' : 'main-content'}
       >
         {checkingHouse && (screen === 'welcome' || screen === 'house-gate') && (
-          <section className="ledger-card">
+          <section>
             <p style={{ margin: 0 }}>Loading your family house...</p>
           </section>
         )}
@@ -228,6 +221,7 @@ export function App() {
             treasures={treasures}
             onTreasuresUpdated={setTreasures}
             onViewLeaderboard={() => setScreen('leaderboard')}
+            onOpenInvite={() => setInviteOpen(true)}
           />
         )}
 
@@ -235,6 +229,11 @@ export function App() {
           <HouseLeaderboardView
             houseNickname={activeHouse.nickname}
             treasures={treasures}
+            onLookAround={() => {
+              setErrorMessage(null);
+              setScreen('hunt');
+            }}
+            onOpenInvite={() => setInviteOpen(true)}
           />
         )}
       </main>

@@ -44,7 +44,7 @@ export function HouseGateScreen({
 
   return (
     <div className="stack-md">
-      <section className="ledger-card">
+      <section>
         <h1>Join or Start Your Family&apos;s House</h1>
         <p>
           Signed in as <strong>{user.displayName}</strong>. Join your
@@ -59,7 +59,7 @@ export function HouseGateScreen({
         )}
       </section>
 
-      <section className="ledger-card">
+      <section className="section-divider">
         <form onSubmit={handleJoinSubmit} aria-labelledby="join-house-heading">
           <h2 id="join-house-heading">Join With a Six-Digit House Code</h2>
           <p className="field-hint" id="join-code-help">
@@ -104,7 +104,7 @@ export function HouseGateScreen({
         </form>
       </section>
 
-      <section className="ledger-card">
+      <section className="section-divider">
         <form onSubmit={handleCreateSubmit} aria-labelledby="create-house-heading">
           <h2 id="create-house-heading">Start a New Family House</h2>
           <p className="field-hint" id="create-house-help">

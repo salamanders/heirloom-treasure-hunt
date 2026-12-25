@@ -4,17 +4,22 @@ import {
   getAuthenticityBadgeClass,
   isKeepableAdditionalPhoto,
 } from '../services/treasureMerge';
+import { BottomActionBar, type BottomAction } from './BottomActionBar';
 
 interface TreasureStoryCardProps {
   treasure: TreasureRecord;
   primaryBottomActionLabel: string;
   onPrimaryBottomAction: () => void;
+  secondaryBottomActionLabel?: string;
+  onSecondaryBottomAction?: () => void;
 }
 
 export function TreasureStoryCard({
   treasure,
   primaryBottomActionLabel,
   onPrimaryBottomAction,
+  secondaryBottomActionLabel,
+  onSecondaryBottomAction,
 }: TreasureStoryCardProps) {
   const paragraphs = treasure.historicalStory
     .split(/\n+/)
@@ -27,12 +32,30 @@ export function TreasureStoryCard({
 
   const scoreLine = `${treasure.houseRank ? `Ranked #${treasure.houseRank} — ` : ''}${treasure.coolnessScore} Coolness Points`;
 
+  const actions: BottomAction[] = [
+    {
+      id: 'btn-story-primary-action',
+      label: primaryBottomActionLabel,
+      variant: 'primary',
+      onClick: onPrimaryBottomAction,
+    },
+    ...(secondaryBottomActionLabel && onSecondaryBottomAction
+      ? [
+          {
+            id: 'btn-story-secondary-action',
+            label: secondaryBottomActionLabel,
+            variant: 'secondary' as const,
+            onClick: onSecondaryBottomAction,
+          },
+        ]
+      : []),
+  ];
+
   return (
     <>
       <article
-        className="ledger-card calm-reveal"
+        className="calm-reveal"
         aria-labelledby="story-card-title"
-        style={{ marginBlockEnd: '6.5rem' }}
       >
         {treasure.mergedNotice && (
           <div role="status" className="status-banner status-good">
@@ -57,11 +80,7 @@ export function TreasureStoryCard({
           />
         )}
 
-        <div className="score-callout">
-          <p className="score-number-line" style={{ margin: 0 }}>
-            {scoreLine}
-          </p>
-        </div>
+        <p className="score-number-line">{scoreLine}</p>
 
         <h2>History of This Item</h2>
         {paragraphs.map((para, idx) => (
@@ -117,18 +136,7 @@ export function TreasureStoryCard({
         )}
       </article>
 
-      <div className="sticky-bottom-bar">
-        <div className="sticky-bottom-inner">
-          <button
-            type="button"
-            id="btn-story-primary-action"
-            className="btn btn-primary btn-block"
-            onClick={onPrimaryBottomAction}
-          >
-            {primaryBottomActionLabel}
-          </button>
-        </div>
-      </div>
+      <BottomActionBar actions={actions} />
     </>
   );
 }

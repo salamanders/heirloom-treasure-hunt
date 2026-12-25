@@ -55,6 +55,7 @@ import {
   isTransientCameraStartError,
   type ProximityGateStatus,
 } from '../vision/cameraStartup';
+import { BottomActionBar } from './BottomActionBar';
 import { MultiItemCropPicker } from './MultiItemCropPicker';
 import { TreasureStoryCard } from './TreasureStoryCard';
 
@@ -75,6 +76,7 @@ interface CameraHuntViewProps {
   treasures: TreasureRecord[];
   onTreasuresUpdated: (nextList: TreasureRecord[]) => void;
   onViewLeaderboard: () => void;
+  onOpenInvite: () => void;
 }
 
 interface OverlayBox {
@@ -225,6 +227,7 @@ export function CameraHuntView({
   treasures,
   onTreasuresUpdated,
   onViewLeaderboard,
+  onOpenInvite,
 }: CameraHuntViewProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -1738,7 +1741,7 @@ export function CameraHuntView({
           <div
             role="alert"
             className="status-banner status-error"
-            style={{ margin: '0.6rem 0.75rem 0' }}
+            style={{ margin: 'max(0.6rem, env(safe-area-inset-top, 0px)) 0.75rem 0' }}
           >
             {errorBanner}
           </div>
@@ -1748,7 +1751,7 @@ export function CameraHuntView({
           <div
             role="alert"
             className="status-banner status-warn"
-            style={{ margin: '0.6rem 0.75rem 0' }}
+            style={{ margin: 'max(0.6rem, env(safe-area-inset-top, 0px)) 0.75rem 0' }}
           >
             {cameraError}
           </div>
@@ -1783,9 +1786,29 @@ export function CameraHuntView({
           />
         </div>
 
-        <div className="camera-guidance-panel" role="status" aria-live="polite">
-          <p className="camera-guidance-heading">{guidanceHeading}</p>
-          <p className="camera-guidance-text">{guidanceText}</p>
+        <div className="camera-guidance-panel">
+          <div role="status" aria-live="polite">
+            <p className="camera-guidance-heading">{guidanceHeading}</p>
+            <p className="camera-guidance-text">{guidanceText}</p>
+          </div>
+          <nav aria-label="Main choices" className="bottom-bar-actions">
+            <button
+              type="button"
+              id="nav-leaderboard-btn"
+              className="btn btn-secondary bottom-bar-btn"
+              onClick={onViewLeaderboard}
+            >
+              Our Family&apos;s Treasure List
+            </button>
+            <button
+              type="button"
+              id="nav-invite-btn"
+              className="btn btn-secondary bottom-bar-btn"
+              onClick={onOpenInvite}
+            >
+              Invite Family
+            </button>
+          </nav>
         </div>
       </div>
 
@@ -1802,23 +1825,30 @@ export function CameraHuntView({
               treasure={savedStory}
               primaryBottomActionLabel="Look for Another Treasure"
               onPrimaryBottomAction={resetToLookAgain}
+              secondaryBottomActionLabel="Our Family's Treasure List"
+              onSecondaryBottomAction={onViewLeaderboard}
             />
           ) : stage === 'outside-house-blocked' ? (
-            <section className="ledger-card">
-              <h1>You Are Outside the 150-Meter House Boundary</h1>
-              <p>{guidanceText}</p>
-              <p>
-                Reading your family&apos;s already-saved items still works from
-                anywhere—even after you drive home.
-              </p>
-              <button
-                type="button"
-                className="btn btn-primary btn-block"
-                onClick={onViewLeaderboard}
-              >
-                Read Our Family&apos;s Saved Treasure List
-              </button>
-            </section>
+            <>
+              <section>
+                <h1>You Are Outside the 150-Meter House Boundary</h1>
+                <p>{guidanceText}</p>
+                <p>
+                  Reading your family&apos;s already-saved items still works from
+                  anywhere—even after you drive home.
+                </p>
+              </section>
+              <BottomActionBar
+                actions={[
+                  {
+                    id: 'btn-outside-view-list',
+                    label: "Read Our Family's Saved Treasure List",
+                    variant: 'primary',
+                    onClick: onViewLeaderboard,
+                  },
+                ]}
+              />
+            </>
           ) : stage === 'crop-picker' ? (
             <MultiItemCropPicker
               candidates={scoutCandidates}

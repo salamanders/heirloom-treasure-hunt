@@ -35,20 +35,17 @@
 
 html {
   font-size: 100%;
-  background-color: var(--paper-bg);
+  background-color: var(--paper-elevated);
   color: var(--ink);
   font-family: var(--font-body);
-  scroll-padding-top: calc(5.5rem + env(safe-area-inset-top, 0px));
-  scroll-padding-bottom: calc(6.5rem + env(safe-area-inset-bottom, 0px));
+  scroll-padding-top: max(1rem, env(safe-area-inset-top, 0px));
+  scroll-padding-bottom: calc(8.5rem + env(safe-area-inset-bottom, 0px));
 }
 
 body {
   margin: 0;
   min-block-size: 100dvh;
-  background-color: var(--paper-bg);
-  background-image:
-    radial-gradient(circle at 20% 0%, rgba(255, 253, 248, 0.9), transparent 55%),
-    radial-gradient(circle at 90% 100%, rgba(237, 229, 215, 0.7), transparent 50%);
+  background-color: var(--paper-elevated);
   color: var(--ink);
   font-family: var(--font-body);
   font-size: 1.25rem; /* 20px minimum readable base */
@@ -148,8 +145,8 @@ p, li {
   width: 100%;
   max-inline-size: 46rem;
   margin-inline: auto;
-  padding-inline: max(1rem, env(safe-area-inset-left, 0px)) max(1rem, env(safe-area-inset-right, 0px));
-  padding-block: 1.25rem calc(7rem + env(safe-area-inset-bottom, 0px));
+  padding-inline: max(0.85rem, env(safe-area-inset-left, 0px)) max(0.85rem, env(safe-area-inset-right, 0px));
+  padding-block: max(0.9rem, env(safe-area-inset-top, 0px)) calc(8.5rem + env(safe-area-inset-bottom, 0px));
 }
 
 .main-content-hunt {
@@ -160,81 +157,6 @@ p, li {
   width: 100%;
   max-inline-size: none;
   padding: 0;
-}
-
-/* Top Header Navigation — static on narrow phones so it never crowds the camera screen */
-.top-header {
-  position: static;
-  z-index: 40;
-  background-color: var(--paper-elevated);
-  border-bottom: 2px solid var(--border-soft);
-  padding-top: max(0.65rem, env(safe-area-inset-top, 0px));
-  padding-bottom: 0.65rem;
-  padding-inline: max(1rem, env(safe-area-inset-left, 0px)) max(1rem, env(safe-area-inset-right, 0px));
-}
-
-.top-header-compact {
-  flex: 0 0 auto;
-  padding-top: max(0.4rem, env(safe-area-inset-top, 0px));
-  padding-bottom: 0.4rem;
-  padding-inline: max(0.6rem, env(safe-area-inset-left, 0px)) max(0.6rem, env(safe-area-inset-right, 0px));
-}
-
-.primary-nav-compact {
-  display: flex;
-  flex-wrap: nowrap;
-  gap: 0.5rem;
-}
-
-.btn-nav-compact {
-  flex: 1 1 0;
-  min-block-size: 48px;
-  font-size: 1rem;
-  padding: 0.5rem 0.65rem;
-}
-
-@media (min-width: 48rem) {
-  .top-header {
-    position: sticky;
-    inset-block-start: 0;
-  }
-}
-
-.top-header-inner {
-  max-inline-size: 46rem;
-  margin-inline: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-}
-
-.brand-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.5rem 1rem;
-}
-
-.brand-title {
-  font-family: var(--font-heading);
-  font-size: 1.35rem;
-  font-weight: 700;
-  color: var(--ink);
-  margin: 0;
-}
-
-.active-house-label {
-  font-size: 1.05rem;
-  color: var(--ink-soft);
-  font-weight: 700;
-  margin: 0;
-}
-
-.primary-nav {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.65rem;
 }
 
 /* Buttons — zero icons, generous 64px minimum touch height, plain literal labels */
@@ -281,41 +203,34 @@ p, li {
   background-color: var(--paper-muted);
 }
 
-.btn-nav {
-  flex: 1 1 9.5rem;
-  background-color: var(--paper-bg);
-  color: var(--ink);
-  border-color: var(--border-strong);
-  font-size: 1.05rem;
-  padding: 0.75rem 0.9rem;
-  min-block-size: 56px;
-}
-
-.btn-nav[aria-current='page'] {
-  background-color: var(--ink);
-  color: var(--paper-elevated);
-  border-color: var(--ink);
-}
-
 .btn:disabled,
 .btn[aria-disabled='true'] {
   opacity: 0.62;
   cursor: not-allowed;
 }
 
-/* Surfaces & Cards */
-.ledger-card {
-  background-color: var(--paper-elevated);
-  border: 2px solid var(--border-soft);
-  border-radius: var(--radius-card);
-  padding: 1.4rem;
-  box-shadow: var(--shadow-card);
-  margin-block-end: 1.25rem;
-  transition: opacity var(--dur-calm) var(--ease-calm), transform var(--dur-calm) var(--ease-calm);
+.bottom-bar-actions {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.bottom-bar-btn {
+  flex: 1 1 11rem;
+  min-block-size: 56px;
+  font-size: 1.05rem;
+  padding: 0.65rem 0.9rem;
+}
+
+/* Flat Section Divider */
+.section-divider {
+  border-top: 2px solid var(--border-soft);
+  padding-block-start: 1.35rem;
+  margin-block-start: 0.5rem;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ledger-card,
   .calm-reveal {
     transition-duration: 200ms;
     transform: none !important;
@@ -504,10 +419,11 @@ p, li {
   min-block-size: 7.5rem;
   background-color: var(--paper-elevated);
   border-top: 3px solid var(--ink);
-  padding: 0.95rem 1.15rem max(1rem, env(safe-area-inset-bottom, 0px));
+  padding: 0.85rem max(1rem, env(safe-area-inset-right, 0px)) max(0.85rem, env(safe-area-inset-bottom, 0px)) max(1rem, env(safe-area-inset-left, 0px));
   display: flex;
   flex-direction: column;
   justify-content: center;
+  gap: 0.75rem;
 }
 
 .camera-guidance-heading {
@@ -528,33 +444,38 @@ p, li {
   width: 100%;
   max-inline-size: 46rem;
   margin-inline: auto;
-  padding-inline: max(1rem, env(safe-area-inset-left, 0px)) max(1rem, env(safe-area-inset-right, 0px));
-  padding-block: 1.1rem calc(7rem + env(safe-area-inset-bottom, 0px));
+  padding-inline: max(0.85rem, env(safe-area-inset-left, 0px)) max(0.85rem, env(safe-area-inset-right, 0px));
+  padding-block: max(0.9rem, env(safe-area-inset-top, 0px)) calc(8.5rem + env(safe-area-inset-bottom, 0px));
 }
 
 
 /* Multi-Item Cropped Photo Card Picker */
+.crop-picker-section {
+  container: picker / inline-size;
+}
+
 .crop-picker-grid {
   display: grid;
   grid-template-columns: 1fr;
-  gap: 1.1rem;
+  gap: 1rem;
   margin-block: 1rem 1.25rem;
 }
 
-@media (min-width: 34rem) {
+@container picker (inline-size >= 30rem) {
   .crop-picker-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
 .crop-choice-button {
+  min-inline-size: 0;
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 0.65rem;
   background-color: var(--paper-elevated);
-  border: 3px solid var(--border-strong);
-  border-radius: var(--radius-card);
+  border: 2px solid var(--border-soft);
+  border-radius: 12px;
   padding: 0.85rem;
   cursor: pointer;
   text-align: start;
@@ -600,24 +521,16 @@ p, li {
   margin-block-end: 1rem;
 }
 
-.score-callout {
-  background-color: var(--paper-muted);
-  border: 2px solid var(--ink);
-  border-radius: var(--radius-card);
-  padding: 1.1rem 1.25rem;
-  margin-block-end: 1.25rem;
-}
-
 .score-number-line {
   font-family: var(--font-heading);
   font-size: clamp(1.45rem, 4.2vw, 1.85rem);
   font-weight: 700;
   color: var(--ink);
-  margin: 0 0 0.7rem;
+  margin: 0 0 1rem;
 }
 
 
-/* Sticky Giant Bottom Bar for Single-Action Ease */
+/* Sticky Bottom Thumb Bar */
 .sticky-bottom-bar {
   position: fixed;
   inset-inline: 0;
@@ -633,40 +546,42 @@ p, li {
 .sticky-bottom-inner {
   max-inline-size: 46rem;
   margin-inline: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
 }
 
 /* Leaderboard List */
 .leaderboard-list {
+  container: leaderboard / inline-size;
   list-style: none;
   padding: 0;
   margin: 0;
   display: flex;
   flex-direction: column;
-  gap: 1.1rem;
+  gap: 0.9rem;
 }
 
 .leaderboard-item-btn {
   inline-size: 100%;
   text-align: start;
   background-color: var(--paper-elevated);
-  border: 2px solid var(--border-strong);
-  border-radius: var(--radius-card);
-  padding: 1rem;
+  border: 2px solid var(--border-soft);
+  border-radius: 12px;
+  padding: 0.85rem;
   cursor: pointer;
   color: var(--ink);
   font-family: var(--font-body);
   display: grid;
-  grid-template-columns: 1fr;
-  gap: 0.9rem;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
   transition: background-color 300ms var(--ease-calm), border-color 300ms var(--ease-calm);
 }
 
-@media (min-width: 34rem) {
+.leaderboard-item-btn > * {
+  min-inline-size: 0;
+}
+
+@container leaderboard (inline-size >= 30rem) {
   .leaderboard-item-btn {
-    grid-template-columns: 9.5rem 1fr;
+    grid-template-columns: 9.5rem minmax(0, 1fr);
     align-items: center;
   }
 }
