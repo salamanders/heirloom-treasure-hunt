@@ -22,9 +22,11 @@ service firebase.storage {
     match /houses/{houseId}/treasures/{uploaderUid}/{fileName} {
       allow create: if isHouseMember(houseId)
         && request.auth.uid == uploaderUid
+        && resource == null
         && request.resource != null
         && request.resource.size <= 10 * 1024 * 1024
         && request.resource.contentType.matches('image/.*');
+      allow update: if false;
       allow delete: if isHouseMember(houseId)
         && request.auth.uid == uploaderUid;
     }

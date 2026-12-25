@@ -50,4 +50,19 @@ describe('toPlainEnglishError', () => {
     });
     expect(toPlainEnglishError(leakyServerErr, fallback)).toBe(fallback);
   });
+
+  it('strips trailing HTTP status suffixes appended by Firebase Functions SDK', () => {
+    const joinMsg =
+      'That six-digit code did not work at your current location. Please check the six numbers with your family and make sure you are at the house.';
+    const joinErr = Object.assign(new Error(`${joinMsg} [403]`), {
+      code: 'functions/permission-denied',
+    });
+    expect(toPlainEnglishError(joinErr, fallback)).toBe(joinMsg);
+
+    const quotaMsg = 'Too many tries. Please wait 15 minutes before trying another house code.';
+    const quotaErr = Object.assign(new Error(`${quotaMsg} [429]`), {
+      code: 'functions/resource-exhausted',
+    });
+    expect(toPlainEnglishError(quotaErr, fallback)).toBe(quotaMsg);
+  });
 });

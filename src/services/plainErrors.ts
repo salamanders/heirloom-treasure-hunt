@@ -91,10 +91,12 @@ export function toPlainEnglishError(err: unknown, fallback: string): string {
   }
 
   if (err instanceof Error && err.message.trim().length > 0) {
-    const msg = err.message.trim();
-    const allowPassthrough =
-      err instanceof PlainEnglishError || PASSTHROUGH_FUNCTION_CODES.has(code);
-    if (allowPassthrough && !LOOKS_TECHNICAL_RE.test(msg)) {
+    const isPassthroughFn = PASSTHROUGH_FUNCTION_CODES.has(code);
+    const msg = isPassthroughFn
+      ? err.message.trim().replace(/\s*\[\d{3}\]$/, '').trim()
+      : err.message.trim();
+    const allowPassthrough = err instanceof PlainEnglishError || isPassthroughFn;
+    if (allowPassthrough && msg.length > 0 && !LOOKS_TECHNICAL_RE.test(msg)) {
       return msg;
     }
   }

@@ -9,6 +9,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "test": "vitest",
+    "test:emulators": "npx -y firebase-tools@latest emulators:exec --only auth,firestore,storage,functions --project demo-heirloom-test 'node --test tests/emulators/vaultAndFunctions.test.mjs'",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

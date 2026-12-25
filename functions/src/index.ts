@@ -277,8 +277,13 @@ function getDefaultBucket() {
 async function deleteDroppedStoragePhotos(urls: string[], houseId: string): Promise<void> {
   if (urls.length === 0) return;
   const bucket = getDefaultBucket();
+  const allowEmulator = process.env.FUNCTIONS_EMULATOR === 'true';
   const tasks = urls.map(async (url) => {
-    const objPath = extractHouseTreasureStoragePath(url, houseId);
+    const objPath = extractHouseTreasureStoragePath(
+      url,
+      houseId,
+      allowEmulator ? { allowEmulator: true } : undefined
+    );
     if (!objPath) return;
     await bucket.file(objPath).delete({ ignoreNotFound: true });
   });
