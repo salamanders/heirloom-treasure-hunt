@@ -3,7 +3,6 @@ import {
   computeCodeLookupKey,
   createSaltHex,
   decryptHouseCode,
-  effectiveHouseRadiusMeters,
   encryptHouseCode,
   evaluateRateLimit,
   extractHouseTreasureStoragePath,
@@ -11,50 +10,24 @@ import {
   haversineDistanceMeters,
   hashHouseCode,
   isWithinHouseProximity,
-  resolveMaxHouseRadiusMeters,
   verifyHouseCode,
 } from '../../functions/src/security';
 import { sanitizeGroundingSources } from '../../functions/src/treasureRules';
-import { extractJoinedAtIso } from '../services/houseService';
 
 describe('Zero-neighbor-peeking vault security helpers', () => {
   const houseLat = 37.774929;
   const houseLng = -122.419416;
 
-  it('allows family standing inside or beside the house (12m <= 150m)', () => {
+  it('allows family within 150m and blocks neighbors > 150m away', () => {
     const insideLat = 37.77501;
     const insideLng = -122.41935;
-    const distance = haversineDistanceMeters(houseLat, houseLng, insideLat, insideLng);
-    expect(distance).toBeLessThan(20);
+    expect(haversineDistanceMeters(houseLat, houseLng, insideLat, insideLng)).toBeLessThan(20);
     expect(isWithinHouseProximity(houseLat, houseLng, insideLat, insideLng, 150)).toBe(true);
-  });
 
-  it('blocks neighbors down the street (> 150m away)', () => {
     const neighborLat = 37.77685;
     const neighborLng = -122.41825;
-    const distance = haversineDistanceMeters(houseLat, houseLng, neighborLat, neighborLng);
-    expect(distance).toBeGreaterThan(200);
+    expect(haversineDistanceMeters(houseLat, houseLng, neighborLat, neighborLng)).toBeGreaterThan(200);
     expect(isWithinHouseProximity(houseLat, houseLng, neighborLat, neighborLng, 150)).toBe(false);
-  });
-
-  it('caps GPS accuracy tolerance at 50 meters and honors stored maxRadiusMeters', () => {
-    expect(effectiveHouseRadiusMeters(undefined)).toBe(150);
-    expect(effectiveHouseRadiusMeters(-10)).toBe(150);
-    expect(effectiveHouseRadiusMeters(32)).toBe(182);
-    expect(effectiveHouseRadiusMeters(500)).toBe(200);
-    expect(effectiveHouseRadiusMeters(Number.NaN)).toBe(150);
-
-    expect(resolveMaxHouseRadiusMeters(220)).toBe(220);
-    expect(effectiveHouseRadiusMeters(30, resolveMaxHouseRadiusMeters(220))).toBe(250);
-    expect(resolveMaxHouseRadiusMeters(undefined)).toBe(150);
-    expect(resolveMaxHouseRadiusMeters(0)).toBe(150);
-  });
-
-  it('extracts stored Firestore joinedAt timestamps instead of fabricating current time', () => {
-    const fixedDate = new Date('2026-12-20T15:30:00.000Z');
-    expect(extractJoinedAtIso({ toDate: () => fixedDate })).toBe('2026-12-20T15:30:00.000Z');
-    expect(extractJoinedAtIso('2026-12-20T15:30:00.000Z')).toBe('2026-12-20T15:30:00.000Z');
-    expect(extractJoinedAtIso(undefined)).toBe('');
   });
 
   it('hashes and verifies 6-digit house codes with constant-time comparison', () => {

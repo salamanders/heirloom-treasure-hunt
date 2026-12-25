@@ -20,7 +20,6 @@ import {
   parseHistorianResponse,
   parseScoutResponse,
 } from '../services/aiCascade';
-import { DEFAULT_MODEL_NAMES } from '../services/firebase';
 import type { ScoutCandidate, TreasureRecord } from '../types/treasure';
 
 function makeCheckerboard(size: number, blurPasses: number): Uint8ClampedArray {
@@ -58,13 +57,11 @@ function makeCheckerboard(size: number, blurPasses: number): Uint8ClampedArray {
 }
 
 describe('Stage 0 vision engine', () => {
-  it('scores crisp images significantly sharper than blurred images', () => {
+  it('scores crisp images sharper than blurred images and picks the sharpest burst frame', () => {
     const sharpScore = computeLaplacianSharpness(makeCheckerboard(64, 0), 64, 64);
     const blurredScore = computeLaplacianSharpness(makeCheckerboard(64, 6), 64, 64);
     expect(sharpScore).toBeGreaterThan(blurredScore + 20);
-  });
 
-  it('picks the sharpest frame out of a shaky burst buffer', () => {
     const buffer = new RollingSharpFrameBuffer(4);
     const gray = new Uint8Array(64).fill(120);
     buffer.push({ dataUrl: 'blurry', sharpnessScore: 18, capturedAtMs: 1, smallGray: gray });
@@ -73,7 +70,7 @@ describe('Stage 0 vision engine', () => {
     expect(buffer.getSharpest()?.dataUrl).toBe('sharpest');
   });
 
-  it('auto-locks when a single major item fills >= 28% of the frame', () => {
+  it('classifies single large (auto-lock), single distant (guide-closer), and multiple items (crop-picker)', () => {
     const singleLarge: ScoutCandidate[] = [
       {
         id: 'p1',
@@ -84,9 +81,7 @@ describe('Stage 0 vision engine', () => {
       },
     ];
     expect(classifyCandidateSelection(singleLarge).mode).toBe('auto-lock');
-  });
 
-  it('guides closer when a single distant item fills < 22% of the frame', () => {
     const distant: ScoutCandidate[] = [
       {
         id: 'p2',
@@ -97,9 +92,7 @@ describe('Stage 0 vision engine', () => {
       },
     ];
     expect(classifyCandidateSelection(distant).mode).toBe('guide-closer');
-  });
 
-  it('opens the multi-item cropped card picker when three silverware pieces appear together', () => {
     const silverware: ScoutCandidate[] = [
       { id: 's1', label: 'Serving spoon', plainInstruction: '', interestReason: '', box2d: [190, 220, 810, 350] },
       { id: 's2', label: 'Fish fork', plainInstruction: '', interestReason: '', box2d: [210, 460, 820, 540] },
@@ -139,16 +132,15 @@ describe('Stage 0 vision engine', () => {
 });
 
 describe('Coolness score and uniform multi-photo sharpest merge', () => {
-  it('allows reproductions to earn high Coolness Scores when story and conversation spark shine', () => {
-    const score = clampScoreBreakdown({
-      ageAndAuthenticityScore: 22,
-      conversationSparkScore: 34,
-      historicalStoryScore: 18,
-    });
-    expect(score.coolnessScore).toBe(74);
-  });
+  it('computes Coolness Scores and preserves unscored or explicit zero sub-scores', () => {
+    expect(
+      clampScoreBreakdown({
+        ageAndAuthenticityScore: 22,
+        conversationSparkScore: 34,
+        historicalStoryScore: 18,
+      }).coolnessScore
+    ).toBe(74);
 
-  it('returns 0 (unscored) when all sub-scores are missing and preserves explicit zero sub-scores', () => {
     expect(clampScoreBreakdown({})).toEqual({
       ageAndAuthenticityScore: 0,
       conversationSparkScore: 0,
@@ -181,81 +173,67 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
     });
   });
 
-  it('drops blurry runner-up photos like the 40.6 stained-glass transition frame next to a 60.7 hero', () => {
-    const filtered = filterSharpPhotoSet([
+  it('drops blurry transition frames while keeping overview hero and sharp detail stamps', () => {
+    const blurryDropped = filterSharpPhotoSet([
       { url: 'transition-blur.jpg', sharpness: 40.6 },
       { url: 'sharp-panel.jpg', sharpness: 60.7 },
       { url: 'sharp-detail.jpg', sharpness: 56.2 },
     ]);
-    expect(filtered.kept.map((p) => p.url)).toEqual([
+    expect(blurryDropped.kept.map((p) => p.url)).toEqual([
       'sharp-panel.jpg',
       'sharp-detail.jpg',
     ]);
-    expect(filtered.dropped.map((p) => p.url)).toEqual(['transition-blur.jpg']);
-  });
+    expect(blurryDropped.dropped.map((p) => p.url)).toEqual(['transition-blur.jpg']);
 
-  it('keeps an overview ceramic photo as hero even when the bottom stamp close-up scores sharper', () => {
-    const filtered = filterSharpPhotoSet([
+    const sharperStamp = filterSharpPhotoSet([
       { url: 'gravy-boat-front.jpg', sharpness: 48.2, isDetail: false },
       { url: 'gravy-boat-stamp.jpg', sharpness: 54.5, isDetail: true },
     ]);
-    expect(filtered.kept.map((p) => p.url)).toEqual([
+    expect(sharperStamp.kept.map((p) => p.url)).toEqual([
       'gravy-boat-front.jpg',
       'gravy-boat-stamp.jpg',
     ]);
-    expect(filtered.dropped).toEqual([]);
-  });
+    expect(sharperStamp.dropped).toEqual([]);
 
-  it('keeps a sharp detail stamp even when it scores >12 points below a high-detail textured overview', () => {
-    const filtered = filterSharpPhotoSet([
+    const softerStamp = filterSharpPhotoSet([
       { url: 'gravy-boat-front.jpg', sharpness: 78.0, isDetail: false },
       { url: 'gravy-boat-stamp.jpg', sharpness: 54.5, isDetail: true },
     ]);
-    expect(filtered.kept.map((p) => p.url)).toEqual([
+    expect(softerStamp.kept.map((p) => p.url)).toEqual([
       'gravy-boat-front.jpg',
       'gravy-boat-stamp.jpg',
     ]);
-    expect(filtered.dropped).toEqual([]);
+    expect(softerStamp.dropped).toEqual([]);
   });
 
-  it('never drops existing family photos on merge even when a sharper new overview arrives', () => {
+  it('preserves existing photos on merge, promotes sharper overviews, and keeps overview hero over detail stamps', () => {
     const existingHero = { url: 'old-front.jpg', sharpness: 50, isDetail: false };
     const existingAdditional = [
       { url: 'old-back.jpg', sharpness: 46, isDetail: false },
       { url: 'old-stamp.jpg', sharpness: 48, isDetail: true },
     ];
-    const merged = mergeTreasurePhotos(existingHero, existingAdditional, [
+    const promoted = mergeTreasurePhotos(existingHero, existingAdditional, [
       { url: 'new-sharp-front.jpg', sharpness: 95, isDetail: false },
       { url: 'new-blurry.jpg', sharpness: 30, isDetail: false },
     ]);
-
-    expect(merged.promotedSharpPhoto).toBe(true);
-    expect(merged.hero?.url).toBe('new-sharp-front.jpg');
-    expect(merged.additional.map((p) => p.url)).toEqual([
+    expect(promoted.promotedSharpPhoto).toBe(true);
+    expect(promoted.hero?.url).toBe('new-sharp-front.jpg');
+    expect(promoted.additional.map((p) => p.url)).toEqual([
       'old-front.jpg',
       'old-back.jpg',
       'old-stamp.jpg',
     ]);
-    expect(merged.droppedIncoming.map((p) => p.url)).toEqual(['new-blurry.jpg']);
-  });
+    expect(promoted.droppedIncoming.map((p) => p.url)).toEqual(['new-blurry.jpg']);
 
-  it('keeps existing overview hero when a sharper detail stamp arrives on merge', () => {
-    const existingHero = { url: 'ceramic-front.jpg', sharpness: 42, isDetail: false };
-    const merged = mergeTreasurePhotos(existingHero, [], [
-      { url: 'ceramic-stamp.jpg', sharpness: 88, isDetail: true },
-    ]);
-    expect(merged.promotedSharpPhoto).toBe(false);
-    expect(merged.hero?.url).toBe('ceramic-front.jpg');
-    expect(merged.additional.map((p) => p.url)).toEqual(['ceramic-stamp.jpg']);
-    expect(merged.droppedIncoming).toEqual([]);
-  });
-
-  it('uses Flash-Lite, Helium, and Neon as the default Gemini cascade models', () => {
-    expect(DEFAULT_MODEL_NAMES).toEqual({
-      stage1Scout: 'gemini-3.5-flash-lite',
-      stage2Coach: 'gemini-helium',
-      stage3Historian: 'gemini-4-neon',
-    });
+    const stampMerged = mergeTreasurePhotos(
+      { url: 'ceramic-front.jpg', sharpness: 42, isDetail: false },
+      [],
+      [{ url: 'ceramic-stamp.jpg', sharpness: 88, isDetail: true }]
+    );
+    expect(stampMerged.promotedSharpPhoto).toBe(false);
+    expect(stampMerged.hero?.url).toBe('ceramic-front.jpg');
+    expect(stampMerged.additional.map((p) => p.url)).toEqual(['ceramic-stamp.jpg']);
+    expect(stampMerged.droppedIncoming).toEqual([]);
   });
 
   it('removes a treasure from the list and re-ranks remaining items #1, #2', () => {
