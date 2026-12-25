@@ -24,6 +24,14 @@ import {
   sceneHashDistance,
 } from '../vision/frameAnalyzer';
 import {
+  CameraRestartLimiter,
+  didTimerJumpAcrossSleep,
+  evaluateCameraStreamHealth,
+  isCameraPermissionError,
+  openRearCameraWithFallback,
+  stopMediaStream,
+} from '../vision/cameraLifecycle';
+import {
   MIN_VISUAL_DETAIL_SCORE,
   MultiPatchTracker,
   OnDeviceSceneEmbedder,
@@ -45,7 +53,6 @@ import { logClientError, logClientWarn } from '../services/clientLogger';
 import {
   isCameraStartReady,
   isTransientCameraStartError,
-  streamHasLiveVideoTrack,
   type ProximityGateStatus,
 } from '../vision/cameraStartup';
 import { MultiItemCropPicker } from './MultiItemCropPicker';
@@ -212,60 +219,6 @@ function drawOverlays(
   });
 }
 
-async function openRearCameraWithFallback(): Promise<MediaStream> {
-  const attempts: Array<{ name: string; constraints: MediaStreamConstraints }> = [
-    {
-      name: 'ideal_hd_30fps',
-      constraints: {
-        video: {
-          facingMode: { ideal: 'environment' },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-          frameRate: { ideal: 30 },
-        },
-        audio: false,
-      },
-    },
-    {
-      name: 'environment_only',
-      constraints: {
-        video: { facingMode: 'environment' },
-        audio: false,
-      },
-    },
-    {
-      name: 'generic_video',
-      constraints: {
-        video: true,
-        audio: false,
-      },
-    },
-  ];
-
-  let lastError: unknown;
-  for (let i = 0; i < attempts.length; i++) {
-    const attempt = attempts[i];
-    try {
-      return await navigator.mediaDevices.getUserMedia(attempt.constraints);
-    } catch (err) {
-      lastError = err;
-      const errName = err instanceof Error ? err.name : '';
-      // Do not keep retrying if the user explicitly denied camera permission.
-      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
-        throw err;
-      }
-      if (i < attempts.length - 1) {
-        logClientWarn(
-          'camera_constraint_fallback',
-          `Camera attempt "${attempt.name}" failed (${errName || 'unknown'}); trying simpler constraints`,
-          { nextAttempt: attempts[i + 1].name }
-        );
-      }
-    }
-  }
-  throw lastError;
-}
-
 export function CameraHuntView({
   user,
   house,
@@ -319,8 +272,22 @@ export function CameraHuntView({
     lastDelta: -1,
   });
 
+  const cameraRequestTokenRef = useRef<number>(0);
+  const cameraStartPromiseRef = useRef<Promise<void> | null>(null);
+  const cameraPermissionDeniedRef = useRef<boolean>(false);
+  const intentionalCameraStopRef = useRef<boolean>(false);
+  const wasBackgroundedRef = useRef<boolean>(false);
+  const cameraRestartLimiterRef = useRef(new CameraRestartLimiter(3, 12_000));
+  const ensureCameraHealthyRef = useRef<
+    ((reason: string, options?: { forceRestart?: boolean; allowRetryAfterDenied?: boolean }) => void) | null
+  >(null);
+  const lastSampleTickAtRef = useRef<number>(0);
+  const consecutiveNullFramesRef = useRef<number>(0);
+
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [stage, setStage] = useState<HuntStage>('scouting');
+  const stageRef = useRef<HuntStage>('scouting');
+  stageRef.current = stage;
   const [guidanceHeading, setGuidanceHeading] = useState(INITIAL_GUIDE_HEADING);
   const [guidanceText, setGuidanceText] = useState(INITIAL_GUIDE_TEXT);
   const [scoutCandidates, setScoutCandidates] = useState<ScoutCandidate[]>([]);
@@ -577,22 +544,61 @@ export function CameraHuntView({
     };
   }, [clearOverlayAndTracker, house.houseId, house.nickname, resetWatchdog]);
 
+  const wakeAndResetScanStateAfterSleep = useCallback(() => {
+    const now = Date.now();
+    lastSampleTickAtRef.current = now;
+    consecutiveNullFramesRef.current = 0;
+    restDetectorRef.current.reset(now);
+    resetWatchdog();
+    lastGrayRef.current = null;
+    burstBufferRef.current.clear();
+
+    const currentStage = stageRef.current;
+    if (
+      currentStage === 'idle-resting' ||
+      currentStage === 'locking-on' ||
+      currentStage === 'guide-closer'
+    ) {
+      flowTokenRef.current += 1;
+      scoutInFlightRef.current = false;
+      guidanceLockedUntilRef.current = 0;
+      pendingGuideResetRef.current = false;
+      lastScoutHashRef.current = '';
+      lastScoutEmbeddingRef.current = null;
+      clearOverlayAndTracker();
+      setStage('scouting');
+      setGuidanceHeading(INITIAL_GUIDE_HEADING);
+      setGuidanceText(INITIAL_GUIDE_TEXT);
+    } else if (currentStage === 'scouting') {
+      if (scoutInFlightRef.current) {
+        flowTokenRef.current += 1;
+        scoutInFlightRef.current = false;
+      }
+      lastScoutHashRef.current = '';
+      lastScoutEmbeddingRef.current = null;
+    }
+  }, [clearOverlayAndTracker, resetWatchdog]);
+
   // Manage live rear camera stream ONCE proximity is verified and the tab is foregrounded.
-  // Because <video> stays mounted across stage changes, srcObject is never dropped;
-  // also retries transient post-redirect focus hiccups and recovers when returning to the tab.
+  // Releases on screen lock/background and cleanly restarts on unlock or track interruption.
   useEffect(() => {
     if (proximityStatus !== 'allowed') {
+      ensureCameraHealthyRef.current = null;
+      cameraRequestTokenRef.current += 1;
+      intentionalCameraStopRef.current = true;
       if (videoRef.current?.srcObject) {
-        (videoRef.current.srcObject as MediaStream).getTracks().forEach((t) => t.stop());
+        stopMediaStream(videoRef.current.srcObject as MediaStream);
         videoRef.current.srcObject = null;
       }
+      intentionalCameraStopRef.current = false;
       return;
     }
 
-    let cancelled = false;
+    let disposed = false;
     let startupTimer: number | undefined;
     let retryTimer: number | undefined;
-    let starting = false;
+    let muteGraceTimer: number | undefined;
+    let cleanupTrackListeners: (() => void) | null = null;
 
     const clearTimers = () => {
       if (startupTimer !== undefined) {
@@ -603,18 +609,32 @@ export function CameraHuntView({
         window.clearTimeout(retryTimer);
         retryTimer = undefined;
       }
-    };
-
-    const stopCurrentStream = () => {
-      if (videoRef.current?.srcObject) {
-        (videoRef.current.srcObject as MediaStream).getTracks().forEach((t) => t.stop());
-        videoRef.current.srcObject = null;
+      if (muteGraceTimer !== undefined) {
+        window.clearTimeout(muteGraceTimer);
+        muteGraceTimer = undefined;
       }
     };
 
-    const startCamera = (allowTransientRetry: boolean) => {
-      if (cancelled || starting) return;
+    const stopCameraStream = () => {
+      clearTimers();
+      cleanupTrackListeners?.();
+      cleanupTrackListeners = null;
+
+      const video = videoRef.current;
+      intentionalCameraStopRef.current = true;
+      if (video?.srcObject) {
+        stopMediaStream(video.srcObject as MediaStream);
+        video.srcObject = null;
+      }
+      intentionalCameraStopRef.current = false;
+    };
+
+    const startCameraStream = (reason: string, allowTransientRetry: boolean = true) => {
+      if (disposed) return;
       if (!isCameraStartReady({ proximityStatus, visibilityState: document.visibilityState })) {
+        if (document.visibilityState === 'hidden') {
+          wasBackgroundedRef.current = true;
+        }
         return;
       }
 
@@ -627,19 +647,27 @@ export function CameraHuntView({
         return;
       }
 
-      starting = true;
-      clearTimers();
+      const myToken = ++cameraRequestTokenRef.current;
+      stopCameraStream();
+      setCameraError(null);
 
-      openRearCameraWithFallback()
+      const startPromise = openRearCameraWithFallback()
         .then((stream) => {
-          starting = false;
-          if (cancelled) {
-            stream.getTracks().forEach((t) => t.stop());
+          if (
+            disposed ||
+            myToken !== cameraRequestTokenRef.current ||
+            !isCameraStartReady({ proximityStatus, visibilityState: document.visibilityState })
+          ) {
+            stopMediaStream(stream);
+            if (document.visibilityState === 'hidden') {
+              wasBackgroundedRef.current = true;
+            }
             return;
           }
 
-          stopCurrentStream();
-          setCameraError(null);
+          cameraPermissionDeniedRef.current = false;
+          consecutiveNullFramesRef.current = 0;
+
           const video = videoRef.current;
           if (video) {
             video.srcObject = stream;
@@ -648,6 +676,7 @@ export function CameraHuntView({
                 const playName = playErr instanceof Error ? playErr.name : '';
                 if (playName !== 'AbortError') {
                   logClientWarn('camera_video_play_rejected', 'video.play() rejected', {
+                    reason,
                     message: playErr instanceof Error ? playErr.message : String(playErr),
                   });
                 }
@@ -655,65 +684,296 @@ export function CameraHuntView({
             }
           }
 
-          for (const track of stream.getVideoTracks()) {
-            track.addEventListener('ended', () => {
-              if (!cancelled && isCameraStartReady({ proximityStatus, visibilityState: document.visibilityState })) {
-                startCamera(true);
+          const tracks = stream.getVideoTracks();
+          const trackCleanups: Array<() => void> = [];
+          for (const track of tracks) {
+            const onEnded = () => {
+              if (disposed || myToken !== cameraRequestTokenRef.current) return;
+              if (document.visibilityState === 'hidden') {
+                wasBackgroundedRef.current = true;
+                return;
               }
+              if (cameraRestartLimiterRef.current.canRestart(Date.now())) {
+                cameraRestartLimiterRef.current.recordRestart(Date.now());
+                logClientWarn('camera_track_ended', 'Video track ended unexpectedly; restarting camera', {
+                  reason,
+                });
+                startCameraStream('track_ended', true);
+              }
+            };
+
+            const onMute = () => {
+              if (disposed || myToken !== cameraRequestTokenRef.current) return;
+              if (document.visibilityState === 'hidden') {
+                wasBackgroundedRef.current = true;
+                return;
+              }
+              if (muteGraceTimer !== undefined) {
+                window.clearTimeout(muteGraceTimer);
+              }
+              muteGraceTimer = window.setTimeout(() => {
+                muteGraceTimer = undefined;
+                if (
+                  disposed ||
+                  myToken !== cameraRequestTokenRef.current ||
+                  document.visibilityState === 'hidden'
+                ) {
+                  return;
+                }
+                const currentVideo = videoRef.current;
+                const health = evaluateCameraStreamHealth(
+                  currentVideo?.srcObject as MediaStream | null,
+                  currentVideo
+                );
+                if (!health.hasUnmutedLiveTrack && cameraRestartLimiterRef.current.canRestart(Date.now())) {
+                  cameraRestartLimiterRef.current.recordRestart(Date.now());
+                  logClientWarn(
+                    'camera_track_stayed_muted',
+                    'Video track remained muted while active; restarting camera',
+                    { reason: health.reason }
+                  );
+                  startCameraStream('track_muted', true);
+                }
+              }, 1200);
+            };
+
+            const onUnmute = () => {
+              if (disposed || myToken !== cameraRequestTokenRef.current) return;
+              if (muteGraceTimer !== undefined) {
+                window.clearTimeout(muteGraceTimer);
+                muteGraceTimer = undefined;
+              }
+              cameraRestartLimiterRef.current.reset();
+              const currentVideo = videoRef.current;
+              if (currentVideo?.paused && currentVideo.isConnected) {
+                currentVideo.play().catch(() => {});
+              }
+            };
+
+            track.addEventListener('ended', onEnded);
+            track.addEventListener('mute', onMute);
+            track.addEventListener('unmute', onUnmute);
+            trackCleanups.push(() => {
+              track.removeEventListener('ended', onEnded);
+              track.removeEventListener('mute', onMute);
+              track.removeEventListener('unmute', onUnmute);
             });
           }
 
+          cleanupTrackListeners = () => {
+            for (const fn of trackCleanups) fn();
+          };
+
           startupTimer = window.setTimeout(() => {
+            startupTimer = undefined;
+            if (
+              disposed ||
+              myToken !== cameraRequestTokenRef.current ||
+              document.visibilityState === 'hidden'
+            ) {
+              return;
+            }
             const v = videoRef.current;
-            if (!cancelled && document.visibilityState === 'visible' && (!v || v.readyState < 2 || v.videoWidth === 0)) {
+            const health = evaluateCameraStreamHealth(v?.srcObject as MediaStream | null, v);
+            if (!health.videoReady) {
               logClientWarn(
                 'camera_stream_stalled_startup',
                 'Video stream attached but has 0 dimensions after 4s',
-                { readyState: v?.readyState ?? -1 }
+                { readyState: v?.readyState ?? -1, healthReason: health.reason }
               );
+              if (health.isPaused && health.hasUnmutedLiveTrack && v) {
+                v.play().catch(() => {});
+              } else if (
+                !health.hasUnmutedLiveTrack &&
+                cameraRestartLimiterRef.current.canRestart(Date.now())
+              ) {
+                cameraRestartLimiterRef.current.recordRestart(Date.now());
+                startCameraStream('startup_stalled', false);
+              }
             }
           }, 4000);
         })
         .catch((err) => {
-          starting = false;
-          if (cancelled) return;
-
+          if (disposed || myToken !== cameraRequestTokenRef.current) return;
           if (allowTransientRetry && isTransientCameraStartError(err)) {
             retryTimer = window.setTimeout(() => {
-              if (!cancelled && isCameraStartReady({ proximityStatus, visibilityState: document.visibilityState })) {
-                startCamera(false);
+              retryTimer = undefined;
+              if (
+                !disposed &&
+                myToken === cameraRequestTokenRef.current &&
+                isCameraStartReady({ proximityStatus, visibilityState: document.visibilityState })
+              ) {
+                startCameraStream(`${reason}_transient_retry`, false);
               }
             }, 450);
             return;
           }
 
-          logClientError('camera_open_failed', err);
+          if (isCameraPermissionError(err)) {
+            cameraPermissionDeniedRef.current = true;
+          }
+          logClientError('camera_open_failed', err, { reason });
           setCameraError(
             'We could not turn on your phone camera. Please allow camera access in your phone settings and reload this page.'
           );
+        })
+        .finally(() => {
+          if (cameraStartPromiseRef.current === startPromise) {
+            cameraStartPromiseRef.current = null;
+          }
         });
+
+      cameraStartPromiseRef.current = startPromise;
     };
 
-    const handleVisibilityChange = () => {
-      if (cancelled) return;
-      if (document.visibilityState === 'visible') {
-        const currentStream = videoRef.current?.srcObject as MediaStream | null;
-        if (!streamHasLiveVideoTrack(currentStream)) {
-          startCamera(true);
+    const ensureCameraHealthy = (
+      reason: string,
+      options?: { forceRestart?: boolean; allowRetryAfterDenied?: boolean }
+    ) => {
+      if (disposed) return;
+      if (!isCameraStartReady({ proximityStatus, visibilityState: document.visibilityState })) {
+        return;
+      }
+
+      if (cameraPermissionDeniedRef.current) {
+        if (!options?.allowRetryAfterDenied) return;
+        cameraPermissionDeniedRef.current = false;
+      }
+
+      if (cameraStartPromiseRef.current && !options?.forceRestart) {
+        return;
+      }
+
+      const video = videoRef.current;
+      const health = evaluateCameraStreamHealth(video?.srcObject as MediaStream | null, video);
+      if (!options?.forceRestart && health.healthy) {
+        cameraRestartLimiterRef.current.reset();
+        return;
+      }
+
+      if (!options?.forceRestart && health.hasUnmutedLiveTrack && health.isPaused && video) {
+        video.play().catch(() => {
+          if (!disposed && cameraRestartLimiterRef.current.canRestart(Date.now())) {
+            cameraRestartLimiterRef.current.recordRestart(Date.now());
+            startCameraStream(`${reason}_play_failed`, true);
+          }
+        });
+        return;
+      }
+
+      if (options?.forceRestart || cameraRestartLimiterRef.current.canRestart(Date.now())) {
+        if (!options?.forceRestart) {
+          cameraRestartLimiterRef.current.recordRestart(Date.now());
         }
+        startCameraStream(reason, true);
       }
     };
 
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    startCamera(true);
+    ensureCameraHealthyRef.current = ensureCameraHealthy;
+
+    const handlePageHidden = () => {
+      if (wasBackgroundedRef.current) return;
+      wasBackgroundedRef.current = true;
+      burstBufferRef.current.clear();
+      lastGrayRef.current = null;
+      if (
+        stageRef.current === 'scouting' ||
+        stageRef.current === 'locking-on' ||
+        stageRef.current === 'guide-closer'
+      ) {
+        clearOverlayAndTracker();
+        flowTokenRef.current += 1;
+        scoutInFlightRef.current = false;
+      }
+      cameraRequestTokenRef.current += 1;
+      stopCameraStream();
+    };
+
+    const handlePageVisible = (source: string) => {
+      if (disposed) return;
+      if (document.visibilityState === 'hidden') return;
+
+      const wasBg = wasBackgroundedRef.current;
+      wasBackgroundedRef.current = false;
+      cameraRestartLimiterRef.current.reset();
+
+      if (wasBg || stageRef.current === 'idle-resting') {
+        wakeAndResetScanStateAfterSleep();
+      }
+
+      ensureCameraHealthy(source, {
+        allowRetryAfterDenied: source === 'visibilitychange' || source === 'pageshow',
+      });
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        handlePageHidden();
+      } else if (document.visibilityState === 'visible') {
+        handlePageVisible('visibilitychange');
+      }
+    };
+
+    const onPageHide = () => {
+      handlePageHidden();
+    };
+
+    const onPageShow = () => {
+      handlePageVisible('pageshow');
+    };
+
+    const onResume = () => {
+      handlePageVisible('resume');
+    };
+
+    const onWindowFocus = () => {
+      if (wasBackgroundedRef.current) {
+        handlePageVisible('focus');
+        return;
+      }
+      const video = videoRef.current;
+      const health = evaluateCameraStreamHealth(video?.srcObject as MediaStream | null, video);
+      if (!health.healthy) {
+        handlePageVisible('focus_unhealthy');
+      }
+    };
+
+    const videoEl = videoRef.current;
+    const onVideoPause = () => {
+      if (
+        disposed ||
+        intentionalCameraStopRef.current ||
+        document.visibilityState === 'hidden'
+      ) {
+        return;
+      }
+      if (videoEl?.srcObject) {
+        ensureCameraHealthy('video_paused');
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    document.addEventListener('resume', onResume);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('focus', onWindowFocus);
+    videoEl?.addEventListener('pause', onVideoPause);
+
+    startCameraStream('mount', true);
 
     return () => {
-      cancelled = true;
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      clearTimers();
-      stopCurrentStream();
+      disposed = true;
+      ensureCameraHealthyRef.current = null;
+      cameraRequestTokenRef.current += 1;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      document.removeEventListener('resume', onResume);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('focus', onWindowFocus);
+      videoEl?.removeEventListener('pause', onVideoPause);
+      stopCameraStream();
     };
-  }, [proximityStatus]);
+  }, [clearOverlayAndTracker, proximityStatus, wakeAndResetScanStateAfterSleep]);
 
   // Stage 3: Research while keeping the sharpest captured photo visible inside the viewfinder.
   const runResearchAndSave = useCallback(
@@ -1176,9 +1436,33 @@ export function CameraHuntView({
       return;
     }
 
+    lastSampleTickAtRef.current = Date.now();
+    consecutiveNullFramesRef.current = 0;
+
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+
+      const tickNow = Date.now();
+      const jumpedAcrossSleep = didTimerJumpAcrossSleep(lastSampleTickAtRef.current, tickNow);
+      lastSampleTickAtRef.current = tickNow;
+      if (jumpedAcrossSleep) {
+        wakeAndResetScanStateAfterSleep();
+        ensureCameraHealthyRef.current?.('timer_sleep_gap', { forceRestart: true });
+        return;
+      }
+
       const gray64 = sampleGray64FromVideo();
-      if (!gray64) return;
+      if (!gray64) {
+        consecutiveNullFramesRef.current += 1;
+        if (consecutiveNullFramesRef.current >= 4) {
+          consecutiveNullFramesRef.current = 0;
+          ensureCameraHealthyRef.current?.('null_frames');
+        }
+        return;
+      }
+      consecutiveNullFramesRef.current = 0;
 
       const delta = lastGrayRef.current ? computeFrameDelta(lastGrayRef.current, gray64) : 12;
       lastGrayRef.current = gray64;
@@ -1413,6 +1697,7 @@ export function CameraHuntView({
     runScoutPass,
     sampleGray64FromVideo,
     stage,
+    wakeAndResetScanStateAfterSleep,
   ]);
 
   function resetToLookAgain() {
