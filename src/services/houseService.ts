@@ -419,6 +419,17 @@ export async function mergeTwoFamilyHouses(params: {
 }
 
 /**
+ * Reserves one daily history-lookup slot for the family house (150 lookups per day).
+ * Photo-only saves do not call this.
+ */
+export async function reserveHouseResearchQuota(houseId: string): Promise<void> {
+  await callCloudFunction<
+    { houseId: string },
+    { allowed: boolean; usedToday: number; limit: number }
+  >('reserveResearchQuota', { houseId });
+}
+
+/**
  * Subscribes to real-time collaborative leaderboard updates for a family house.
  */
 export function subscribeToHouseTreasures(

@@ -12,6 +12,43 @@ import { clampScoreBreakdown, normalizeAuthenticityStatus } from './treasureMerg
 import { logClientWarn } from './clientLogger';
 
 const SLOW_AI_CALL_MS = 8000;
+const SCOUT_PRIMARY_TIMEOUT_MS = 12_000;
+const SCOUT_FALLBACK_TIMEOUT_MS = 10_000;
+const HISTORIAN_TIMEOUT_MS = 60_000;
+
+function createCodedAiError(code: string, message: string): Error {
+  const err = new Error(message) as Error & { code: string };
+  err.code = code;
+  return err;
+}
+
+async function withAiTimeout<T>(
+  timeoutMs: number,
+  stageName: string,
+  run: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    timer = setTimeout(() => {
+      controller.abort();
+    }, timeoutMs);
+    return await run(controller.signal);
+  } catch (err) {
+    if (controller.signal.aborted) {
+      logClientWarn('ai_call_timeout', `${stageName} timed out after ${timeoutMs}ms`);
+      throw createCodedAiError(
+        'ai/timeout',
+        'That took a little too long. Please hold steady and try again.'
+      );
+    }
+    throw err;
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
 
 function dataUrlToInlinePart(dataUrl: string) {
   const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
@@ -87,6 +124,13 @@ function requireAiContext() {
   const services = getLiveFirebaseServices();
   if (!services) {
     throw new Error('Live Firebase AI Logic is not configured yet.');
+  }
+  if (import.meta.env.PROD && !services.appCheckInitialized) {
+    logClientWarn('ai_blocked_missing_app_check', 'AI call blocked because App Check is not initialized in production');
+    throw createCodedAiError(
+      'ai/app-check-missing',
+      'This app could not confirm its safety check right now. Please reload the page.'
+    );
   }
   return { ai: services.ai, models: getActiveModelNames() };
 }
@@ -215,7 +259,7 @@ export async function scoutRoomWithGemini(
   ].join('\n');
 
   const inlineFrame = dataUrlToInlinePart(frameDataUrl);
-  const runWithModel = async (modelName: string) => {
+  const runWithModel = async (modelName: string, timeoutMs: number) => {
     const model = getGenerativeModel(ai, {
       model: modelName,
       generationConfig: {
@@ -228,7 +272,9 @@ export async function scoutRoomWithGemini(
       systemInstruction,
     });
     const startedAt = Date.now();
-    const res = await model.generateContent([prompt, inlineFrame]);
+    const res = await withAiTimeout(timeoutMs, 'live_scout_coach', (signal) =>
+      model.generateContent([prompt, inlineFrame], { timeout: timeoutMs, signal })
+    );
     warnIfSlow('live_scout_coach', modelName, startedAt);
     return { text: res.response.text(), modelUsed: modelName };
   };
@@ -236,7 +282,7 @@ export async function scoutRoomWithGemini(
   let responsePayload: { text: string; modelUsed: string };
   const primaryModel = models.stage2Coach || models.stage1Scout;
   try {
-    responsePayload = await runWithModel(primaryModel);
+    responsePayload = await runWithModel(primaryModel, SCOUT_PRIMARY_TIMEOUT_MS);
   } catch (err) {
     if (models.stage1Scout && models.stage1Scout !== primaryModel) {
       logClientWarn(
@@ -244,7 +290,7 @@ export async function scoutRoomWithGemini(
         `Primary live model ${primaryModel} failed; falling back to ${models.stage1Scout}`,
         { reason: err instanceof Error ? err.message : String(err) }
       );
-      responsePayload = await runWithModel(models.stage1Scout);
+      responsePayload = await runWithModel(models.stage1Scout, SCOUT_FALLBACK_TIMEOUT_MS);
     } else {
       throw err;
     }
@@ -367,7 +413,9 @@ export async function researchStoryWithGemini(params: {
   }
 
   const startedAt = Date.now();
-  const result = await model.generateContent(parts);
+  const result = await withAiTimeout(HISTORIAN_TIMEOUT_MS, 'stage3_historian', (signal) =>
+    model.generateContent(parts, { timeout: HISTORIAN_TIMEOUT_MS, signal })
+  );
   warnIfSlow('stage3_historian', models.stage3Historian, startedAt);
 
   const response = result.response;

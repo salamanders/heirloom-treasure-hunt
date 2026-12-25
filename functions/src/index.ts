@@ -5,6 +5,7 @@ import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { defineSecret } from 'firebase-functions/params';
 import * as logger from 'firebase-functions/logger';
 import {
+  DAILY_HOUSE_RESEARCH_LIMIT,
   DEFAULT_MAX_HOUSE_RADIUS_METERS,
   HOUSE_JOIN_FAIL_MAX_ATTEMPTS,
   HOUSE_JOIN_FAIL_WINDOW_MS,
@@ -1291,4 +1292,71 @@ export const reportClientDiagnostic = onCall(
     return { logged: true, count: events.length };
   }
 );
+
+/**
+ * Reserves one daily Stage 3 history-lookup slot for a family house.
+ * Enforces DAILY_HOUSE_RESEARCH_LIMIT (150 lookups/house/UTC day) atomically.
+ */
+export const reserveResearchQuota = onCall(
+  { enforceAppCheck: true, region: 'us-central1' },
+  async (request) => {
+    const user = requireSignedIn(request.auth);
+    const { houseId: rawHouseId } = request.data ?? {};
+    const houseId = typeof rawHouseId === 'string' ? rawHouseId.trim() : '';
+    if (houseId.length < 4 || houseId.includes('/')) {
+      throw new HttpsError('invalid-argument', 'Missing family house.');
+    }
+
+    const memberSnap = await db
+      .collection('houses')
+      .doc(houseId)
+      .collection('members')
+      .doc(user.uid)
+      .get();
+    if (!memberSnap.exists) {
+      throw new HttpsError(
+        'permission-denied',
+        'Only members of this family house can look up items here.'
+      );
+    }
+
+    const dayKey = new Date().toISOString().slice(0, 10);
+    const quotaRef = db.collection('rateLimits').doc(`research_quota_${houseId}_${dayKey}`);
+    const outcome = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(quotaRef);
+      const current = Number(snap.data()?.count) || 0;
+      if (current >= DAILY_HOUSE_RESEARCH_LIMIT) {
+        return { allowed: false as const, usedToday: current };
+      }
+      const next = current + 1;
+      tx.set(quotaRef, {
+        houseId,
+        dayKey,
+        count: next,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      return { allowed: true as const, usedToday: next };
+    });
+
+    if (!outcome.allowed) {
+      logger.warn('HOUSE_RESEARCH_QUOTA_EXCEEDED', {
+        uid: user.uid,
+        houseId,
+        dayKey,
+        limit: DAILY_HOUSE_RESEARCH_LIMIT,
+      });
+      throw new HttpsError(
+        'resource-exhausted',
+        `Your family has reached today's limit of ${DAILY_HOUSE_RESEARCH_LIMIT} history lookups for this house. You can keep reading all saved stories, and look up more items tomorrow.`
+      );
+    }
+
+    return {
+      allowed: true,
+      usedToday: outcome.usedToday,
+      limit: DAILY_HOUSE_RESEARCH_LIMIT,
+    };
+  }
+);
+
 

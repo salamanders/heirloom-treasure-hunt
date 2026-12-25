@@ -75,6 +75,7 @@ export interface LiveFirebaseServices {
   functions: Functions;
   ai: AI;
   remoteConfig: RemoteConfig;
+  appCheckInitialized: boolean;
 }
 
 /**
@@ -136,11 +137,13 @@ export function getLiveFirebaseServices(): LiveFirebaseServices | null {
 
   // App Check is required for Firebase AI Logic and callable Cloud Functions in production.
   const recaptchaKey = import.meta.env.VITE_RECAPTCHA_SITE_KEY as string | undefined;
+  let appCheckInitialized = false;
   if (recaptchaKey) {
     initializeAppCheck(app, {
       provider: new ReCaptchaEnterpriseProvider(recaptchaKey),
       isTokenAutoRefreshEnabled: true,
     });
+    appCheckInitialized = true;
   } else {
     logClientWarn('missing_recaptcha_key', 'VITE_RECAPTCHA_SITE_KEY is empty');
   }
@@ -174,6 +177,7 @@ export function getLiveFirebaseServices(): LiveFirebaseServices | null {
     functions,
     ai,
     remoteConfig,
+    appCheckInitialized,
   };
 
   fetchAndActivate(remoteConfig)

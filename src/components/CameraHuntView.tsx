@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   BoundingBox2D,
-  Coordinates,
   HouseMembership,
   HuntStage,
   ScoutCandidate,
@@ -269,6 +268,7 @@ export function CameraHuntView({
   const lastScoutEmbeddingRef = useRef<Float32Array | null>(null);
   const lastScoutAtRef = useRef<number>(0);
   const scoutInFlightRef = useRef<boolean>(false);
+  const scoutStartedAtRef = useRef<number>(0);
   const consecutiveEmptyScoutsRef = useRef<number>(0);
 
   const guidanceLockedUntilRef = useRef<number>(0);
@@ -278,7 +278,6 @@ export function CameraHuntView({
   const trackedCandidateRef = useRef<ScoutCandidate | null>(null);
   const trackedCandidatesByIdRef = useRef<Map<string, ScoutCandidate>>(new Map());
   const activeTagRef = useRef<ActiveTagSession | null>(null);
-  const verifiedCoordsRef = useRef<Coordinates | null>(null);
   const lastAnnouncedFindIdRef = useRef<string | null>(null);
 
   const lastAccelMagRef = useRef<number | null>(null);
@@ -421,6 +420,9 @@ export function CameraHuntView({
   }, []);
 
   const clearOverlayAndTracker = useCallback(() => {
+    if (activeTagRef.current?.jobId) {
+      researchQueue.flushPendingJob(activeTagRef.current.jobId);
+    }
     multiTrackerRef.current.clear();
     lastTrackerGrayRef.current = null;
     liveOverlayBoxesRef.current = [];
@@ -428,7 +430,7 @@ export function CameraHuntView({
     trackedCandidatesByIdRef.current.clear();
     activeTagRef.current = null;
     paintOverlayCanvas([], false);
-  }, [paintOverlayCanvas]);
+  }, [paintOverlayCanvas, researchQueue]);
 
   // Clear overlays whenever we leave the live-box stages.
   useEffect(() => {
@@ -541,26 +543,60 @@ export function CameraHuntView({
     [resetWatchdog]
   );
 
-  // Check 150m house proximity once per house mount before allowing camera startup or saving treasures.
+  // Check 150m house proximity before starting camera; auto-retry errors and outside-house status.
   useEffect(() => {
     let active = true;
-    setProximityStatus('checking');
-    (async () => {
+    let retryTimer: number | undefined;
+    let inFlight = false;
+    let loggedErrorStreak = false;
+    let lastStatus: ProximityGateStatus = 'checking';
+    let permissionDenied = false;
+
+    const clearRetry = () => {
+      if (retryTimer !== undefined) {
+        window.clearTimeout(retryTimer);
+        retryTimer = undefined;
+      }
+    };
+
+    const scheduleRetry = (delayMs: number) => {
+      clearRetry();
+      retryTimer = window.setTimeout(() => {
+        retryTimer = undefined;
+        if (active && document.visibilityState !== 'hidden') {
+          void runCheck();
+        }
+      }, delayMs);
+    };
+
+    const runCheck = async () => {
+      if (!active || inFlight) return;
+      inFlight = true;
+      clearRetry();
+      if (lastStatus === 'checking') {
+        setProximityStatus('checking');
+      }
       try {
         const coords = await requestBrowserCoordinates();
-        verifiedCoordsRef.current = coords;
         const check = await checkScanProximity({ houseId: house.houseId }, coords);
         if (!active) return;
+        loggedErrorStreak = false;
+        permissionDenied = false;
         if (!check.allowed) {
+          lastStatus = 'blocked';
           setProximityStatus('blocked');
+          setErrorBanner(null);
           clearOverlayAndTracker();
           setStage('outside-house-blocked');
           setGuidanceHeading('Outside the Family House Area');
           setGuidanceText(
             `You are about ${check.distanceMeters} meters from ${house.nickname}. Scanning new items only works within 150 meters of the house, so nobody can peek at a neighbor's things.`
           );
+          scheduleRetry(30_000);
         } else {
+          lastStatus = 'allowed';
           setProximityStatus('allowed');
+          setErrorBanner(null);
           setStage((prev) => {
             if (prev === 'outside-house-blocked') {
               setGuidanceHeading('Back Inside the Family House');
@@ -573,15 +609,61 @@ export function CameraHuntView({
         }
       } catch (err) {
         if (!active) return;
+        const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+        permissionDenied = code === 'geo/permission-denied';
+        lastStatus = 'error';
         setProximityStatus('error');
-        logClientError('scan_proximity_check', err, { houseId: house.houseId });
-        setErrorBanner(
-          err instanceof Error ? err.message : 'Could not verify distance from the house.'
-        );
+        if (!loggedErrorStreak) {
+          loggedErrorStreak = true;
+          logClientError('scan_proximity_check', err, { houseId: house.houseId });
+        }
+        if (permissionDenied) {
+          setGuidanceHeading('Location Access Needed');
+          setGuidanceText(
+            'Please turn on Location access for this page in your phone settings, then return here.'
+          );
+          setErrorBanner(
+            'We need your phone location to make sure you are inside the family house. Please allow Location access and return here.'
+          );
+        } else {
+          setGuidanceHeading('Checking Your Location');
+          setGuidanceText(
+            'Still checking where you are. Moving near a window can help indoors.'
+          );
+          setErrorBanner(
+            'Still checking where you are. Moving near a window can help indoors.'
+          );
+          scheduleRetry(20_000);
+        }
+      } finally {
+        inFlight = false;
       }
-    })();
+    };
+
+    const handleRetryTrigger = () => {
+      if (!active || document.visibilityState === 'hidden') return;
+      if (lastStatus === 'error' || lastStatus === 'blocked') {
+        void runCheck();
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        handleRetryTrigger();
+      }
+    };
+
+    window.addEventListener('focus', handleRetryTrigger);
+    window.addEventListener('online', handleRetryTrigger);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    void runCheck();
     return () => {
       active = false;
+      clearRetry();
+      window.removeEventListener('focus', handleRetryTrigger);
+      window.removeEventListener('online', handleRetryTrigger);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [clearOverlayAndTracker, house.houseId, house.nickname, resetWatchdog]);
 
@@ -604,6 +686,7 @@ export function CameraHuntView({
     ) {
       flowTokenRef.current += 1;
       scoutInFlightRef.current = false;
+      scoutStartedAtRef.current = 0;
       guidanceLockedUntilRef.current = 0;
       pendingGuideResetRef.current = false;
       clearScoutSceneMemory();
@@ -615,6 +698,7 @@ export function CameraHuntView({
       if (scoutInFlightRef.current) {
         flowTokenRef.current += 1;
         scoutInFlightRef.current = false;
+        scoutStartedAtRef.current = 0;
       }
       clearScoutSceneMemory();
     }
@@ -927,6 +1011,7 @@ export function CameraHuntView({
         clearOverlayAndTracker();
         flowTokenRef.current += 1;
         scoutInFlightRef.current = false;
+        scoutStartedAtRef.current = 0;
       }
       cameraRequestTokenRef.current += 1;
       stopCameraStream();
@@ -1098,6 +1183,9 @@ export function CameraHuntView({
       } else if (existingSaved) {
         matchedSavedId = existingSaved.id;
         if (photoUrl && photoSharpness > existingSaved.heroPhotoSharpness + 4) {
+          if (activeTagRef.current?.jobId) {
+            researchQueue.flushPendingJob(activeTagRef.current.jobId);
+          }
           jobId = researchQueue.enqueue({
             user,
             house,
@@ -1106,6 +1194,7 @@ export function CameraHuntView({
             preliminarySummary: candidate.preliminarySummary || existingSaved.visualSummary,
             matchedExistingTreasureId: existingSaved.id,
             initialPhoto: { dataUrl: photoUrl, sharpness: photoSharpness, isDetail: false },
+            photoOnly: true,
           });
           boxPillLabel = `${existingSaved.title} — Sharper Photo Added`;
           heading = `Updating Photo: ${existingSaved.title}`;
@@ -1119,6 +1208,9 @@ export function CameraHuntView({
               : `Already in your list (${existingSaved.coolnessScore} Coolness Points). Point at another item to keep exploring.`;
         }
       } else if (photoUrl) {
+        if (activeTagRef.current?.jobId) {
+          researchQueue.flushPendingJob(activeTagRef.current.jobId);
+        }
         jobId = researchQueue.enqueue({
           user,
           house,
@@ -1128,6 +1220,7 @@ export function CameraHuntView({
             candidate.preliminarySummary || candidate.visualSummary || candidate.label,
           matchedExistingTreasureId: null,
           initialPhoto: { dataUrl: photoUrl, sharpness: photoSharpness, isDetail: false },
+          needsCloserLook: Boolean(candidate.needsCloserLook),
         });
       }
 
@@ -1227,6 +1320,7 @@ export function CameraHuntView({
     }) => {
       const myToken = ++flowTokenRef.current;
       scoutInFlightRef.current = true;
+      scoutStartedAtRef.current = Date.now();
       resetWatchdog();
       setErrorBanner(null);
 
@@ -1378,6 +1472,7 @@ export function CameraHuntView({
       } finally {
         if (flowTokenRef.current === myToken) {
           scoutInFlightRef.current = false;
+          scoutStartedAtRef.current = 0;
         }
       }
     },
@@ -1695,6 +1790,23 @@ export function CameraHuntView({
         return;
       }
 
+      // Safety backstop in case an AI request never resolves despite SDK/AbortSignal timeouts.
+      if (
+        scoutInFlightRef.current &&
+        scoutStartedAtRef.current > 0 &&
+        now - scoutStartedAtRef.current > 28_000
+      ) {
+        logClientWarn('scout_inflight_forced_reset', 'In-flight scout exceeded 28s; forcing recovery', {
+          elapsedMs: now - scoutStartedAtRef.current,
+          stage,
+        });
+        flowTokenRef.current += 1;
+        scoutInFlightRef.current = false;
+        scoutStartedAtRef.current = 0;
+        clearScoutSceneMemory();
+        resetWatchdog();
+      }
+
       // Track stall watchdog telemetry while scouting.
       if (stage === 'scouting' && !scoutInFlightRef.current) {
         const wd = watchdogRef.current;
@@ -1718,6 +1830,9 @@ export function CameraHuntView({
               videoSize: `${video?.videoWidth ?? 0}x${video?.videoHeight ?? 0}`,
             }
           );
+          if (!video || video.readyState < 2 || video.videoWidth === 0) {
+            ensureCameraHealthyRef.current?.('watchdog_video_not_ready');
+          }
           resetWatchdog();
         }
       }

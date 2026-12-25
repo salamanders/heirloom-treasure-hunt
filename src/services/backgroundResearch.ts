@@ -14,6 +14,7 @@ import { filterSharpPhotoSet } from './treasureMerge';
 
 export interface CapturedHuntPhoto {
   dataUrl: string;
+  uploadedUrl?: string;
   sharpness: number;
   isDetail?: boolean;
 }
@@ -26,11 +27,14 @@ export interface EnqueueTreasureResearchInput {
   preliminarySummary: string;
   matchedExistingTreasureId: string | null;
   initialPhoto: CapturedHuntPhoto;
+  needsCloserLook?: boolean;
+  photoOnly?: boolean;
 }
 
 export interface BackgroundResearchQueueDeps {
   maxConcurrency?: number;
   recentDedupeGraceMs?: number;
+  closerWaitMs?: number;
   now?: () => number;
   getLatestTreasures: () => TreasureRecord[];
   researchFn?: (params: {
@@ -38,6 +42,7 @@ export interface BackgroundResearchQueueDeps {
     workingTitle: string;
     preliminarySummary: string;
   }) => Promise<HistorianResearchResult>;
+  checkQuotaFn?: (houseId: string) => Promise<void>;
   getCoordsFn?: () => Promise<Coordinates>;
   saveFn?: (params: {
     user: UserProfile;
@@ -47,10 +52,12 @@ export interface BackgroundResearchQueueDeps {
     matchedExistingTreasureId: string | null;
     research: HistorianResearchResult;
     photos: CapturedHuntPhoto[];
+    photoOnly?: boolean;
   }) => Promise<{
     savedTreasure: TreasureRecord;
     updatedList: TreasureRecord[];
     merged: boolean;
+    uploadedUrlByDataUrl?: Record<string, string>;
   }>;
   onTreasureSaved?: (result: {
     jobId: string;
@@ -70,30 +77,48 @@ interface ResearchJobState {
   preliminarySummary: string;
   matchedExistingTreasureId: string | null;
   photos: CapturedHuntPhoto[];
+  photoOnly: boolean;
   revision: number;
   queuedRevision: number;
   runningRevision: number;
   savedTreasureId: string | null;
   completedAtMs: number | null;
   failed: boolean;
+  delayTimer: ReturnType<typeof setTimeout> | null;
 }
+
+const PHOTO_ONLY_PLACEHOLDER_RESEARCH: HistorianResearchResult = {
+  title: '',
+  eraGuess: '',
+  visualSummary: '',
+  authenticityStatus: 'Needs More Clues',
+  ageAndAuthenticityScore: 0,
+  conversationSparkScore: 0,
+  historicalStoryScore: 0,
+  coolnessScore: 0,
+  historicalStory: '',
+  groundingSources: [],
+};
 
 /**
  * Runs deep historical research (Stage 3 Gemini + Google Search Grounding + Storage/Firestore save)
  * asynchronously in the background so the live camera hunt never blocks or freezes.
  *
- * If the user leans in for a close-up stamp/signature shot after tagging:
- * - While initial research is still running: supersedes revision 1 before saving and re-runs
- *   with both overview + detail photos so only one complete scored treasure is written.
- * - After initial research already saved: merges the new close-up photo and updated research
- *   into that exact savedTreasureId with zero duplicates.
+ * - For sharper overview photos of an already-saved item (`photoOnly: true`): skips Stage 3 and quota
+ *   completely and saves only the new photo.
+ * - For new items with a close-up hint (`needsCloserLook: true`): waits briefly (`closerWaitMs`) so
+ *   leaning in merges overview + detail into a single Stage 3 lookup (flushed immediately on pan-away).
+ * - Remembers uploaded Storage URLs per photo across revisions so already-uploaded photos are never
+ *   re-uploaded or duplicated.
  */
 export class BackgroundResearchQueue {
   private readonly maxConcurrency: number;
   private readonly recentDedupeGraceMs: number;
+  private readonly closerWaitMs: number;
   private readonly now: () => number;
   private readonly getLatestTreasures: () => TreasureRecord[];
   private readonly researchFn: NonNullable<BackgroundResearchQueueDeps['researchFn']>;
+  private readonly checkQuotaFn?: BackgroundResearchQueueDeps['checkQuotaFn'];
   private readonly getCoordsFn: NonNullable<BackgroundResearchQueueDeps['getCoordsFn']>;
   private readonly saveFn: NonNullable<BackgroundResearchQueueDeps['saveFn']>;
   private readonly onTreasureSaved?: BackgroundResearchQueueDeps['onTreasureSaved'];
@@ -107,9 +132,11 @@ export class BackgroundResearchQueue {
   constructor(deps: BackgroundResearchQueueDeps) {
     this.maxConcurrency = Math.max(1, deps.maxConcurrency ?? 2);
     this.recentDedupeGraceMs = deps.recentDedupeGraceMs ?? 6_000;
+    this.closerWaitMs = Math.max(0, deps.closerWaitMs ?? 0);
     this.now = deps.now ?? (() => Date.now());
     this.getLatestTreasures = deps.getLatestTreasures;
     this.researchFn = deps.researchFn ?? researchStoryWithGemini;
+    this.checkQuotaFn = deps.checkQuotaFn;
     this.getCoordsFn = deps.getCoordsFn ?? requestBrowserCoordinates;
     this.saveFn = deps.saveFn ?? saveOrMergeHouseTreasure;
     this.onTreasureSaved = deps.onTreasureSaved;
@@ -133,6 +160,7 @@ export class BackgroundResearchQueue {
     }
 
     const jobId = `pending_${this.now()}_${this.nextSeq++}`;
+    const photoOnly = input.photoOnly === true && Boolean(input.matchedExistingTreasureId);
     const job: ResearchJobState = {
       jobId,
       user: input.user,
@@ -142,17 +170,43 @@ export class BackgroundResearchQueue {
       preliminarySummary: input.preliminarySummary || input.visualSummary || input.workingTitle,
       matchedExistingTreasureId: input.matchedExistingTreasureId,
       photos: input.initialPhoto.dataUrl ? [input.initialPhoto] : [],
+      photoOnly,
       revision: 1,
-      queuedRevision: 1,
+      queuedRevision: 0,
       runningRevision: 0,
       savedTreasureId: null,
       completedAtMs: null,
       failed: false,
+      delayTimer: null,
     };
 
     this.jobs.set(jobId, job);
-    this.scheduleRevision(jobId, 1);
+
+    if (!photoOnly && input.needsCloserLook && this.closerWaitMs > 0) {
+      job.delayTimer = setTimeout(() => {
+        job.delayTimer = null;
+        if (this.jobs.has(jobId) && job.revision === 1 && job.queuedRevision < 1) {
+          this.scheduleRevision(jobId, 1);
+        }
+      }, this.closerWaitMs);
+    } else {
+      this.scheduleRevision(jobId, 1);
+    }
     return jobId;
+  }
+
+  /**
+   * Immediately schedules a job waiting in its close-up grace window (e.g., user panned away early).
+   */
+  flushPendingJob(jobId: string | null | undefined): void {
+    if (!jobId) return;
+    const job = this.jobs.get(jobId);
+    if (!job || !job.delayTimer) return;
+    clearTimeout(job.delayTimer);
+    job.delayTimer = null;
+    if (job.queuedRevision < job.revision && job.runningRevision < job.revision) {
+      this.scheduleRevision(jobId, job.revision);
+    }
   }
 
   /**
@@ -165,14 +219,24 @@ export class BackgroundResearchQueue {
       return false;
     }
 
+    if (job.delayTimer) {
+      clearTimeout(job.delayTimer);
+      job.delayTimer = null;
+    }
+
     job.photos = [
       ...job.photos,
       {
         dataUrl: photo.dataUrl,
+        ...(photo.uploadedUrl ? { uploadedUrl: photo.uploadedUrl } : {}),
         sharpness: photo.sharpness,
         isDetail: photo.isDetail ?? true,
       },
     ];
+    // Attaching a detail photo (e.g., bottom maker mark) always enables Stage 3 research.
+    if (photo.isDetail !== false) {
+      job.photoOnly = false;
+    }
     job.completedAtMs = null;
     job.failed = false;
     if (job.savedTreasureId) {
@@ -224,6 +288,10 @@ export class BackgroundResearchQueue {
         job.savedTreasureId === idOrJobId ||
         job.matchedExistingTreasureId === idOrJobId
       ) {
+        if (job.delayTimer) {
+          clearTimeout(job.delayTimer);
+          job.delayTimer = null;
+        }
         job.revision += 1;
         this.jobs.delete(jobId);
       }
@@ -234,6 +302,10 @@ export class BackgroundResearchQueue {
     const t = this.now();
     for (const [id, job] of this.jobs.entries()) {
       if (job.completedAtMs !== null && t - job.completedAtMs > 60_000) {
+        if (job.delayTimer) {
+          clearTimeout(job.delayTimer);
+          job.delayTimer = null;
+        }
         this.jobs.delete(id);
       }
     }
@@ -268,28 +340,58 @@ export class BackgroundResearchQueue {
     }
   }
 
+  private rememberUploadedUrls(
+    job: ResearchJobState,
+    uploadedUrlByDataUrl?: Record<string, string>
+  ): void {
+    if (!uploadedUrlByDataUrl) return;
+    job.photos = job.photos.map((photo) => {
+      const remembered = uploadedUrlByDataUrl[photo.dataUrl];
+      return remembered ? { ...photo, uploadedUrl: remembered } : photo;
+    });
+  }
+
   private async executeRevision(job: ResearchJobState, myRevision: number): Promise<void> {
     job.runningRevision = myRevision;
-    const crispPhotos = filterSharpPhotoSet(job.photos.filter((p) => Boolean(p.dataUrl))).kept;
+    const isPhotoOnly = job.photoOnly && Boolean(job.savedTreasureId ?? job.matchedExistingTreasureId);
+    const crispPhotos = isPhotoOnly
+      ? job.photos.filter((p) => Boolean(p.dataUrl) && !p.uploadedUrl)
+      : filterSharpPhotoSet(job.photos.filter((p) => Boolean(p.dataUrl))).kept;
+
     if (crispPhotos.length === 0) {
       job.completedAtMs = this.now();
       return;
     }
 
     try {
-      const research = await this.researchFn({
-        photoDataUrls: crispPhotos.map((p) => p.dataUrl),
-        workingTitle: job.workingTitle,
-        preliminarySummary: job.preliminarySummary,
-      });
+      let research: HistorianResearchResult;
+      if (isPhotoOnly) {
+        research = {
+          ...PHOTO_ONLY_PLACEHOLDER_RESEARCH,
+          title: job.workingTitle,
+          visualSummary: job.visualSummary,
+        };
+      } else {
+        if (this.checkQuotaFn) {
+          await this.checkQuotaFn(job.house.houseId);
+          if (job.revision !== myRevision || !this.jobs.has(job.jobId)) {
+            return;
+          }
+        }
+        research = await this.researchFn({
+          photoDataUrls: crispPhotos.map((p) => p.dataUrl),
+          workingTitle: job.workingTitle,
+          preliminarySummary: job.preliminarySummary,
+        });
+      }
 
-      // Superseded by a newer revision (e.g., user leaned in with a close-up stamp photo).
-      if (job.revision !== myRevision) {
+      // Superseded by a newer revision or forgotten while researching.
+      if (job.revision !== myRevision || !this.jobs.has(job.jobId)) {
         return;
       }
 
       const coords = await this.getCoordsFn();
-      if (job.revision !== myRevision) {
+      if (job.revision !== myRevision || !this.jobs.has(job.jobId)) {
         return;
       }
 
@@ -302,14 +404,18 @@ export class BackgroundResearchQueue {
         matchedExistingTreasureId: targetMatchId,
         research,
         photos: crispPhotos,
+        ...(isPhotoOnly ? { photoOnly: true } : {}),
       });
 
+      this.rememberUploadedUrls(job, saved.uploadedUrlByDataUrl);
       job.savedTreasureId = saved.savedTreasure.id;
       job.matchedExistingTreasureId = saved.savedTreasure.id;
 
-      if (job.revision === myRevision) {
-        job.completedAtMs = this.now();
+      if (job.revision !== myRevision || !this.jobs.has(job.jobId)) {
+        return;
       }
+
+      job.completedAtMs = this.now();
 
       this.onTreasureSaved?.({
         jobId: job.jobId,
@@ -318,7 +424,7 @@ export class BackgroundResearchQueue {
         merged: saved.merged,
       });
     } catch (err) {
-      if (job.revision !== myRevision) {
+      if (job.revision !== myRevision || !this.jobs.has(job.jobId)) {
         return;
       }
       job.failed = true;
@@ -326,7 +432,7 @@ export class BackgroundResearchQueue {
       logClientError('backgroundResearchQueue', err, {
         houseId: job.house.houseId,
         workingTitle: job.workingTitle,
-        model: getActiveModelNames().stage3Historian,
+        model: isPhotoOnly ? 'photo-only' : getActiveModelNames().stage3Historian,
         photoCount: crispPhotos.length,
       });
       this.onJobError?.({

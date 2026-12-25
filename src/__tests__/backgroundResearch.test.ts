@@ -272,4 +272,207 @@ describe('BackgroundResearchQueue and 20-direction close-up enum', () => {
     savedQueue.forgetTreasure('carpet_1');
     expect(savedQueue.getInFlightCatalog()).toHaveLength(0);
   });
+
+  it('skips Stage 3 research and quota checks completely for photoOnly updates', async () => {
+    const researchFn = vi.fn(async () => makeResearchResult('Unused', 80));
+    const checkQuotaFn = vi.fn(async () => {});
+    const saveFn = vi.fn(async (params: { photoOnly?: boolean; matchedExistingTreasureId: string | null }) => {
+      const saved = makeTreasureRecord(params.matchedExistingTreasureId ?? 'x', 'Clock', ['new_sharp.jpg']);
+      return { savedTreasure: saved, updatedList: [saved], merged: true };
+    });
+
+    const queue = new BackgroundResearchQueue({
+      getLatestTreasures: () => [],
+      getCoordsFn: async () => ({ lat: 37.4, lng: -122.1 }),
+      checkQuotaFn,
+      researchFn,
+      saveFn,
+    });
+
+    queue.enqueue({
+      user: testUser,
+      house: testHouse,
+      workingTitle: 'Mantel Clock',
+      visualSummary: 'Carved oak clock',
+      preliminarySummary: 'Carved oak clock',
+      matchedExistingTreasureId: 'clock_existing',
+      initialPhoto: { dataUrl: 'data:image/jpeg;base64,sharper_overview', sharpness: 75, isDetail: false },
+      photoOnly: true,
+    });
+
+    await vi.waitFor(() => {
+      expect(saveFn).toHaveBeenCalledTimes(1);
+    });
+    expect(researchFn).not.toHaveBeenCalled();
+    expect(checkQuotaFn).not.toHaveBeenCalled();
+    expect(saveFn.mock.calls[0][0].photoOnly).toBe(true);
+    expect(saveFn.mock.calls[0][0].matchedExistingTreasureId).toBe('clock_existing');
+  });
+
+  it('waits during closerWaitMs so a lean-in close-up runs Stage 3 once, and flushes immediately on pan-away', async () => {
+    vi.useFakeTimers();
+    try {
+      const researchCalls: string[][] = [];
+      const researchFn = vi.fn(async (params: { photoDataUrls: string[] }) => {
+        researchCalls.push(params.photoDataUrls);
+        return makeResearchResult('Antique Vase', 86);
+      });
+      const saveFn = vi.fn(async (params: { photos: Array<{ dataUrl: string }> }) => {
+        const saved = makeTreasureRecord('vase_1', 'Antique Vase', params.photos.map((p) => p.dataUrl));
+        return { savedTreasure: saved, updatedList: [saved], merged: false };
+      });
+
+      const queue = new BackgroundResearchQueue({
+        closerWaitMs: 4_500,
+        getLatestTreasures: () => [],
+        getCoordsFn: async () => ({ lat: 37.4, lng: -122.1 }),
+        researchFn,
+        saveFn,
+      });
+
+      const jobId = queue.enqueue({
+        user: testUser,
+        house: testHouse,
+        workingTitle: 'Antique Vase',
+        visualSummary: 'Porcelain vase',
+        preliminarySummary: 'Porcelain vase',
+        matchedExistingTreasureId: null,
+        initialPhoto: { dataUrl: 'data:image/jpeg;base64,vase_front', sharpness: 58, isDetail: false },
+        needsCloserLook: true,
+      });
+
+      expect(researchFn).not.toHaveBeenCalled();
+
+      queue.attachCloseUpPhoto(jobId, {
+        dataUrl: 'data:image/jpeg;base64,vase_mark',
+        sharpness: 64,
+        isDetail: true,
+      });
+
+      await vi.waitFor(() => {
+        expect(saveFn).toHaveBeenCalledTimes(1);
+      });
+      expect(researchCalls).toEqual([
+        ['data:image/jpeg;base64,vase_front', 'data:image/jpeg;base64,vase_mark'],
+      ]);
+
+      // Second job: flushPendingJob starts research immediately without waiting 4.5s.
+      const job2 = queue.enqueue({
+        user: testUser,
+        house: testHouse,
+        workingTitle: 'Pocket Watch',
+        visualSummary: 'Brass watch',
+        preliminarySummary: 'Brass watch',
+        matchedExistingTreasureId: null,
+        initialPhoto: { dataUrl: 'data:image/jpeg;base64,watch_front', sharpness: 60, isDetail: false },
+        needsCloserLook: true,
+      });
+      expect(researchFn).toHaveBeenCalledTimes(1);
+      queue.flushPendingJob(job2);
+      await vi.waitFor(() => {
+        expect(researchFn).toHaveBeenCalledTimes(2);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reuses uploadedUrl across revisions so already-uploaded photos are not re-uploaded', async () => {
+    const saveCalls: Array<Array<{ dataUrl: string; uploadedUrl?: string }>> = [];
+    const saveFn = vi.fn(
+      async (params: {
+        matchedExistingTreasureId: string | null;
+        photos: Array<{ dataUrl: string; uploadedUrl?: string }>;
+      }) => {
+        saveCalls.push(params.photos.map((p) => ({ dataUrl: p.dataUrl, uploadedUrl: p.uploadedUrl })));
+        const saved = makeTreasureRecord(params.matchedExistingTreasureId ?? 'lamp_1', 'Tiffany Lamp', [
+          'https://firebasestorage.googleapis.com/v0/b/x/o/lamp_front.jpg',
+        ]);
+        return {
+          savedTreasure: saved,
+          updatedList: [saved],
+          merged: Boolean(params.matchedExistingTreasureId),
+          uploadedUrlByDataUrl: {
+            'data:image/jpeg;base64,lamp_front':
+              'https://firebasestorage.googleapis.com/v0/b/x/o/lamp_front.jpg',
+          },
+        };
+      }
+    );
+
+    const queue = new BackgroundResearchQueue({
+      getLatestTreasures: () => [],
+      getCoordsFn: async () => ({ lat: 37.4, lng: -122.1 }),
+      researchFn: async () => makeResearchResult('Tiffany Lamp', 90),
+      saveFn,
+    });
+
+    const jobId = queue.enqueue({
+      user: testUser,
+      house: testHouse,
+      workingTitle: 'Stained Glass Lamp',
+      visualSummary: 'Leaded glass lamp',
+      preliminarySummary: 'Leaded glass lamp',
+      matchedExistingTreasureId: null,
+      initialPhoto: { dataUrl: 'data:image/jpeg;base64,lamp_front', sharpness: 62, isDetail: false },
+    });
+
+    await vi.waitFor(() => {
+      expect(saveFn).toHaveBeenCalledTimes(1);
+    });
+
+    queue.attachCloseUpPhoto(jobId, {
+      dataUrl: 'data:image/jpeg;base64,lamp_stamp',
+      sharpness: 65,
+      isDetail: true,
+    });
+
+    await vi.waitFor(() => {
+      expect(saveFn).toHaveBeenCalledTimes(2);
+    });
+
+    const frontPhotoOnSecondSave = saveCalls[1].find(
+      (p) => p.dataUrl === 'data:image/jpeg;base64,lamp_front'
+    );
+    const stampPhotoOnSecondSave = saveCalls[1].find(
+      (p) => p.dataUrl === 'data:image/jpeg;base64,lamp_stamp'
+    );
+    expect(frontPhotoOnSecondSave?.uploadedUrl).toBe(
+      'https://firebasestorage.googleapis.com/v0/b/x/o/lamp_front.jpg'
+    );
+    expect(stampPhotoOnSecondSave?.uploadedUrl).toBeUndefined();
+  });
+
+  it('aborts before calling researchFn when checkQuotaFn rejects', async () => {
+    const researchFn = vi.fn(async () => makeResearchResult('Blocked', 50));
+    const saveFn = vi.fn();
+    const onJobError = vi.fn();
+
+    const queue = new BackgroundResearchQueue({
+      getLatestTreasures: () => [],
+      getCoordsFn: async () => ({ lat: 37.4, lng: -122.1 }),
+      checkQuotaFn: async () => {
+        throw new Error('Daily limit reached');
+      },
+      researchFn,
+      saveFn,
+      onJobError,
+    });
+
+    queue.enqueue({
+      user: testUser,
+      house: testHouse,
+      workingTitle: 'Silver Pitcher',
+      visualSummary: 'Silver pitcher',
+      preliminarySummary: 'Silver pitcher',
+      matchedExistingTreasureId: null,
+      initialPhoto: { dataUrl: 'data:image/jpeg;base64,pitcher', sharpness: 58, isDetail: false },
+    });
+
+    await vi.waitFor(() => {
+      expect(onJobError).toHaveBeenCalledTimes(1);
+    });
+    expect(researchFn).not.toHaveBeenCalled();
+    expect(saveFn).not.toHaveBeenCalled();
+  });
 });

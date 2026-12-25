@@ -14,6 +14,7 @@ import {
   joinFamilyHouse,
   removeHouseTreasure,
   requestBrowserCoordinates,
+  reserveHouseResearchQuota,
   signInWithGoogle,
   subscribeToAuth,
   subscribeToHouseTreasures,
@@ -38,6 +39,7 @@ export function App() {
   const [screen, setScreen] = useState<AppScreen>('welcome');
   const [activeHouse, setActiveHouse] = useState<HouseMembership | null>(null);
   const [checkingHouse, setCheckingHouse] = useState(false);
+  const [houseLoadError, setHouseLoadError] = useState<string | null>(null);
   const [treasures, setTreasures] = useState<TreasureRecord[]>([]);
   const [latestCompletedFind, setLatestCompletedFind] = useState<TreasureRecord | null>(null);
   const [backgroundError, setBackgroundError] = useState<string | null>(null);
@@ -52,6 +54,8 @@ export function App() {
   if (!researchQueueRef.current) {
     researchQueueRef.current = new BackgroundResearchQueue({
       maxConcurrency: 2,
+      closerWaitMs: 4_500,
+      checkQuotaFn: reserveHouseResearchQuota,
       getLatestTreasures: () => treasuresRef.current,
       onTreasureSaved: ({ savedTreasure, updatedList }) => {
         setTreasures(updatedList);
@@ -72,6 +76,44 @@ export function App() {
   // Listen to live Firebase Auth (including same-tab mobile redirect completion) and load the user's single family house.
   useEffect(() => {
     let active = true;
+    let houseRetryTimer: number | undefined;
+    let currentRetryUser: UserProfile | null = null;
+
+    const clearHouseRetry = () => {
+      if (houseRetryTimer !== undefined) {
+        window.clearTimeout(houseRetryTimer);
+        houseRetryTimer = undefined;
+      }
+    };
+
+    const loadHouseForUser = (fbUser: UserProfile) => {
+      clearHouseRetry();
+      currentRetryUser = fbUser;
+      setCheckingHouse(true);
+      getUserHouse(fbUser)
+        .then((house) => {
+          if (!active || currentRetryUser?.uid !== fbUser.uid) return;
+          setHouseLoadError(null);
+          if (house) {
+            setActiveHouse(house);
+            setScreen('hunt');
+          } else {
+            setActiveHouse(null);
+            setScreen('house-gate');
+          }
+          setCheckingHouse(false);
+        })
+        .catch((err) => {
+          logClientError('getUserHouse', err);
+          if (!active || currentRetryUser?.uid !== fbUser.uid) return;
+          setHouseLoadError('Having trouble loading your family house right now. Trying again...');
+          houseRetryTimer = window.setTimeout(() => {
+            if (active && currentRetryUser?.uid === fbUser.uid) {
+              loadHouseForUser(fbUser);
+            }
+          }, 10_000);
+        });
+    };
 
     completePendingGoogleRedirect()
       .catch((err) => {
@@ -85,9 +127,12 @@ export function App() {
 
     const unsub = subscribeToAuth((fbUser) => {
       if (!active) return;
+      clearHouseRetry();
       if (!fbUser) {
+        currentRetryUser = null;
         setUser(null);
         setActiveHouse(null);
+        setHouseLoadError(null);
         setCheckingHouse(false);
         setScreen('welcome');
         return;
@@ -95,28 +140,14 @@ export function App() {
 
       setBusy(false);
       setUser(fbUser);
-      setCheckingHouse(true);
-      getUserHouse(fbUser)
-        .then((house) => {
-          if (!active) return;
-          if (house) {
-            setActiveHouse(house);
-            setScreen('hunt');
-          } else {
-            setActiveHouse(null);
-            setScreen('house-gate');
-          }
-        })
-        .catch((err) => {
-          logClientError('getUserHouse', err);
-          if (!active) return;
-          setActiveHouse(null);
-          setScreen('house-gate');
-        })
-        .finally(() => {
-          if (active) setCheckingHouse(false);
-        });
+      loadHouseForUser(fbUser);
     });
+
+    const handleOnline = () => {
+      if (active && currentRetryUser && houseRetryTimer !== undefined) {
+        loadHouseForUser(currentRetryUser);
+      }
+    };
 
     const handlePageShow = (event: PageTransitionEvent) => {
       if (event.persisted && active) {
@@ -125,10 +156,13 @@ export function App() {
       }
     };
     window.addEventListener('pageshow', handlePageShow);
+    window.addEventListener('online', handleOnline);
 
     return () => {
       active = false;
+      clearHouseRetry();
       window.removeEventListener('pageshow', handlePageShow);
+      window.removeEventListener('online', handleOnline);
       unsub();
     };
   }, []);
@@ -216,7 +250,9 @@ export function App() {
       >
         {checkingHouse && (screen === 'welcome' || screen === 'house-gate') && (
           <section>
-            <p style={{ margin: 0 }}>Loading your family house...</p>
+            <p role="status" style={{ margin: 0 }}>
+              {houseLoadError || 'Loading your family house...'}
+            </p>
           </section>
         )}
 
