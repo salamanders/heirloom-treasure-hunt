@@ -14,6 +14,7 @@ export const MIN_OVERVIEW_HERO_SHARPNESS = 25;
 export const MIN_ADDITIONAL_PHOTO_SHARPNESS = 45;
 export const MAX_ADDITIONAL_SHARPNESS_DROP = 12;
 export const MAX_ADDITIONAL_PHOTOS = 8;
+export const MAX_GROUNDING_SOURCES = 10;
 
 function toFiniteScore(value: unknown): number | undefined {
   if (value === null || value === undefined || value === '') {

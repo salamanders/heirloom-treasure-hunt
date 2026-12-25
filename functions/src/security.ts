@@ -10,6 +10,14 @@ export const DAILY_HOUSE_RESEARCH_LIMIT = 150;
 
 const EARTH_RADIUS_METERS = 6_371_000;
 
+export function resolveMaxHouseRadiusMeters(raw: unknown): number {
+  if (raw === undefined || raw === null || raw === '' || typeof raw === 'boolean') {
+    return DEFAULT_MAX_HOUSE_RADIUS_METERS;
+  }
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_MAX_HOUSE_RADIUS_METERS;
+}
+
 export function effectiveHouseRadiusMeters(
   accuracyMeters?: unknown,
   baseMeters: number = DEFAULT_MAX_HOUSE_RADIUS_METERS

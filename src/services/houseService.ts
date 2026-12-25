@@ -269,6 +269,26 @@ export async function signInWithGoogle(): Promise<UserProfile | null> {
   }
 }
 
+export function extractJoinedAtIso(rawJoinedAt: unknown): string {
+  if (typeof rawJoinedAt === 'string' && rawJoinedAt.trim().length > 0) {
+    return rawJoinedAt.trim();
+  }
+  if (rawJoinedAt && typeof rawJoinedAt === 'object') {
+    const maybeToDate = (rawJoinedAt as { toDate?: unknown }).toDate;
+    if (typeof maybeToDate === 'function') {
+      const date = (maybeToDate as () => Date).call(rawJoinedAt);
+      if (date instanceof Date && !Number.isNaN(date.getTime())) {
+        return date.toISOString();
+      }
+    }
+    const seconds = (rawJoinedAt as { seconds?: unknown }).seconds;
+    if (typeof seconds === 'number' && Number.isFinite(seconds)) {
+      return new Date(seconds * 1000).toISOString();
+    }
+  }
+  return '';
+}
+
 export async function getUserHouse(user: UserProfile): Promise<HouseMembership | null> {
   const services = getLiveFirebaseServices();
   if (!services) {
@@ -288,7 +308,7 @@ export async function getUserHouse(user: UserProfile): Promise<HouseMembership |
     houseId: String(data.houseId ?? d.id),
     nickname: String(data.nickname ?? 'Family House'),
     role: data.role === 'creator' ? 'creator' : 'member',
-    joinedAtIso: new Date().toISOString(),
+    joinedAtIso: extractJoinedAtIso(data.joinedAt),
   };
 }
 
@@ -337,10 +357,10 @@ export async function joinFamilyHouse(
 export async function checkScanProximity(
   house: { houseId: string },
   coords: Coordinates
-): Promise<{ allowed: boolean; distanceMeters: number }> {
+): Promise<{ allowed: boolean; distanceMeters: number; maxRadiusMeters?: number }> {
   return callCloudFunction<
     { houseId: string; lat: number; lng: number; accuracyMeters?: number },
-    { allowed: boolean; distanceMeters: number }
+    { allowed: boolean; distanceMeters: number; maxRadiusMeters?: number }
   >('verifyScanProximity', {
     houseId: house.houseId,
     lat: coords.lat,

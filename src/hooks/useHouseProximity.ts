@@ -14,7 +14,7 @@ interface UseHouseProximityOptions {
   houseId: string;
   houseNickname: string;
   isActive: boolean;
-  onBlocked: (distanceMeters: number) => void;
+  onBlocked: (distanceMeters: number, maxRadiusMeters?: number) => void;
   onAllowed: () => void;
   onError: (heading: string, text: string, banner: string) => void;
 }
@@ -78,7 +78,7 @@ export function useHouseProximity({
         if (!check.allowed) {
           lastStatus = 'blocked';
           setProximityStatus('blocked');
-          callbacksRef.current.onBlocked(check.distanceMeters);
+          callbacksRef.current.onBlocked(check.distanceMeters, check.maxRadiusMeters);
           scheduleRetry(OUTSIDE_RETRY_MS);
         } else {
           lastStatus = 'allowed';

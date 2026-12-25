@@ -22,9 +22,11 @@ import {
   isValidLongitude,
   isValidSixDigitCode,
   normalizeSixDigitCode,
+  resolveMaxHouseRadiusMeters,
   verifyHouseCode,
 } from './security';
 import {
+  MAX_GROUNDING_SOURCES,
   clampScoreBreakdown,
   filterSharpPhotoSet,
   mergeTreasurePhotos,
@@ -99,6 +101,7 @@ async function loadMemberHouseDistance(params: {
   secretRef: FirebaseFirestore.DocumentReference;
   secret: FirebaseFirestore.DocumentData;
   distance: number;
+  maxRadiusMeters: number;
 }> {
   if (typeof params.houseId !== 'string' || params.houseId.length < 4) {
     throw new HttpsError('invalid-argument', params.invalidIdMessage);
@@ -126,7 +129,8 @@ async function loadMemberHouseDistance(params: {
     params.coords.lat,
     params.coords.lng
   );
-  return { houseId, houseRef, secretRef, secret, distance };
+  const maxRadiusMeters = resolveMaxHouseRadiusMeters(secret.maxRadiusMeters);
+  return { houseId, houseRef, secretRef, secret, distance, maxRadiusMeters };
 }
 
 const GENERIC_JOIN_DENIED_MSG =
@@ -413,7 +417,6 @@ export const joinHouse = onCall(
     const { sixDigitCode: rawCode, lat, lng, accuracyMeters } = request.data ?? {};
     const coords = requireValidCoordinates(lat, lng);
     const code = normalizeSixDigitCode(typeof rawCode === 'string' ? rawCode : '');
-    const effectiveRadius = effectiveHouseRadiusMeters(accuracyMeters);
 
     if (!isValidSixDigitCode(code)) {
       throw new HttpsError(
@@ -446,7 +449,11 @@ export const joinHouse = onCall(
           coords.lat,
           coords.lng
         );
-        if (codeMatches && existingDistance <= effectiveRadius) {
+        const existingEffectiveRadius = effectiveHouseRadiusMeters(
+          accuracyMeters,
+          resolveMaxHouseRadiusMeters(existingSecret.maxRadiusMeters)
+        );
+        if (codeMatches && existingDistance <= existingEffectiveRadius) {
           const existingHouseSnap = await db.collection('houses').doc(existingHouseId).get();
           return {
             houseId: existingHouseId,
@@ -481,8 +488,12 @@ export const joinHouse = onCall(
 
     const matchedHouseId = matched.houseId;
     const matchedDistance = matched.distance;
+    const matchedEffectiveRadius = effectiveHouseRadiusMeters(
+      accuracyMeters,
+      resolveMaxHouseRadiusMeters(matched.secret.maxRadiusMeters)
+    );
 
-    if (matchedDistance > effectiveRadius) {
+    if (matchedDistance > matchedEffectiveRadius) {
       logger.warn('JOIN_OUTSIDE_BOUNDARY', {
         uid: user.uid,
         distanceMeters: Math.round(matchedDistance),
@@ -557,9 +568,8 @@ export const verifyScanProximity = onCall(
     const user = requireSignedIn(request.auth);
     const { houseId, lat, lng, accuracyMeters } = request.data ?? {};
     const coords = requireValidCoordinates(lat, lng);
-    const effectiveRadius = effectiveHouseRadiusMeters(accuracyMeters);
 
-    const { distance } = await loadMemberHouseDistance({
+    const { distance, maxRadiusMeters } = await loadMemberHouseDistance({
       houseId,
       uid: user.uid,
       coords,
@@ -567,6 +577,7 @@ export const verifyScanProximity = onCall(
       notMemberMessage: 'You must join this house with the six-digit family code first.',
     });
 
+    const effectiveRadius = effectiveHouseRadiusMeters(accuracyMeters, maxRadiusMeters);
     const allowed = distance <= effectiveRadius;
     if (!allowed) {
       logger.warn('SCAN_PROXIMITY_BLOCKED', {
@@ -578,7 +589,7 @@ export const verifyScanProximity = onCall(
     return {
       allowed,
       distanceMeters: Math.round(distance),
-      maxRadiusMeters: DEFAULT_MAX_HOUSE_RADIUS_METERS,
+      maxRadiusMeters,
     };
   }
 );
@@ -594,13 +605,12 @@ export const submitOrMergeTreasure = onCall(
     const user = requireSignedIn(request.auth);
     const { houseId, lat, lng, accuracyMeters, treasure } = request.data ?? {};
     const coords = requireValidCoordinates(lat, lng);
-    const effectiveRadius = effectiveHouseRadiusMeters(accuracyMeters);
 
     if (typeof houseId !== 'string' || !treasure || typeof treasure !== 'object') {
       throw new HttpsError('invalid-argument', 'Missing treasure details.');
     }
 
-    const { houseRef, distance } = await loadMemberHouseDistance({
+    const { houseRef, distance, maxRadiusMeters } = await loadMemberHouseDistance({
       houseId,
       uid: user.uid,
       coords,
@@ -608,6 +618,7 @@ export const submitOrMergeTreasure = onCall(
       notMemberMessage: 'Only family members of this house can save treasures here.',
     });
 
+    const effectiveRadius = effectiveHouseRadiusMeters(accuracyMeters, maxRadiusMeters);
     if (distance > effectiveRadius) {
       logger.warn('SUBMIT_OUTSIDE_BOUNDARY', {
         uid: user.uid,
@@ -616,7 +627,7 @@ export const submitOrMergeTreasure = onCall(
       });
       throw new HttpsError(
         'permission-denied',
-        `You must be inside the family house (within 150 meters) to add or update treasures. Reading saved stories still works from home.`
+        `You must be inside the family house (within ${Math.round(maxRadiusMeters)} meters) to add or update treasures. Reading saved stories still works from home.`
       );
     }
 
@@ -629,7 +640,10 @@ export const submitOrMergeTreasure = onCall(
       },
       treasure.coolnessScore
     );
-    const safeGroundingSources = sanitizeGroundingSources(treasure.groundingSources, 10);
+    const safeGroundingSources = sanitizeGroundingSources(
+      treasure.groundingSources,
+      MAX_GROUNDING_SOURCES
+    );
 
     const allowEmulator = process.env.FUNCTIONS_EMULATOR === 'true';
     const expectedBucket = allowEmulator ? undefined : getDefaultBucket().name;
@@ -970,19 +984,19 @@ export const getHouseInviteCode = onCall(
     const user = requireSignedIn(request.auth);
     const { houseId, lat, lng, accuracyMeters } = request.data ?? {};
     const coords = requireValidCoordinates(lat, lng);
-    const effectiveRadius = effectiveHouseRadiusMeters(accuracyMeters);
 
-    const { secretRef, secret, distance } = await loadMemberHouseDistance({
+    const { secretRef, secret, distance, maxRadiusMeters } = await loadMemberHouseDistance({
       houseId,
       uid: user.uid,
       coords,
       invalidIdMessage: 'Missing family house.',
       notMemberMessage: 'Only members of this family house can view the six-digit code.',
     });
+    const effectiveRadius = effectiveHouseRadiusMeters(accuracyMeters, maxRadiusMeters);
     if (distance > effectiveRadius) {
       throw new HttpsError(
         'permission-denied',
-        'For family privacy, the six-digit house code can only be viewed while you are at the house (within 150 meters).'
+        `For family privacy, the six-digit house code can only be viewed while you are at the house (within ${Math.round(maxRadiusMeters)} meters).`
       );
     }
 
@@ -1016,7 +1030,6 @@ export const mergeFamilyHouses = onCall(
     const user = requireSignedIn(request.auth);
     const { currentHouseId, currentHouseCode, otherHouseCode, lat, lng, accuracyMeters } = request.data ?? {};
     const coords = requireValidCoordinates(lat, lng);
-    const effectiveRadius = effectiveHouseRadiusMeters(accuracyMeters);
 
     if (typeof currentHouseId !== 'string' || currentHouseId.length < 4) {
       throw new HttpsError('invalid-argument', 'Missing current family house.');
@@ -1038,7 +1051,11 @@ export const mergeFamilyHouses = onCall(
       (minutes) => `Too many tries. Please wait ${minutes} minutes before trying again.`
     );
 
-    const { secret: currentSecret, distance: currentDistance } = await loadMemberHouseDistance({
+    const {
+      secret: currentSecret,
+      distance: currentDistance,
+      maxRadiusMeters: currentMaxRadius,
+    } = await loadMemberHouseDistance({
       houseId: currentHouseId,
       uid: user.uid,
       coords,
@@ -1053,10 +1070,11 @@ export const mergeFamilyHouses = onCall(
       );
     }
 
-    if (currentDistance > effectiveRadius) {
+    const currentEffectiveRadius = effectiveHouseRadiusMeters(accuracyMeters, currentMaxRadius);
+    if (currentDistance > currentEffectiveRadius) {
       throw new HttpsError(
         'permission-denied',
-        'You must be at the house (within 150 meters) to combine two houses.'
+        `You must be at the house (within ${Math.round(currentMaxRadius)} meters) to combine two houses.`
       );
     }
 
@@ -1073,8 +1091,12 @@ export const mergeFamilyHouses = onCall(
     }
 
     const { houseId: otherHouseId, distance: otherDistance, secret: otherSecret } = otherMatch;
+    const otherEffectiveRadius = effectiveHouseRadiusMeters(
+      accuracyMeters,
+      resolveMaxHouseRadiusMeters(otherSecret.maxRadiusMeters)
+    );
 
-    if (otherDistance > effectiveRadius) {
+    if (otherDistance > otherEffectiveRadius) {
       await recordHouseDistantJoinFailure(otherHouseId);
       throw new HttpsError('permission-denied', GENERIC_MERGE_SECOND_DENIED_MSG);
     }

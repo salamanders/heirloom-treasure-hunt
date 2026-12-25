@@ -8,12 +8,18 @@ import {
   sceneHashDistance,
 } from '../vision/frameAnalyzer';
 import {
+  MAX_GROUNDING_SOURCES,
   clampScoreBreakdown,
   filterSharpPhotoSet,
   mergeTreasurePhotos,
   rankHouseTreasures,
   removeTreasureFromList,
 } from '../services/treasureMerge';
+import {
+  parseBoundingBox2D,
+  parseHistorianResponse,
+  parseScoutResponse,
+} from '../services/aiCascade';
 import { DEFAULT_MODEL_NAMES } from '../services/firebase';
 import type { ScoutCandidate, TreasureRecord } from '../types/treasure';
 
@@ -288,5 +294,67 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
       ['tr_clock', 1],
       ['tr_compass', 2],
     ]);
+  });
+
+  it('rejects malformed or incomplete Historian JSON instead of saving boilerplate, while preserving 0 sub-scores', () => {
+    expect(() =>
+      parseHistorianResponse('not json at all', {
+        workingTitle: 'Mantel Clock',
+        preliminarySummary: 'Wooden clock',
+      })
+    ).toThrow(/Could not read the historical research response/);
+
+    expect(() =>
+      parseHistorianResponse(JSON.stringify({ title: 'Mantel Clock' }), {
+        workingTitle: 'Mantel Clock',
+        preliminarySummary: 'Wooden clock',
+      })
+    ).toThrow(/incomplete/);
+
+    const sources = Array.from({ length: 12 }, (_, idx) => ({
+      title: `S${idx}`,
+      url: `https://example.com/${idx}`,
+    }));
+    const zeroAge = parseHistorianResponse(
+      JSON.stringify({
+        title: 'Museum Replica Astrolabe',
+        eraGuess: 'Late 20th century replica of 16th-century brass astrolabe',
+        visualSummary: 'Engraved brass astrolabe',
+        authenticityStatus: 'Reproduction with a Great Story',
+        ageAndAuthenticityScore: 0,
+        conversationSparkScore: 30,
+        historicalStoryScore: 18,
+        historicalStory: 'Modeled after 16th-century navigational instruments.',
+      }),
+      {
+        workingTitle: 'Brass Disk',
+        preliminarySummary: 'Engraved brass',
+        groundingSources: sources,
+      }
+    );
+    expect(zeroAge.ageAndAuthenticityScore).toBe(0);
+    expect(zeroAge.coolnessScore).toBe(48);
+    expect(zeroAge.groundingSources).toHaveLength(MAX_GROUNDING_SOURCES);
+  });
+
+  it('drops Scout candidates with missing or malformed bounding boxes instead of inventing [220, 220, 780, 780]', () => {
+    expect(parseBoundingBox2D(undefined)).toBeNull();
+    expect(parseBoundingBox2D([100, 100, 105, 500])).toBeNull();
+    expect(parseBoundingBox2D(['bad', 100, 500, 500])).toBeNull();
+    expect(parseBoundingBox2D([120, 140, 640, 720])).toEqual([120, 140, 640, 720]);
+
+    const scout = parseScoutResponse(
+      JSON.stringify({
+        roomSummary: 'Shelf view',
+        items: [
+          { label: 'Broken box item', box2d: null, closerDirection: 'none' },
+          { label: 'Valid clock', box2d: [100, 200, 500, 600], closerDirection: 'dial_or_face' },
+        ],
+      }),
+      new Set()
+    );
+    expect(scout.items).toHaveLength(1);
+    expect(scout.items[0].label).toBe('Valid clock');
+    expect(scout.items[0].box2d).toEqual([100, 200, 500, 600]);
   });
 });

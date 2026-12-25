@@ -8,7 +8,11 @@ import type {
   TreasureRecord,
 } from '../types/treasure';
 import { getActiveModelNames, getLiveAiService, getLiveFirebaseServices } from './firebase';
-import { clampScoreBreakdown, normalizeAuthenticityStatus } from './treasureMerge';
+import {
+  MAX_GROUNDING_SOURCES,
+  clampScoreBreakdown,
+  normalizeAuthenticityStatus,
+} from './treasureMerge';
 import { logClientWarn } from './clientLogger';
 
 const SLOW_AI_CALL_MS = 8000;
@@ -64,22 +68,19 @@ function dataUrlToInlinePart(dataUrl: string) {
   };
 }
 
-function safeBox(raw: unknown): BoundingBox2D {
-  if (Array.isArray(raw) && raw.length === 4) {
-    const nums = raw.map((v) => Math.max(0, Math.min(1000, Math.round(Number(v) || 0))));
-    if (nums[2] > nums[0] + 10 && nums[3] > nums[1] + 10) {
-      return [nums[0], nums[1], nums[2], nums[3]];
-    }
+export function parseBoundingBox2D(raw: unknown): BoundingBox2D | null {
+  if (!Array.isArray(raw) || raw.length !== 4) {
+    return null;
   }
-  return [220, 220, 780, 780];
-}
-
-function optionalSafeBox(raw: unknown): BoundingBox2D | null {
-  if (Array.isArray(raw) && raw.length === 4) {
-    const nums = raw.map((v) => Math.max(0, Math.min(1000, Math.round(Number(v) || 0))));
-    if (nums[2] > nums[0] + 10 && nums[3] > nums[1] + 10) {
-      return [nums[0], nums[1], nums[2], nums[3]];
-    }
+  const nums = raw.map((v) =>
+    v === null || v === '' || typeof v === 'boolean' ? Number.NaN : Number(v)
+  );
+  if (nums.some((n) => !Number.isFinite(n))) {
+    return null;
+  }
+  const clamped = nums.map((n) => Math.max(0, Math.min(1000, Math.round(n))));
+  if (clamped[2] > clamped[0] + 10 && clamped[3] > clamped[1] + 10) {
+    return [clamped[0], clamped[1], clamped[2], clamped[3]];
   }
   return null;
 }
@@ -296,8 +297,21 @@ export async function scoutRoomWithGemini(
     }
   }
 
+  const parsedScout = parseScoutResponse(responsePayload.text, validKnownIds);
+  return {
+    items: parsedScout.items,
+    roomSummary: parsedScout.roomSummary,
+    modelUsed: responsePayload.modelUsed,
+  };
+}
+
+export function parseScoutResponse(
+  rawText: string,
+  validKnownIds: ReadonlySet<string>,
+  nowMs: number = Date.now()
+): { items: ScoutResult['items']; roomSummary: string } {
   const parsed = parseStageJson(
-    responsePayload.text,
+    rawText,
     'live_scout_coach',
     'Could not read the room scan response.'
   ) as {
@@ -308,22 +322,36 @@ export async function scoutRoomWithGemini(
       visualSummary?: string;
       matchedExistingTreasureId?: string | null;
       closerDirection?: string;
-      box2d?: number[];
-      detailBox2d?: number[] | null;
+      box2d?: unknown;
+      detailBox2d?: unknown;
     }>;
   };
 
   const validDirections = new Set<string>(CLOSER_DIRECTIONS);
+  const items: ScoutResult['items'] = [];
 
-  const items = (parsed.items ?? []).slice(0, 4).map((item, idx) => {
+  for (const [idx, item] of (parsed.items ?? []).entries()) {
+    if (!item || typeof item !== 'object') continue;
+    const box2d = parseBoundingBox2D(item.box2d);
+    if (!box2d) {
+      logClientWarn('invalid_scout_box', 'Dropped scout candidate with invalid box2d');
+      continue;
+    }
+
     const rawMatch =
       typeof item.matchedExistingTreasureId === 'string'
         ? item.matchedExistingTreasureId.trim()
         : '';
     const matchedExistingTreasureId =
       rawMatch && rawMatch !== 'null' && validKnownIds.has(rawMatch) ? rawMatch : null;
-    const label = String(item.label ?? 'Interesting old item');
-    const visualSummary = String(item.visualSummary ?? label);
+    const label =
+      typeof item.label === 'string' && item.label.trim().length > 0
+        ? item.label.trim()
+        : 'Interesting old item';
+    const visualSummary =
+      typeof item.visualSummary === 'string' && item.visualSummary.trim().length > 0
+        ? item.visualSummary.trim()
+        : label;
     const rawDir = typeof item.closerDirection === 'string' ? item.closerDirection.trim() : 'none';
     const dirCode: CloserDirectionCode = validDirections.has(rawDir)
       ? (rawDir as CloserDirectionCode)
@@ -331,27 +359,87 @@ export async function scoutRoomWithGemini(
     const needsCloserLook = dirCode !== 'none';
     const closerHint = needsCloserLook ? CLOSER_DIRECTION_HINTS[dirCode] : undefined;
 
-    return {
-      id: `scout_${Date.now()}_${idx}`,
+    items.push({
+      id: `scout_${nowMs}_${idx}`,
       label,
-      plainInstruction: String(
-        item.plainInstruction ?? 'Walk closer so we can see this item clearly.'
-      ),
+      plainInstruction:
+        typeof item.plainInstruction === 'string' && item.plainInstruction.trim().length > 0
+          ? item.plainInstruction.trim()
+          : 'Walk closer so we can see this item clearly.',
       interestReason: visualSummary,
       visualSummary,
       preliminarySummary: visualSummary,
       matchedExistingTreasureId,
       needsCloserLook,
       closerHint,
-      box2d: safeBox(item.box2d),
-      detailBox2d: needsCloserLook ? optionalSafeBox(item.detailBox2d) : null,
-    };
-  });
+      box2d,
+      detailBox2d: needsCloserLook ? parseBoundingBox2D(item.detailBox2d) : null,
+    });
+
+    if (items.length >= 4) break;
+  }
 
   return {
     items,
-    roomSummary: String(parsed.roomSummary ?? 'Looking gently around the room.'),
-    modelUsed: responsePayload.modelUsed,
+    roomSummary:
+      typeof parsed.roomSummary === 'string' && parsed.roomSummary.trim().length > 0
+        ? parsed.roomSummary.trim()
+        : 'Looking gently around the room.',
+  };
+}
+
+function parseOptionalFiniteScore(value: unknown): number | undefined {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
+    return undefined;
+  }
+  const num = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(num) ? num : undefined;
+}
+
+export function parseHistorianResponse(
+  rawText: string,
+  params: {
+    workingTitle: string;
+    preliminarySummary: string;
+    groundingSources?: GroundingSource[];
+  }
+): HistorianResearchResult {
+  const parsed = parseStageJson(
+    rawText,
+    'stage3_historian',
+    'Could not read the historical research response.'
+  );
+
+  const historicalStory =
+    typeof parsed.historicalStory === 'string' ? parsed.historicalStory.trim() : '';
+  const eraGuess = typeof parsed.eraGuess === 'string' ? parsed.eraGuess.trim() : '';
+  if (!historicalStory || !eraGuess) {
+    throw new Error('Historical research response was incomplete.');
+  }
+
+  const scores = clampScoreBreakdown({
+    ageAndAuthenticityScore: parseOptionalFiniteScore(parsed.ageAndAuthenticityScore),
+    conversationSparkScore: parseOptionalFiniteScore(parsed.conversationSparkScore),
+    historicalStoryScore: parseOptionalFiniteScore(parsed.historicalStoryScore),
+  });
+
+  const title =
+    typeof parsed.title === 'string' && parsed.title.trim().length > 0
+      ? parsed.title.trim()
+      : params.workingTitle;
+  const visualSummary =
+    typeof parsed.visualSummary === 'string' && parsed.visualSummary.trim().length > 0
+      ? parsed.visualSummary.trim()
+      : params.preliminarySummary;
+
+  return {
+    title,
+    eraGuess,
+    visualSummary,
+    authenticityStatus: normalizeAuthenticityStatus(parsed.authenticityStatus),
+    ...scores,
+    historicalStory,
+    groundingSources: (params.groundingSources ?? []).slice(0, MAX_GROUNDING_SOURCES),
   };
 }
 
@@ -419,7 +507,6 @@ export async function researchStoryWithGemini(params: {
   warnIfSlow('stage3_historian', models.stage3Historian, startedAt);
 
   const response = result.response;
-  const parsed = parseStageJson(response.text(), 'stage3_historian');
 
   // Extract Google Search grounding sources when available.
   const groundingSources: GroundingSource[] = [];
@@ -436,30 +523,9 @@ export async function researchStoryWithGemini(params: {
     }
   }
 
-  const parseOptionalScore = (value: unknown): number | undefined => {
-    if (value === null || value === undefined || value === '') {
-      return undefined;
-    }
-    const num = typeof value === 'number' ? value : Number(value);
-    return Number.isFinite(num) ? num : undefined;
-  };
-
-  const scores = clampScoreBreakdown({
-    ageAndAuthenticityScore: parseOptionalScore(parsed.ageAndAuthenticityScore),
-    conversationSparkScore: parseOptionalScore(parsed.conversationSparkScore),
-    historicalStoryScore: parseOptionalScore(parsed.historicalStoryScore),
+  return parseHistorianResponse(response.text(), {
+    workingTitle: params.workingTitle,
+    preliminarySummary: params.preliminarySummary,
+    groundingSources,
   });
-
-  return {
-    title: String(parsed.title ?? params.workingTitle),
-    eraGuess: String(parsed.eraGuess ?? 'History period still being confirmed'),
-    visualSummary: String(parsed.visualSummary ?? params.preliminarySummary),
-    authenticityStatus: normalizeAuthenticityStatus(String(parsed.authenticityStatus ?? 'Needs More Clues')),
-    ...scores,
-    historicalStory: String(
-      parsed.historicalStory ??
-        "Exact maker and date details could not be confirmed from this view alone. Check for a maker's stamp, label, or joinery mark to narrow down when and where it was made."
-    ),
-    groundingSources: groundingSources.slice(0, 4),
-  };
 }

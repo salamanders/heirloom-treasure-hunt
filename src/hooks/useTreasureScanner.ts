@@ -34,6 +34,7 @@ import type { BackgroundResearchQueue } from '../services/backgroundResearch';
 import { getActiveModelNames } from '../services/firebase';
 import { logClientError, logClientWarn } from '../services/clientLogger';
 import { toPlainEnglishError } from '../services/plainErrors';
+import { MIN_ADDITIONAL_PHOTO_SHARPNESS } from '../services/treasureMerge';
 import { TRACKER_GRID_SIZE, useFrameCapture } from './useFrameCapture';
 import type { EnsureCameraHealthyFn } from './useCameraStream';
 
@@ -45,7 +46,7 @@ const EMPTY_SCOUT_RETRY_MS = 6_000;
 const SAMPLE_INTERVAL_MS = 360;
 const TRACKER_WHIP_PAN_DELTA = 32;
 const MIN_SCOUT_SHARPNESS = 20;
-const MIN_CLOSEUP_SHARPNESS = 40;
+const MIN_CLOSEUP_SHARPNESS = MIN_ADDITIONAL_PHOTO_SHARPNESS;
 export const INITIAL_GUIDE_HEADING = 'Looking Around the Room';
 export const INITIAL_GUIDE_TEXT =
   'Point your camera steadily at a wall, shelf, or piece of furniture to tag interesting old items while you explore.';
@@ -257,13 +258,13 @@ export function useTreasureScanner({
 
   // Proximity callback bridges
   const handleProximityBlocked = useCallback(
-    (distanceMeters: number) => {
+    (distanceMeters: number, maxRadiusMeters: number = 150) => {
       setErrorBanner(null);
       clearOverlayAndTracker();
       setStage('outside-house-blocked');
       setGuidanceHeading('Outside the Family House Area');
       setGuidanceText(
-        `You are about ${distanceMeters} meters from ${houseRef.current.nickname}. Scanning new items only works within 150 meters of the house, so nobody can peek at a neighbor's things.`
+        `You are about ${distanceMeters} meters from ${houseRef.current.nickname}. Scanning new items only works within ${maxRadiusMeters} meters of the house, so nobody can peek at a neighbor's things.`
       );
     },
     [clearOverlayAndTracker]
