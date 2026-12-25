@@ -22,7 +22,7 @@ export function materializeFrameDataUrl(frame: BufferedFrame): string {
 }
 
 export interface CandidateSelectionDecision {
-  mode: 'none' | 'guide-closer' | 'auto-lock' | 'crop-picker';
+  mode: 'none' | 'exploring' | 'guide-closer' | 'auto-lock';
   primary?: ScoutCandidate;
   candidates: ScoutCandidate[];
   guidanceText: string;
@@ -388,10 +388,13 @@ export function computePointerArrowEndpoints(
 }
 
 /**
- * Decides hands-free camera progression:
- * - Single dominant item filling >= 28% of the frame (or >= 22% centered alone) -> auto-lock.
- * - Multiple distinct interesting items sharing the frame -> Multi-Item Cropped Card Picker.
- * - Small distant items -> gentle bounding box + directional arrow guiding user closer.
+ * Decides hands-free Exploring <-> Focusing progression without ever hiding the live camera:
+ * - Already-captured items (`matchedExistingTreasureId`) never hijack focus away from unfound items,
+ *   while still remaining in `candidates` so their Coolness Points / live status float in the world.
+ * - Single dominant unfound item filling >= 28% of the frame (or >= 22% centered) -> `auto-lock` (Focusing).
+ * - Multiple unfound items sharing a shelf or drawer -> `exploring` (all lit up live in the viewfinder;
+ *   user can lean closer to any item hands-free or touch its floating label).
+ * - Single distant unfound item -> `guide-closer` (live bounding box + directional arrow).
  */
 export function classifyCandidateSelection(
   candidates: ScoutCandidate[]
@@ -404,60 +407,67 @@ export function classifyCandidateSelection(
     };
   }
 
-  const ranked = [...candidates].sort((a, b) => getBoxAreaRatio(b.box2d) - getBoxAreaRatio(a.box2d));
-  const largest = ranked[0];
+  const byAreaDesc = (a: ScoutCandidate, b: ScoutCandidate) =>
+    getBoxAreaRatio(b.box2d) - getBoxAreaRatio(a.box2d);
+
+  const unfound = candidates.filter((c) => !c.matchedExistingTreasureId).sort(byAreaDesc);
+  const known = candidates.filter((c) => Boolean(c.matchedExistingTreasureId)).sort(byAreaDesc);
+  const orderedAll = [...unfound, ...known];
+
+  // Only already-known items in view: keep live Exploring glasses active without re-locking.
+  if (unfound.length === 0) {
+    const primaryKnown = known[0];
+    return {
+      mode: 'exploring',
+      primary: primaryKnown,
+      candidates: orderedAll,
+      guidanceText:
+        known.length === 1
+          ? `${primaryKnown.label} is already in your family list. Keep looking around for more finds.`
+          : 'These items are already in your family list. Point toward a new spot to keep exploring.',
+    };
+  }
+
+  const largest = unfound[0];
   const largestArea = getBoxAreaRatio(largest.box2d);
   const largestCenterDist = getBoxCenterOffsetFromMiddle(largest.box2d);
 
-  if (candidates.length === 1) {
-    if (largestArea >= 0.28 || (largestArea >= 0.22 && largestCenterDist <= 180)) {
+  if (unfound.length === 1) {
+    if (largestArea >= 0.28 || (largestArea >= 0.22 && largestCenterDist <= 185)) {
       return {
         mode: 'auto-lock',
         primary: largest,
-        candidates: ranked,
-        guidanceText: `Hold steady — looking closely at the ${largest.label}.`,
+        candidates: orderedAll,
+        guidanceText: `Hold steady — focusing on the ${largest.label}.`,
       };
     }
     return {
       mode: 'guide-closer',
       primary: largest,
-      candidates: ranked,
-      guidanceText: largest.plainInstruction || `Walk closer to the ${largest.label}.`,
+      candidates: orderedAll,
+      guidanceText: largest.plainInstruction || `Move closer to the ${largest.label}, or touch its label.`,
     };
   }
 
-  // Multiple items in frame: only auto-lock if one completely dominates the view.
-  const secondArea = getBoxAreaRatio(ranked[1].box2d);
-  if (largestArea >= 0.42 && largestArea > secondArea * 2.1) {
+  // Multiple unfound items in frame: auto-focus if the user physically leaned in so one clearly dominates.
+  const secondArea = getBoxAreaRatio(unfound[1].box2d);
+  if (
+    (largestArea >= 0.38 && largestArea > secondArea * 1.9) ||
+    (largestArea >= 0.30 && largestCenterDist <= 145 && largestArea > secondArea * 1.65)
+  ) {
     return {
       mode: 'auto-lock',
       primary: largest,
-      candidates: ranked,
-      guidanceText: `Hold steady — looking closely at the ${largest.label}.`,
-    };
-  }
-
-  // Check if multiple items are clearly large enough (by area OR length, e.g. tall silverware)
-  // to present as large cropped photo cards.
-  const prominent = ranked.filter((c) => {
-    const [ymin, xmin, ymax, xmax] = c.box2d;
-    const h = Math.max(0, Math.min(1000, ymax) - Math.max(0, ymin)) / 1000;
-    const w = Math.max(0, Math.min(1000, xmax) - Math.max(0, xmin)) / 1000;
-    return getBoxAreaRatio(c.box2d) >= 0.035 || Math.max(h, w) >= 0.32;
-  });
-  if (prominent.length >= 2) {
-    return {
-      mode: 'crop-picker',
-      candidates: prominent.slice(0, 4),
-      guidanceText: 'We spotted a few interesting things here. Touch the picture of the one you want to look closer at.',
+      candidates: orderedAll,
+      guidanceText: `Hold steady — focusing on the ${largest.label}.`,
     };
   }
 
   return {
-    mode: 'guide-closer',
+    mode: 'exploring',
     primary: largest,
-    candidates: ranked,
-    guidanceText: `Walk closer to see these items clearly, or step toward the ${largest.label}.`,
+    candidates: orderedAll,
+    guidanceText: `Spotted ${unfound.length} potential finds. Move closer to one, or touch its label on screen.`,
   };
 }
 

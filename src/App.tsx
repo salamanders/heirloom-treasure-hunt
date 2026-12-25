@@ -58,7 +58,7 @@ export function App() {
   if (!researchQueueRef.current) {
     researchQueueRef.current = new BackgroundResearchQueue({
       maxConcurrency: 2,
-      closerWaitMs: 4_500,
+      closerWaitMs: 0,
       checkQuotaFn: reserveHouseResearchQuota,
       onTreasureSaved: ({ completedFind }) => {
         setLatestCompletedFind(completedFind);

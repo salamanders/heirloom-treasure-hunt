@@ -20,6 +20,7 @@ import {
   parseHistorianResponse,
   parseScoutResponse,
 } from '../services/aiCascade';
+import { BackgroundResearchQueue } from '../services/backgroundResearch';
 import type { ScoutCandidate, TreasureRecord } from '../types/treasure';
 
 function makeCheckerboard(size: number, blurPasses: number): Uint8ClampedArray {
@@ -70,7 +71,7 @@ describe('Stage 0 vision engine', () => {
     expect(buffer.getSharpest()?.dataUrl).toBe('sharpest');
   });
 
-  it('classifies single large (auto-lock), single distant (guide-closer), and multiple items (crop-picker)', () => {
+  it('classifies single large (auto-lock), single distant (guide-closer), multiple items (live exploring), and prioritizes unfound over known items', () => {
     const singleLarge: ScoutCandidate[] = [
       {
         id: 'p1',
@@ -99,8 +100,31 @@ describe('Stage 0 vision engine', () => {
       { id: 's3', label: 'Butter knife', plainInstruction: '', interestReason: '', box2d: [200, 670, 810, 740] },
     ];
     const decision = classifyCandidateSelection(silverware);
-    expect(decision.mode).toBe('crop-picker');
+    expect(decision.mode).toBe('exploring');
     expect(decision.candidates).toHaveLength(3);
+
+    // An already-captured vase occupying 48% of the left shelf never hijacks auto-lock from an unfound candlestick next to it.
+    const mixedShelf: ScoutCandidate[] = [
+      {
+        id: 'v1',
+        label: 'Blue Pottery Vase',
+        plainInstruction: '',
+        interestReason: '',
+        matchedExistingTreasureId: 'saved_vase_1',
+        box2d: [120, 40, 880, 670], // ~47.9% area, already known
+      },
+      {
+        id: 'c1',
+        label: 'Brass Candlestick',
+        plainInstruction: '',
+        interestReason: '',
+        box2d: [220, 340, 780, 860], // ~29.1% area, unfound
+      },
+    ];
+    const mixedDecision = classifyCandidateSelection(mixedShelf);
+    expect(mixedDecision.mode).toBe('auto-lock');
+    expect(mixedDecision.primary?.id).toBe('c1');
+    expect(mixedDecision.candidates).toHaveLength(2);
   });
 
   it('pauses scanning after 90 seconds resting on a table and wakes immediately on camera or gyro motion', () => {
@@ -324,6 +348,8 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
     const scout = parseScoutResponse(
       JSON.stringify({
         roomSummary: 'Shelf view',
+        activeFocusRelation: 'same_item_new_clue',
+        focusFeedback: 'Got a clear picture of the Roseville stamp on the base.',
         items: [
           { label: 'Broken box item', box2d: null, closerDirection: 'none' },
           { label: 'Valid clock', box2d: [100, 200, 500, 600], closerDirection: 'dial_or_face' },
@@ -334,5 +360,123 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
     expect(scout.items).toHaveLength(1);
     expect(scout.items[0].label).toBe('Valid clock');
     expect(scout.items[0].box2d).toEqual([100, 200, 500, 600]);
+    expect(scout.activeFocusRelation).toBe('same_item_new_clue');
+    expect(scout.focusFeedback).toBe('Got a clear picture of the Roseville stamp on the base.');
+  });
+
+  it('honors AI bestHeroPhotoIndex across a photo cluster and keeps smooth porcelain underside stamps', async () => {
+    const parsed = parseHistorianResponse(
+      JSON.stringify({
+        title: 'Roseville Freesia Vase',
+        eraGuess: '1945',
+        visualSummary: 'Blue art pottery vase with freesia relief',
+        authenticityStatus: 'Likely Authentic Original',
+        ageAndAuthenticityScore: 38,
+        conversationSparkScore: 28,
+        historicalStoryScore: 18,
+        bestHeroPhotoIndex: 1,
+        historicalStory: 'Produced by Roseville Pottery in Zanesville, Ohio.',
+      }),
+      {
+        workingTitle: 'Blue Pottery Vase',
+        preliminarySummary: 'Blue ceramic vase',
+        photoCount: 3,
+      }
+    );
+    expect(parsed.bestHeroPhotoIndex).toBe(1);
+
+    // Even when shot 0 had higher busy-background Laplacian edges (66), AI-chosen shot 1 (50) wins hero,
+    // and smooth white porcelain underside stamp (31, isDetail: true) is kept in additionalPhotos.
+    const merged = mergeTreasurePhotos<{
+      url: string;
+      sharpness: number;
+      isDetail?: boolean;
+      preferredHero?: boolean;
+    }>(
+      { url: 'shot0-cluttered-shelf.jpg', sharpness: 66, isDetail: false },
+      [],
+      [
+        { url: 'shot1-clean-portrait.jpg', sharpness: 50, isDetail: false, preferredHero: true },
+        { url: 'shot2-smooth-porcelain-stamp.jpg', sharpness: 31, isDetail: true },
+      ]
+    );
+    expect(merged.promotedSharpPhoto).toBe(true);
+    expect(merged.hero?.url).toBe('shot1-clean-portrait.jpg');
+    expect(merged.additional.map((p) => p.url)).toEqual([
+      'shot0-cluttered-shelf.jpg',
+      'shot2-smooth-porcelain-stamp.jpg',
+    ]);
+
+    // End-to-end BackgroundResearchQueue cluster flow: starts immediately on shot 1, then re-runs with
+    // closer overview + underside stamp and forwards preferredHero on the AI-selected hero photo.
+    const savedCalls: Array<{
+      matchedExistingTreasureId: string | null;
+      photos: Array<{ dataUrl: string; isDetail?: boolean; preferredHero?: boolean }>;
+    }> = [];
+
+    const queue = new BackgroundResearchQueue({
+      closerWaitMs: 0,
+      getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
+      researchFn: async ({ photoDataUrls }) => ({
+        title: 'Roseville Freesia Vase',
+        eraGuess: '1945',
+        visualSummary: 'Blue art pottery vase',
+        authenticityStatus: 'Likely Authentic Original',
+        ageAndAuthenticityScore: 38,
+        conversationSparkScore: 28,
+        historicalStoryScore: 18,
+        coolnessScore: 84,
+        historicalStory: 'Roseville Pottery history.',
+        groundingSources: [],
+        bestHeroPhotoIndex: photoDataUrls.length >= 2 ? 1 : 0,
+      }),
+      saveFn: async ({ matchedExistingTreasureId, photos }) => {
+        savedCalls.push({
+          matchedExistingTreasureId,
+          photos: photos.map((p) => ({
+            dataUrl: p.dataUrl,
+            isDetail: p.isDetail,
+            preferredHero: p.preferredHero,
+          })),
+        });
+        const uploadedUrlByDataUrl: Record<string, string> = {};
+        for (const p of photos) {
+          uploadedUrlByDataUrl[p.dataUrl] = `https://storage.example/${p.dataUrl}`;
+        }
+        return {
+          treasureId: 'tr_vase_1',
+          title: 'Roseville Freesia Vase',
+          coolnessScore: 84,
+          merged: Boolean(matchedExistingTreasureId),
+          skippedDeleted: false,
+          uploadedUrlByDataUrl,
+        };
+      },
+    });
+
+    const jobId = queue.enqueue({
+      user: { uid: 'u1', displayName: 'Grandma', email: 'g@example.com' },
+      house: { houseId: 'h1', nickname: 'Home', role: 'creator', joinedAtIso: '2026-12-25T00:00:00Z' },
+      workingTitle: 'Blue Pottery Vase',
+      visualSummary: 'Blue ceramic vase',
+      preliminarySummary: 'Blue ceramic vase',
+      matchedExistingTreasureId: null,
+      initialPhoto: { dataUrl: 'shot0', sharpness: 64, isDetail: false },
+    });
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(savedCalls).toHaveLength(1);
+    expect(savedCalls[0].matchedExistingTreasureId).toBeNull();
+
+    // User steps closer for a cleaner portrait and flips the vase for the underside stamp.
+    queue.attachCloseUpPhoto(jobId, { dataUrl: 'shot1_portrait', sharpness: 54, isDetail: false });
+    queue.attachCloseUpPhoto(jobId, { dataUrl: 'shot2_stamp', sharpness: 34, isDetail: true });
+
+    await new Promise((r) => setTimeout(r, 30));
+    expect(savedCalls.length).toBeGreaterThanOrEqual(2);
+    const finalSave = savedCalls[savedCalls.length - 1];
+    expect(finalSave.matchedExistingTreasureId).toBe('tr_vase_1');
+    expect(finalSave.photos.find((p) => p.dataUrl === 'shot1_portrait')?.preferredHero).toBe(true);
+    expect(finalSave.photos.find((p) => p.dataUrl === 'shot2_stamp')?.isDetail).toBe(true);
   });
 });

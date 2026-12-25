@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import type {
+  ActiveFocusContext,
+  BoundingBox2D,
+  CapturedPreviewPhoto,
   CompletedFindSummary,
+  FloatingWorldTag,
   HouseMembership,
   HuntStage,
   ScoutCandidate,
@@ -33,30 +37,32 @@ import type { BackgroundResearchQueue } from '../services/backgroundResearch';
 import { getActiveModelNames } from '../services/firebase';
 import { logClientError, logClientWarn } from '../services/clientLogger';
 import { toPlainEnglishError } from '../services/plainErrors';
-import { MIN_ADDITIONAL_PHOTO_SHARPNESS } from '../services/treasureMerge';
 import { TRACKER_GRID_SIZE, useFrameCapture } from './useFrameCapture';
 
-const MIN_GUIDANCE_DWELL_MS = 8_000;
+const MIN_GUIDANCE_DWELL_MS = 7_500;
 const MIN_GUIDE_BOX_LOCK_MS = 750;
-const MIN_LEAN_IN_AFTER_TAG_MS = 1_100;
-const SCOUT_COOLDOWN_MS = 1_500;
+const SCOUT_COOLDOWN_MS = 1_350;
 const EMPTY_SCOUT_RETRY_MS = 6_000;
 const SAMPLE_INTERVAL_MS = 360;
 const TRACKER_WHIP_PAN_DELTA = 32;
 const MIN_SCOUT_SHARPNESS = 20;
-const MIN_CLOSEUP_SHARPNESS = MIN_ADDITIONAL_PHOTO_SHARPNESS;
+const ACTIVE_FOCUS_TTL_MS = 45_000;
+const MAX_FOCUS_CLUSTER_PHOTOS = 6;
+
 export const INITIAL_GUIDE_HEADING = 'Looking Around the Room';
 export const INITIAL_GUIDE_TEXT =
-  'Point your camera steadily at a wall, shelf, or piece of furniture to tag interesting old items while you explore.';
+  'Point your camera steadily at a shelf, wall, drawer, or piece of furniture to spot hidden history around you.';
 
-interface ActiveTagSession {
+interface ActiveFocusSession {
   jobId: string | null;
   matchedSavedId: string | null;
   candidate: ScoutCandidate;
-  taggedAtMs: number;
-  baselineHash: string;
-  baselineEmbedding: Float32Array | null;
-  closeUpAdded: boolean;
+  referenceScoutFrameUrl: string;
+  capturedHashes: string[];
+  bestOverviewSharpness: number;
+  photos: CapturedPreviewPhoto[];
+  startedAtMs: number;
+  lastUpdatedAtMs: number;
 }
 
 interface UseTreasureScannerOptions {
@@ -71,10 +77,21 @@ interface UseTreasureScannerOptions {
   onClearBackgroundError: () => void;
 }
 
+function boxesDifferBeyondEpsilon(a: BoundingBox2D, b: BoundingBox2D, eps: number = 8): boolean {
+  return (
+    Math.abs(a[0] - b[0]) >= eps ||
+    Math.abs(a[1] - b[1]) >= eps ||
+    Math.abs(a[2] - b[2]) >= eps ||
+    Math.abs(a[3] - b[3]) >= eps
+  );
+}
+
 /**
- * Owns the Stage 0 sampling loop (360ms), 140ms box tracker, live scout+coach call,
- * resting-phone sleep, lean-in close-up attachment, and non-blocking tag state machine.
- * Reads `treasures` and `stage` via refs so the 360ms interval never tears down on updates.
+ * Owns the seamless Exploring <-> Focusing "magic glasses" loop:
+ * - Stage 0 sampling loop (360ms) + 140ms local 2D box tracker keep floating tags anchored on live objects.
+ * - Active Focus survives hand/camera shake without amnesia so reaching out to lift and flip an item over
+ *   links the underside or closer view automatically via multimodal Gemini comparison.
+ * - Pulling back wide or aiming at a new item glides straight back to Exploring with zero trap modes.
  */
 export function useTreasureScanner({
   user,
@@ -120,9 +137,10 @@ export function useTreasureScanner({
   const guideCloserStartedAtRef = useRef<number>(0);
   const pendingGuideResetRef = useRef<boolean>(false);
   const liveOverlayBoxesRef = useRef<OverlayBox[]>([]);
+  const showPrimaryArrowRef = useRef<boolean>(false);
   const trackedCandidateRef = useRef<ScoutCandidate | null>(null);
   const trackedCandidatesByIdRef = useRef<Map<string, ScoutCandidate>>(new Map());
-  const activeTagRef = useRef<ActiveTagSession | null>(null);
+  const activeFocusRef = useRef<ActiveFocusSession | null>(null);
   const lastAnnouncedFindIdRef = useRef<string | null>(null);
 
   const lastAccelMagRef = useRef<number | null>(null);
@@ -135,10 +153,15 @@ export function useTreasureScanner({
   const [guidanceHeading, setGuidanceHeading] = useState(INITIAL_GUIDE_HEADING);
   const [guidanceText, setGuidanceText] = useState(INITIAL_GUIDE_TEXT);
   const [scoutCandidates, setScoutCandidates] = useState<ScoutCandidate[]>([]);
+  const [capturedPhotos, setCapturedPhotos] = useState<CapturedPreviewPhoto[]>([]);
+  const [floatingTags, setFloatingTags] = useState<FloatingWorldTag[]>([]);
+  const floatingTagsRef = useRef<FloatingWorldTag[]>([]);
+  floatingTagsRef.current = floatingTags;
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const paintOverlay = useCallback(
     (boxes: OverlayBox[], showArrow: boolean) => {
+      showPrimaryArrowRef.current = showArrow;
       paintOverlayToCanvas(canvasRef.current, boxes, showArrow);
     },
     [canvasRef]
@@ -150,18 +173,174 @@ export function useTreasureScanner({
     lastScoutAtRef.current = 0;
   }, []);
 
-  const clearOverlayAndTracker = useCallback(() => {
-    if (activeTagRef.current?.jobId) {
-      queueRef.current.flushPendingJob(activeTagRef.current.jobId);
-    }
+  /**
+   * Clears only live 2D tracking boxes on the viewfinder while preserving `activeFocusRef`
+   * so hand shake while picking up and flipping an object never causes camera-shake amnesia.
+   */
+  const clearLiveBoxesOnly = useCallback(() => {
     multiTrackerRef.current.clear();
     lastTrackerGrayRef.current = null;
     liveOverlayBoxesRef.current = [];
     trackedCandidateRef.current = null;
     trackedCandidatesByIdRef.current.clear();
-    activeTagRef.current = null;
+    setFloatingTags([]);
     paintOverlay([], false);
   }, [paintOverlay]);
+
+  const releaseActiveFocus = useCallback(() => {
+    if (activeFocusRef.current?.jobId) {
+      queueRef.current.flushPendingJob(activeFocusRef.current.jobId);
+    }
+    activeFocusRef.current = null;
+    setCapturedPhotos([]);
+  }, []);
+
+  const clearAllTrackingAndFocus = useCallback(() => {
+    releaseActiveFocus();
+    clearLiveBoxesOnly();
+  }, [clearLiveBoxesOnly, releaseActiveFocus]);
+
+  const resolveSavedTreasureForId = useCallback(
+    (id: string | null | undefined): TreasureRecord | null => {
+      if (!id) return null;
+      const direct = treasuresRef.current.find((t) => t.id === id);
+      if (direct) return direct;
+      const mappedId = queueRef.current.getSavedTreasureId(id);
+      if (!mappedId) return null;
+      return treasuresRef.current.find((t) => t.id === mappedId) ?? null;
+    },
+    []
+  );
+
+  const describeCandidateWorldTag = useCallback(
+    (
+      candidate: ScoutCandidate,
+      box: BoundingBox2D,
+      focus: ActiveFocusSession | null
+    ): { tag: FloatingWorldTag; overlay: OverlayBox } => {
+      const matchedId = candidate.matchedExistingTreasureId ?? null;
+      const matchesActiveFocus =
+        Boolean(focus) &&
+        (candidate.id === focus!.candidate.id ||
+          (Boolean(matchedId) &&
+            (matchedId === focus!.jobId || matchedId === focus!.matchedSavedId)));
+
+      if (matchesActiveFocus && focus) {
+        const sublabel =
+          focus.photos.length > 1
+            ? `${focus.photos.length} pictures captured`
+            : 'Captured · Looking up story';
+        return {
+          tag: {
+            id: candidate.id,
+            label: focus.candidate.label,
+            sublabel,
+            box2d: box,
+            status: 'focusing',
+            candidate,
+          },
+          overlay: {
+            box,
+            label: focus.candidate.label,
+            color: '#1E5638',
+            variant: 'tagged',
+            hideLabelPill: true,
+          },
+        };
+      }
+
+      const saved = resolveSavedTreasureForId(matchedId);
+      if (saved) {
+        const rankPrefix = saved.houseRank ? `#${saved.houseRank} · ` : '';
+        return {
+          tag: {
+            id: candidate.id,
+            label: saved.title,
+            sublabel: `${rankPrefix}${saved.coolnessScore} Coolness Points`,
+            box2d: box,
+            status: 'completed',
+            coolnessScore: saved.coolnessScore,
+            houseRank: saved.houseRank,
+            candidate,
+          },
+          overlay: {
+            box,
+            label: saved.title,
+            color: '#1E5638',
+            variant: 'tagged',
+            hideLabelPill: true,
+          },
+        };
+      }
+
+      if (matchedId && queueRef.current.isInFlightJobId(matchedId)) {
+        return {
+          tag: {
+            id: candidate.id,
+            label: candidate.label,
+            sublabel: 'Looking up story...',
+            box2d: box,
+            status: 'researching',
+            candidate,
+          },
+          overlay: {
+            box,
+            label: candidate.label,
+            color: '#1E5638',
+            variant: 'tagged',
+            hideLabelPill: true,
+          },
+        };
+      }
+
+      return {
+        tag: {
+          id: candidate.id,
+          label: candidate.label,
+          sublabel: 'Move closer or touch',
+          box2d: box,
+          status: 'unexplored',
+          candidate,
+        },
+        overlay: {
+          box,
+          label: candidate.label,
+          color: '#8C3B20',
+          variant: 'guide',
+          hideLabelPill: true,
+        },
+      };
+    },
+    [resolveSavedTreasureForId]
+  );
+
+  // Live-bloom any visible floating tags when background research finishes saving a treasure.
+  useEffect(() => {
+    if (floatingTagsRef.current.length === 0) return;
+    let changed = false;
+    const nextTags = floatingTagsRef.current.map((tag) => {
+      if (!tag.candidate) return tag;
+      const { tag: refreshed } = describeCandidateWorldTag(
+        tag.candidate,
+        tag.box2d,
+        activeFocusRef.current
+      );
+      if (
+        refreshed.status !== tag.status ||
+        refreshed.sublabel !== tag.sublabel ||
+        refreshed.label !== tag.label ||
+        refreshed.coolnessScore !== tag.coolnessScore ||
+        refreshed.houseRank !== tag.houseRank
+      ) {
+        changed = true;
+        return refreshed;
+      }
+      return tag;
+    });
+    if (changed) {
+      setFloatingTags(nextTags);
+    }
+  }, [describeCandidateWorldTag, treasures]);
 
   const handlePageHiddenReset = useCallback(() => {
     burstBufferRef.current.clear();
@@ -173,11 +352,11 @@ export function useTreasureScanner({
       stageRef.current === 'guide-closer' ||
       stageRef.current === 'tagged-live'
     ) {
-      clearOverlayAndTracker();
+      clearAllTrackingAndFocus();
       flowTokenRef.current += 1;
       scoutInFlightRef.current = false;
     }
-  }, [clearOverlayAndTracker]);
+  }, [clearAllTrackingAndFocus]);
 
   const wakeAndResetScanStateAfterSleep = useCallback(() => {
     restDetectorRef.current.reset(Date.now());
@@ -197,7 +376,7 @@ export function useTreasureScanner({
       guidanceLockedUntilRef.current = 0;
       pendingGuideResetRef.current = false;
       clearScoutSceneMemory();
-      clearOverlayAndTracker();
+      clearAllTrackingAndFocus();
       setStage('scouting');
       setGuidanceHeading(INITIAL_GUIDE_HEADING);
       setGuidanceText(INITIAL_GUIDE_TEXT);
@@ -206,7 +385,7 @@ export function useTreasureScanner({
       scoutInFlightRef.current = false;
       clearScoutSceneMemory();
     }
-  }, [clearOverlayAndTracker, clearScoutSceneMemory]);
+  }, [clearAllTrackingAndFocus, clearScoutSceneMemory]);
 
   const recoverToScoutingOnError = useCallback(
     (heading: string, err: unknown, fallbackMsg: string, resetStage: boolean = true) => {
@@ -228,14 +407,14 @@ export function useTreasureScanner({
   const handleProximityBlocked = useCallback(
     (distanceMeters: number, maxRadiusMeters: number = 150) => {
       setErrorBanner(null);
-      clearOverlayAndTracker();
+      clearAllTrackingAndFocus();
       setStage('outside-house-blocked');
       setGuidanceHeading('Outside the Family House Area');
       setGuidanceText(
         `You are about ${distanceMeters} meters from ${houseRef.current.nickname}. Scanning new items only works within ${maxRadiusMeters} meters of the house, so nobody can peek at a neighbor's things.`
       );
     },
-    [clearOverlayAndTracker]
+    [clearAllTrackingAndFocus]
   );
 
   const handleProximityAllowed = useCallback(() => {
@@ -295,51 +474,157 @@ export function useTreasureScanner({
     };
   }, []);
 
-  // Gently mention newly finished background finds in the bottom guidance panel when camera is idle.
+  // Gently mention newly finished background finds when Exploring without an active item focus.
   useEffect(() => {
     if (!latestCompletedFind) return;
     if (lastAnnouncedFindIdRef.current === latestCompletedFind.id) return;
     lastAnnouncedFindIdRef.current = latestCompletedFind.id;
 
-    if (stageRef.current === 'scouting' && Date.now() >= guidanceLockedUntilRef.current) {
-      setGuidanceHeading(`Added to List: ${latestCompletedFind.title}`);
-      setGuidanceText(
-        'Saved. Open History List anytime to read its story, or keep looking around.'
+    if (!activeFocusRef.current && Date.now() >= guidanceLockedUntilRef.current) {
+      setGuidanceHeading(
+        `Saved: ${latestCompletedFind.title} (${latestCompletedFind.coolnessScore} Coolness Points)`
       );
+      setGuidanceText('Open History List anytime to read its story, or keep looking around.');
       guidanceLockedUntilRef.current = Date.now() + MIN_GUIDANCE_DWELL_MS;
     }
   }, [latestCompletedFind]);
 
-  // Clear overlays whenever leaving live-box stages or when view is inactive.
+  // Clear overlays when view becomes inactive.
   useEffect(() => {
     if (!isActive) {
-      clearOverlayAndTracker();
+      clearAllTrackingAndFocus();
       burstBufferRef.current.clear();
-      return;
     }
-    if (stage !== 'guide-closer' && stage !== 'tagged-live') {
-      paintOverlay([], false);
-    }
-  }, [clearOverlayAndTracker, isActive, paintOverlay, stage]);
+  }, [clearAllTrackingAndFocus, isActive]);
 
-  const tagCandidateAndKeepHunting = useCallback(
+  const startLiveTrackingForCandidates = useCallback(
+    (
+      candidates: ScoutCandidate[],
+      refGray64: Uint8Array | null,
+      frameCapturedAtMs: number,
+      showArrowToPrimary: boolean,
+      detailSpot?: { box: BoundingBox2D } | null
+    ) => {
+      if (candidates.length === 0) {
+        clearLiveBoxesOnly();
+        return;
+      }
+
+      const candidateMap = new Map<string, ScoutCandidate>();
+      const trackItems: TrackStartItem[] = [];
+      for (const [idx, c] of candidates.entries()) {
+        candidateMap.set(c.id, c);
+        const { overlay } = describeCandidateWorldTag(c, c.box2d, activeFocusRef.current);
+        trackItems.push({
+          id: c.id,
+          label: overlay.label,
+          color: overlay.color,
+          box: c.box2d,
+          isPrimary: idx === 0,
+        });
+      }
+      if (detailSpot?.box) {
+        trackItems.push({
+          id: '__detail_spot__',
+          label: 'Closer Detail Spot',
+          color: '#1B4D89',
+          box: detailSpot.box,
+          isPrimary: false,
+        });
+      }
+
+      const liveGray = frameCaptureRef.current.sampleGray64FromVideo();
+      let activeBoxes: Array<{ id: string; box: BoundingBox2D }> = [];
+
+      if (refGray64) {
+        const crumbs = breadcrumbsRef.current.getSince(frameCapturedAtMs);
+        if (liveGray) crumbs.push(liveGray);
+        const caughtUp = multiTrackerRef.current.startAndCatchUp(refGray64, trackItems, crumbs);
+        if (!caughtUp.lostAll && caughtUp.boxes.length > 0) {
+          activeBoxes = caughtUp.boxes.map((b) => ({ id: b.id, box: b.box }));
+          lastTrackerGrayRef.current = liveGray;
+        } else {
+          multiTrackerRef.current.clear();
+        }
+      } else if (liveGray) {
+        multiTrackerRef.current.startAll(liveGray, trackItems);
+        lastTrackerGrayRef.current = liveGray;
+        activeBoxes = trackItems.map((b) => ({ id: b.id, box: b.box }));
+      }
+
+      if (activeBoxes.length === 0) {
+        clearLiveBoxesOnly();
+        return;
+      }
+
+      trackedCandidatesByIdRef.current = candidateMap;
+      const firstCandBox = activeBoxes.find((b) => candidateMap.has(b.id));
+      trackedCandidateRef.current = firstCandBox
+        ? candidateMap.get(firstCandBox.id) ?? candidates[0]
+        : candidates[0];
+
+      const overlays: OverlayBox[] = [];
+      const nextTags: FloatingWorldTag[] = [];
+      for (const entry of activeBoxes) {
+        if (entry.id === '__detail_spot__') {
+          overlays.push({
+            box: entry.box,
+            label: 'Closer Detail Spot',
+            color: '#1B4D89',
+            variant: 'detail',
+            hideLabelPill: false,
+          });
+          continue;
+        }
+        const cand = candidateMap.get(entry.id);
+        if (!cand) continue;
+        const { tag, overlay } = describeCandidateWorldTag(
+          cand,
+          entry.box,
+          activeFocusRef.current
+        );
+        overlays.push(overlay);
+        nextTags.push(tag);
+      }
+
+      liveOverlayBoxesRef.current = overlays;
+      setFloatingTags(nextTags);
+      paintOverlay(overlays, showArrowToPrimary);
+    },
+    [clearLiveBoxesOnly, describeCandidateWorldTag, paintOverlay]
+  );
+
+  /**
+   * Transitions smoothly into Focusing on a specific item (either hands-free when leaning in,
+   * or by touching its floating world tag on a shelf/drawer). Captures Still #1, surfaces its
+   * crisp thumbnail immediately, kicks off background research, and prepares multimodal mind-reading.
+   */
+  const focusOnCandidate = useCallback(
     (
       candidate: ScoutCandidate,
       frame?: {
         dataUrl: string;
+        scoutFrameUrl?: string;
         sharpness: number;
         capturedAtMs?: number;
         smallGray?: Uint8Array;
         gray64?: Uint8Array;
-        embedding?: Float32Array | null;
       }
     ) => {
       setErrorBanner(null);
       onClearBgErrorRef.current();
 
       const now = Date.now();
-      let photoUrl = frame?.dataUrl || '';
-      let photoSharpness = frame?.sharpness ?? 0;
+      const boxArea = getBoxAreaRatio(candidate.box2d);
+      const preferCropForSmallDistantTap =
+        boxArea < 0.20 && Boolean(candidate.cropDataUrl);
+
+      let photoUrl = preferCropForSmallDistantTap
+        ? candidate.cropDataUrl!
+        : frame?.dataUrl || '';
+      let photoSharpness = preferCropForSmallDistantTap
+        ? candidate.cropSharpness ?? frame?.sharpness ?? 0
+        : frame?.sharpness ?? 0;
       let photoCapturedAtMs = frame?.capturedAtMs ?? now;
       let smallGray = frame?.smallGray;
       let refGray64 = frame?.gray64 ?? null;
@@ -371,43 +656,39 @@ export function useTreasureScanner({
         }
       }
 
-      const baselineCanvas = frameCaptureRef.current.captureViewportCanvas(256);
-      const baselineHash =
+      const referenceScoutFrameUrl =
+        (preferCropForSmallDistantTap ? candidate.cropDataUrl : frame?.scoutFrameUrl) ||
+        photoUrl;
+
+      const baselineCanvas =
+        !smallGray || smallGray.length === 0
+          ? frameCaptureRef.current.captureViewportCanvas(256)
+          : null;
+      const initialHash =
         smallGray && smallGray.length > 0
           ? computeScenePerceptualHash(smallGray)
           : baselineCanvas
             ? computeScenePerceptualHash(extractSmallGrayscale(baselineCanvas))
             : '';
-      const baselineEmbedding =
-        frame?.embedding !== undefined
-          ? frame.embedding
-          : baselineCanvas
-            ? embedderRef.current?.embedCanvas(baselineCanvas) ?? null
-            : null;
 
       const matchedId = candidate.matchedExistingTreasureId ?? null;
       const isAlreadyInFlight = queueRef.current.isInFlightJobId(matchedId);
-      const existingSaved = matchedId
-        ? treasuresRef.current.find((t) => t.id === matchedId) ?? null
-        : null;
+      const existingSaved = resolveSavedTreasureForId(matchedId);
 
       let jobId: string | null = null;
       let matchedSavedId: string | null = null;
-      let boxPillLabel = `${candidate.label} — Research Started`;
-      let heading = `${candidate.label} — Research Started`;
+      let heading = `Captured: ${candidate.label}`;
       let text =
         candidate.needsCloserLook && candidate.closerHint
-          ? `${candidate.closerHint} Researching its history in the background.`
-          : 'Researching its history in the background. Point at another item whenever you are ready.';
+          ? candidate.closerHint
+          : 'Looking up its history in the background. Flip or move closer for another angle, or point at your next find.';
 
       if (isAlreadyInFlight && matchedId) {
         jobId = matchedId;
       } else if (existingSaved) {
         matchedSavedId = existingSaved.id;
         if (photoUrl && photoSharpness > existingSaved.heroPhotoSharpness + 4) {
-          if (activeTagRef.current?.jobId) {
-            queueRef.current.flushPendingJob(activeTagRef.current.jobId);
-          }
+          releaseActiveFocus();
           jobId = queueRef.current.enqueue({
             user: userRef.current,
             house: houseRef.current,
@@ -418,21 +699,20 @@ export function useTreasureScanner({
             initialPhoto: { dataUrl: photoUrl, sharpness: photoSharpness, isDetail: false },
             photoOnly: true,
           });
-          boxPillLabel = `${existingSaved.title} — Sharper Photo Added`;
-          heading = `Updating Photo: ${existingSaved.title}`;
-          text = 'Found a clearer picture for your family list. Keep looking around.';
-        } else {
-          boxPillLabel = `${existingSaved.title} — In Family List`;
-          heading = `Already Found: ${existingSaved.title}`;
+          heading = `Clearer Picture Saved: ${existingSaved.title}`;
           text =
             candidate.needsCloserLook && candidate.closerHint
-              ? `Already in your list. ${candidate.closerHint}`
-              : 'Already in your list. Point at another item to keep exploring.';
+              ? candidate.closerHint
+              : 'Flip or lean closer to add any maker marks, or point at another item.';
+        } else {
+          heading = `Focusing on ${existingSaved.title}`;
+          text =
+            candidate.needsCloserLook && candidate.closerHint
+              ? candidate.closerHint
+              : 'Flip it over or move close to add a stamp or label picture, or point at another item.';
         }
       } else if (photoUrl) {
-        if (activeTagRef.current?.jobId) {
-          queueRef.current.flushPendingJob(activeTagRef.current.jobId);
-        }
+        releaseActiveFocus();
         jobId = queueRef.current.enqueue({
           user: userRef.current,
           house: houseRef.current,
@@ -446,73 +726,170 @@ export function useTreasureScanner({
         });
       }
 
-      activeTagRef.current = {
+      const firstPreview: CapturedPreviewPhoto[] = photoUrl
+        ? [
+            {
+              id: `shot_${now}_1`,
+              dataUrl: photoUrl,
+              label: existingSaved ? existingSaved.title : candidate.label,
+              isDetail: false,
+            },
+          ]
+        : [];
+
+      const focusSession: ActiveFocusSession = {
         jobId,
         matchedSavedId,
-        candidate,
-        taggedAtMs: now,
-        baselineHash,
-        baselineEmbedding,
-        closeUpAdded: false,
+        candidate: existingSaved ? { ...candidate, label: existingSaved.title } : candidate,
+        referenceScoutFrameUrl,
+        capturedHashes: initialHash ? [initialHash] : [],
+        bestOverviewSharpness: preferCropForSmallDistantTap ? 0 : photoSharpness,
+        photos: firstPreview,
+        startedAtMs: now,
+        lastUpdatedAtMs: now,
       };
+      activeFocusRef.current = focusSession;
+      setCapturedPhotos(firstPreview);
       burstBufferRef.current.clear();
 
-      const liveGray = frameCaptureRef.current.sampleGray64FromVideo();
-      const trackItems: TrackStartItem[] = [
-        {
-          id: 'tagged_primary',
-          label: boxPillLabel,
-          color: '#1E5638',
-          box: candidate.box2d,
-          isPrimary: true,
-        },
-      ];
-      if (candidate.needsCloserLook && candidate.detailBox2d) {
-        trackItems.push({
-          id: 'tagged_detail',
-          label: 'Closer Detail Spot',
-          color: '#1B4D89',
-          box: candidate.detailBox2d,
-          isPrimary: false,
-        });
-      }
+      const syncedCandidate: ScoutCandidate = {
+        ...focusSession.candidate,
+        matchedExistingTreasureId: jobId ?? matchedSavedId ?? candidate.matchedExistingTreasureId,
+      };
+      startLiveTrackingForCandidates(
+        [syncedCandidate],
+        refGray64,
+        photoCapturedAtMs,
+        false,
+        candidate.needsCloserLook && candidate.detailBox2d
+          ? { box: candidate.detailBox2d }
+          : null
+      );
 
-      let overlays: OverlayBox[] = [];
-      if (refGray64) {
-        const crumbs = breadcrumbsRef.current.getSince(photoCapturedAtMs);
-        if (liveGray) crumbs.push(liveGray);
-        const caughtUp = multiTrackerRef.current.startAndCatchUp(refGray64, trackItems, crumbs);
-        if (!caughtUp.lostAll && caughtUp.boxes.length > 0) {
-          overlays = caughtUp.boxes.map((b) => ({
-            box: b.box,
-            label: b.label,
-            color: b.color,
-            variant: b.id === 'tagged_detail' ? 'detail' : 'tagged',
-          }));
-          lastTrackerGrayRef.current = liveGray;
-        } else {
-          multiTrackerRef.current.clear();
-        }
-      } else if (liveGray) {
-        multiTrackerRef.current.startAll(liveGray, trackItems);
-        lastTrackerGrayRef.current = liveGray;
-        overlays = trackItems.map((b) => ({
-          box: b.box,
-          label: b.label,
-          color: b.color,
-          variant: b.id === 'tagged_detail' ? 'detail' : 'tagged',
-        }));
-      }
-
-      liveOverlayBoxesRef.current = overlays;
-      paintOverlay(overlays, false);
       guidanceLockedUntilRef.current = now + MIN_GUIDANCE_DWELL_MS;
       pendingGuideResetRef.current = false;
       setStage('tagged-live');
       setGuidanceHeading(heading);
       setGuidanceText(text);
     },
-    [paintOverlay]
+    [releaseActiveFocus, resolveSavedTreasureForId, startLiveTrackingForCandidates]
+  );
+
+  const appendFollowUpPhotoToActiveFocus = useCallback(
+    (params: {
+      focus: ActiveFocusSession;
+      fullFrameUrl: string;
+      scoutFrameUrl: string;
+      frameSharpness: number;
+      frameCapturedAtMs: number;
+      frameHash: string;
+      refGray64: Uint8Array;
+      isDetail: boolean;
+      feedback?: string;
+      trackedItems: ScoutCandidate[];
+    }): boolean => {
+      const { focus } = params;
+      if (!params.fullFrameUrl || focus.photos.length >= MAX_FOCUS_CLUSTER_PHOTOS) {
+        return false;
+      }
+      if (
+        params.frameHash &&
+        focus.capturedHashes.some((prev) => sceneHashDistance(prev, params.frameHash) < 4)
+      ) {
+        return false;
+      }
+      if (
+        !params.isDetail &&
+        focus.bestOverviewSharpness > 0 &&
+        params.frameSharpness <= focus.bestOverviewSharpness + 3
+      ) {
+        return false;
+      }
+
+      const now = Date.now();
+      const followUpPhoto = {
+        dataUrl: params.fullFrameUrl,
+        sharpness: params.frameSharpness,
+        isDetail: params.isDetail,
+      };
+
+      if (focus.jobId && queueRef.current.hasJob(focus.jobId)) {
+        queueRef.current.attachCloseUpPhoto(focus.jobId, followUpPhoto);
+      } else {
+        const targetId =
+          focus.matchedSavedId ?? queueRef.current.getSavedTreasureId(focus.jobId);
+        focus.jobId = queueRef.current.enqueue({
+          user: userRef.current,
+          house: houseRef.current,
+          workingTitle: focus.candidate.label,
+          visualSummary: focus.candidate.visualSummary || focus.candidate.label,
+          preliminarySummary:
+            focus.candidate.preliminarySummary ||
+            focus.candidate.visualSummary ||
+            focus.candidate.label,
+          matchedExistingTreasureId: targetId,
+          initialPhoto: followUpPhoto,
+        });
+      }
+
+      if (params.frameHash) {
+        focus.capturedHashes.push(params.frameHash);
+      }
+      if (!params.isDetail) {
+        focus.bestOverviewSharpness = Math.max(focus.bestOverviewSharpness, params.frameSharpness);
+        if (params.scoutFrameUrl) {
+          focus.referenceScoutFrameUrl = params.scoutFrameUrl;
+        }
+      }
+      focus.lastUpdatedAtMs = now;
+
+      const nextNum = focus.photos.length + 1;
+      const nextPreview: CapturedPreviewPhoto = {
+        id: `shot_${now}_${nextNum}`,
+        dataUrl: params.fullFrameUrl,
+        label: params.isDetail
+          ? `Detail picture ${nextNum} of ${focus.candidate.label}`
+          : `Clearer picture ${nextNum} of ${focus.candidate.label}`,
+        isDetail: params.isDetail,
+      };
+      focus.photos = [...focus.photos, nextPreview];
+      setCapturedPhotos(focus.photos);
+
+      const primaryBoxCandidate: ScoutCandidate = params.trackedItems[0]
+        ? {
+            ...params.trackedItems[0],
+            label: focus.candidate.label,
+            matchedExistingTreasureId: focus.jobId ?? focus.matchedSavedId,
+          }
+        : {
+            ...focus.candidate,
+            box2d: [140, 140, 860, 860],
+            matchedExistingTreasureId: focus.jobId ?? focus.matchedSavedId,
+          };
+
+      startLiveTrackingForCandidates(
+        [primaryBoxCandidate],
+        params.refGray64,
+        params.frameCapturedAtMs,
+        false
+      );
+
+      guidanceLockedUntilRef.current = now + MIN_GUIDANCE_DWELL_MS;
+      setStage('tagged-live');
+      setGuidanceHeading(
+        params.isDetail
+          ? `Picture ${nextNum} Added: ${focus.candidate.label}`
+          : `Clearer Picture Added: ${focus.candidate.label}`
+      );
+      setGuidanceText(
+        params.feedback ||
+          (params.isDetail
+            ? 'Got that closer detail picture. Show another angle if you like, or point at your next find.'
+            : 'Got a clearer full view. Flip to check for maker marks, or point at your next find.')
+      );
+      return true;
+    },
+    [startLiveTrackingForCandidates]
   );
 
   const runScoutPass = useCallback(
@@ -521,37 +898,47 @@ export function useTreasureScanner({
       fullFrameUrl: string;
       frameSharpness: number;
       frameCapturedAtMs: number;
+      frameHash: string;
       smallGray: Uint8Array;
       refGray64: Uint8Array;
-      embedding: Float32Array | null;
       cropSnapshot: HTMLCanvasElement | null;
     }) => {
       const myToken = ++flowTokenRef.current;
       scoutInFlightRef.current = true;
       setErrorBanner(null);
 
+      const nowAtStart = Date.now();
+      const currentFocus = activeFocusRef.current;
+      const isFocusStillFresh =
+        Boolean(currentFocus) &&
+        nowAtStart - currentFocus!.lastUpdatedAtMs <= ACTIVE_FOCUS_TTL_MS;
+      if (currentFocus && !isFocusStillFresh) {
+        releaseActiveFocus();
+      }
+
+      const activeFocusContext: ActiveFocusContext | null =
+        isFocusStillFresh && currentFocus?.referenceScoutFrameUrl
+          ? {
+              id: currentFocus.jobId ?? currentFocus.matchedSavedId ?? currentFocus.candidate.id,
+              label: currentFocus.candidate.label,
+              visualSummary:
+                currentFocus.candidate.visualSummary || currentFocus.candidate.label,
+              referenceFrameDataUrl: currentFocus.referenceScoutFrameUrl,
+              lastHint: currentFocus.candidate.closerHint,
+              photoCount: currentFocus.photos.length,
+            }
+          : null;
+
       try {
         const result = await scoutRoomWithGemini(
           params.scoutFrameUrl,
           treasuresRef.current,
-          queueRef.current.getInFlightCatalog()
+          queueRef.current.getInFlightCatalog(),
+          activeFocusContext
         );
         if (flowTokenRef.current !== myToken) {
           clearScoutSceneMemory();
           return;
-        }
-
-        if (result.items.length === 0) {
-          consecutiveEmptyScoutsRef.current += 1;
-          if (consecutiveEmptyScoutsRef.current === 3) {
-            logClientWarn(
-              'repeated_empty_scout',
-              '3 consecutive room scouts returned 0 items',
-              { model: result.modelUsed, roomSummary: result.roomSummary }
-            );
-          }
-        } else {
-          consecutiveEmptyScoutsRef.current = 0;
         }
 
         const withCrops = result.items.map((item) => {
@@ -572,93 +959,145 @@ export function useTreasureScanner({
 
         setScoutCandidates(withCrops);
 
+        const liveFocus = activeFocusRef.current;
+        const relation = result.activeFocusRelation ?? 'none';
+
+        // 1. Multimodal Mind-Reader: user flipped the focused item over or moved closer for a clue/hero shot!
+        if (
+          liveFocus &&
+          (relation === 'same_item_new_clue' || relation === 'same_item_better_overview')
+        ) {
+          const added = appendFollowUpPhotoToActiveFocus({
+            focus: liveFocus,
+            fullFrameUrl: params.fullFrameUrl,
+            scoutFrameUrl: params.scoutFrameUrl,
+            frameSharpness: params.frameSharpness,
+            frameCapturedAtMs: params.frameCapturedAtMs,
+            frameHash: params.frameHash,
+            refGray64: params.refGray64,
+            isDetail: relation === 'same_item_new_clue',
+            feedback: result.focusFeedback,
+            trackedItems: withCrops,
+          });
+          if (added) {
+            consecutiveEmptyScoutsRef.current = 0;
+            return;
+          }
+        }
+
+        if (result.items.length === 0) {
+          consecutiveEmptyScoutsRef.current += 1;
+          if (consecutiveEmptyScoutsRef.current === 3) {
+            logClientWarn(
+              'repeated_empty_scout',
+              '3 consecutive room scouts returned 0 items',
+              { model: result.modelUsed, roomSummary: result.roomSummary }
+            );
+          }
+          // Keep activeFocusRef intact on empty frames (e.g., setting phone on table to use two hands to flip a heavy bowl!).
+          clearLiveBoxesOnly();
+          if (!activeFocusRef.current) {
+            setStage('scouting');
+            if (Date.now() >= guidanceLockedUntilRef.current) {
+              setGuidanceHeading(INITIAL_GUIDE_HEADING);
+              setGuidanceText(
+                'Slowly point your camera around the room. Keep it steady for a moment.'
+              );
+            }
+          }
+          return;
+        }
+        consecutiveEmptyScoutsRef.current = 0;
+
         const decision = classifyCandidateSelection(withCrops);
+
+        // 2. Still pointing at the same angle of the active item (e.g., setting it back down) with no new unfound dominant target.
+        if (liveFocus && relation === 'same_item_unchanged' && decision.mode !== 'auto-lock') {
+          startLiveTrackingForCandidates(
+            decision.candidates,
+            params.refGray64,
+            params.frameCapturedAtMs,
+            false
+          );
+          setStage('tagged-live');
+          return;
+        }
+
+        // 3. Hands-free Focusing on a dominant unfound item!
         if (decision.mode === 'auto-lock' && decision.primary) {
-          tagCandidateAndKeepHunting(decision.primary, {
+          focusOnCandidate(decision.primary, {
             dataUrl: params.fullFrameUrl,
+            scoutFrameUrl: params.scoutFrameUrl,
             sharpness: params.frameSharpness,
             capturedAtMs: params.frameCapturedAtMs,
             smallGray: params.smallGray,
             gray64: params.refGray64,
-            embedding: params.embedding,
           });
           return;
         }
 
-        if (decision.mode === 'crop-picker') {
-          clearOverlayAndTracker();
-          setStage('crop-picker');
-          setGuidanceHeading('Several Hidden History Items Spotted Together');
-          setGuidanceText(decision.guidanceText);
-          return;
+        // 4. Exploring ("Free Guy Glasses") — multiple potential finds, known items with Coolness Points, or a distant item ahead.
+        if (
+          liveFocus &&
+          (relation === 'pulled_back_exploring' ||
+            relation === 'switched_to_new_item' ||
+            Date.now() - liveFocus.lastUpdatedAtMs >= 2_400)
+        ) {
+          releaseActiveFocus();
         }
 
-        if (decision.mode === 'guide-closer' && decision.primary) {
-          const primaryId = decision.primary.id;
-          const ordered = [decision.primary, ...withCrops.filter((c) => c.id !== primaryId)];
-          const liveGray = frameCaptureRef.current.sampleGray64FromVideo();
-          const crumbs = breadcrumbsRef.current.getSince(params.frameCapturedAtMs);
-          if (liveGray) crumbs.push(liveGray);
-
-          const caughtUp = multiTrackerRef.current.startAndCatchUp(
-            params.refGray64,
-            ordered.map((c, idx) => ({
-              id: c.id,
-              label: c.label,
-              color: '#8C3B20',
-              box: c.box2d,
-              isPrimary: idx === 0,
-            })),
-            crumbs
+        // Quietly sharpen an already-saved item's cover photo if the user leaned closely into it alone.
+        if (
+          !activeFocusRef.current &&
+          decision.candidates.length === 1 &&
+          decision.candidates[0].matchedExistingTreasureId &&
+          getBoxAreaRatio(decision.candidates[0].box2d) >= 0.30
+        ) {
+          const saved = resolveSavedTreasureForId(
+            decision.candidates[0].matchedExistingTreasureId
           );
-
-          if (caughtUp.lostAll || caughtUp.boxes.length === 0) {
-            clearOverlayAndTracker();
-            clearScoutSceneMemory();
-            setStage('scouting');
-            return;
+          if (saved && params.frameSharpness > saved.heroPhotoSharpness + 6) {
+            queueRef.current.enqueue({
+              user: userRef.current,
+              house: houseRef.current,
+              workingTitle: saved.title,
+              visualSummary: decision.candidates[0].visualSummary || saved.visualSummary,
+              preliminarySummary:
+                decision.candidates[0].preliminarySummary || saved.visualSummary,
+              matchedExistingTreasureId: saved.id,
+              initialPhoto: {
+                dataUrl: params.fullFrameUrl,
+                sharpness: params.frameSharpness,
+                isDetail: false,
+              },
+              photoOnly: true,
+            });
           }
-
-          const candidateMap = new Map(ordered.map((c) => [c.id, c]));
-          trackedCandidatesByIdRef.current = candidateMap;
-
-          const orderedCaughtUp = [...caughtUp.boxes];
-          const primaryIdx = orderedCaughtUp.findIndex((b) => b.id === primaryId);
-          if (primaryIdx > 0) {
-            const [primaryEntry] = orderedCaughtUp.splice(primaryIdx, 1);
-            orderedCaughtUp.unshift(primaryEntry);
-            trackedCandidateRef.current = decision.primary;
-          } else if (primaryIdx === 0) {
-            trackedCandidateRef.current = decision.primary;
-          } else {
-            orderedCaughtUp.sort((a, b) => getBoxAreaRatio(b.box) - getBoxAreaRatio(a.box));
-            trackedCandidateRef.current =
-              candidateMap.get(orderedCaughtUp[0].id) ?? decision.primary;
-          }
-
-          const overlays: OverlayBox[] = orderedCaughtUp.map((entry) => ({
-            box: entry.box,
-            label: entry.label,
-            color: '#8C3B20',
-            variant: 'guide',
-          }));
-          lastTrackerGrayRef.current = liveGray;
-          liveOverlayBoxesRef.current = overlays;
-          paintOverlay(overlays, true);
-
-          guideCloserStartedAtRef.current = Date.now();
-          pendingGuideResetRef.current = false;
-          guidanceLockedUntilRef.current = Date.now() + MIN_GUIDANCE_DWELL_MS;
-          setStage('guide-closer');
-          setGuidanceHeading('Interesting Item Ahead');
-          setGuidanceText(decision.guidanceText);
-          return;
         }
 
-        clearOverlayAndTracker();
-        setStage('scouting');
-        if (Date.now() >= guidanceLockedUntilRef.current) {
-          setGuidanceHeading(INITIAL_GUIDE_HEADING);
+        const showArrow = decision.mode === 'guide-closer';
+        startLiveTrackingForCandidates(
+          decision.candidates,
+          params.refGray64,
+          params.frameCapturedAtMs,
+          showArrow
+        );
+
+        guideCloserStartedAtRef.current = Date.now();
+        pendingGuideResetRef.current = false;
+        setStage('guide-closer');
+
+        if (!activeFocusRef.current) {
+          const unfoundCount = decision.candidates.filter(
+            (c) => !c.matchedExistingTreasureId
+          ).length;
+          setGuidanceHeading(
+            decision.mode === 'guide-closer'
+              ? 'Interesting Item Ahead'
+              : unfoundCount > 0
+                ? 'Exploring Around You'
+                : 'Looking Around the Room'
+          );
           setGuidanceText(decision.guidanceText);
         }
       } catch (err) {
@@ -681,29 +1120,35 @@ export function useTreasureScanner({
       }
     },
     [
-      clearOverlayAndTracker,
+      appendFollowUpPhotoToActiveFocus,
+      clearLiveBoxesOnly,
       clearScoutSceneMemory,
-      paintOverlay,
+      focusOnCandidate,
       recoverToScoutingOnError,
-      tagCandidateAndKeepHunting,
+      releaseActiveFocus,
+      resolveSavedTreasureForId,
+      startLiveTrackingForCandidates,
     ]
   );
 
-  // Real-time 140ms on-device 2D box tracker loop (stable across treasure updates).
+  // Real-time 140ms on-device 2D box tracker loop: keeps floating world tags glued onto objects.
   useEffect(() => {
     if (!isActive || (stage !== 'guide-closer' && stage !== 'tagged-live')) {
       return;
     }
 
-    const handleLiveTrackLost = () => {
-      clearOverlayAndTracker();
+    const handleLiveBoxesLost = () => {
+      // Clear only 2D boxes; keep activeFocusRef so hand movement while flipping an object never loses focus!
+      clearLiveBoxesOnly();
       clearScoutSceneMemory();
-      pendingGuideResetRef.current = true;
-      setStage('scouting');
-      if (Date.now() >= guidanceLockedUntilRef.current) {
-        setGuidanceHeading(INITIAL_GUIDE_HEADING);
-        setGuidanceText(INITIAL_GUIDE_TEXT);
-        pendingGuideResetRef.current = false;
+      if (!activeFocusRef.current) {
+        pendingGuideResetRef.current = true;
+        setStage('scouting');
+        if (Date.now() >= guidanceLockedUntilRef.current) {
+          setGuidanceHeading(INITIAL_GUIDE_HEADING);
+          setGuidanceText(INITIAL_GUIDE_TEXT);
+          pendingGuideResetRef.current = false;
+        }
       }
     };
 
@@ -717,80 +1162,108 @@ export function useTreasureScanner({
       lastTrackerGrayRef.current = gray64;
 
       if (trackerDelta >= TRACKER_WHIP_PAN_DELTA) {
-        handleLiveTrackLost();
+        handleLiveBoxesLost();
         return;
       }
       if (!multiTrackerRef.current.isActive) return;
 
       const trackResult = multiTrackerRef.current.updateAll(gray64);
       if (trackResult.lostAll || trackResult.boxes.length === 0) {
-        handleLiveTrackLost();
+        handleLiveBoxesLost();
         return;
       }
 
-      if (stageRef.current === 'tagged-live') {
-        const activeTag = activeTagRef.current;
-        const primaryLabel = activeTag?.closeUpAdded
-          ? `${activeTag.candidate.label} — Close-Up Added`
-          : undefined;
-        const filteredBoxes = activeTag?.closeUpAdded
-          ? trackResult.boxes.filter((b) => b.id !== 'tagged_detail')
-          : trackResult.boxes;
+      const candidateMap = trackedCandidatesByIdRef.current;
+      const nextOverlays: OverlayBox[] = [];
+      const nextTags: FloatingWorldTag[] = [];
 
-        const nextOverlays: OverlayBox[] = filteredBoxes.map((entry) => ({
-          box: entry.box,
-          label: entry.id === 'tagged_primary' && primaryLabel ? primaryLabel : entry.label,
-          color: entry.color,
-          variant: entry.id === 'tagged_detail' ? 'detail' : 'tagged',
-        }));
-        liveOverlayBoxesRef.current = nextOverlays;
-        paintOverlay(nextOverlays, false);
-        return;
+      for (const entry of trackResult.boxes) {
+        if (entry.id === '__detail_spot__') {
+          if (activeFocusRef.current && activeFocusRef.current.photos.length <= 1) {
+            nextOverlays.push({
+              box: entry.box,
+              label: 'Closer Detail Spot',
+              color: '#1B4D89',
+              variant: 'detail',
+              hideLabelPill: false,
+            });
+          }
+          continue;
+        }
+        const cand = candidateMap.get(entry.id);
+        if (!cand) continue;
+        const { tag, overlay } = describeCandidateWorldTag(
+          cand,
+          entry.box,
+          activeFocusRef.current
+        );
+        nextOverlays.push(overlay);
+        nextTags.push(tag);
       }
 
-      const currentPrimaryId = trackedCandidateRef.current?.id;
-      const orderedTracked = [...trackResult.boxes];
-      const primaryIdx = currentPrimaryId
-        ? orderedTracked.findIndex((b) => b.id === currentPrimaryId)
-        : orderedTracked.findIndex((b) => b.isPrimary);
-
-      if (primaryIdx > 0) {
-        const [primaryItem] = orderedTracked.splice(primaryIdx, 1);
-        orderedTracked.unshift(primaryItem);
-      } else if (primaryIdx === -1) {
-        orderedTracked.sort((a, b) => getBoxAreaRatio(b.box) - getBoxAreaRatio(a.box));
-        const promoted = trackedCandidatesByIdRef.current.get(orderedTracked[0].id);
-        if (promoted) trackedCandidateRef.current = promoted;
-      }
-
-      const nextOverlays: OverlayBox[] = orderedTracked.map((entry) => ({
-        box: entry.box,
-        label: entry.label,
-        color: entry.color,
-        variant: 'guide',
-      }));
       liveOverlayBoxesRef.current = nextOverlays;
-      paintOverlay(nextOverlays, true);
+      paintOverlay(nextOverlays, showPrimaryArrowRef.current);
 
-      const primaryTracked = orderedTracked[0];
-      if (
-        trackedCandidateRef.current &&
-        primaryTracked &&
-        primaryTracked.confidence >= 0.58 &&
-        getBoxAreaRatio(primaryTracked.box) >= 0.28 &&
-        Date.now() - guideCloserStartedAtRef.current >= MIN_GUIDE_BOX_LOCK_MS
-      ) {
-        tagCandidateAndKeepHunting({
-          ...trackedCandidateRef.current,
-          box2d: primaryTracked.box,
+      const prevTags = floatingTagsRef.current;
+      const shouldUpdateTags =
+        prevTags.length !== nextTags.length ||
+        nextTags.some((t, i) => {
+          const prev = prevTags[i];
+          return (
+            !prev ||
+            prev.id !== t.id ||
+            prev.status !== t.status ||
+            boxesDifferBeyondEpsilon(prev.box2d, t.box2d)
+          );
         });
+      if (shouldUpdateTags) {
+        setFloatingTags(nextTags);
+      }
+
+      // Fast hands-free lock-on when physically walking up to a distant unfound item and pausing steadily.
+      if (stageRef.current === 'guide-closer' && !activeFocusRef.current && trackerDelta < 9) {
+        const unfoundTracked = trackResult.boxes
+          .filter((b) => {
+            const c = candidateMap.get(b.id);
+            return Boolean(c && !c.matchedExistingTreasureId);
+          })
+          .sort((a, b) => getBoxAreaRatio(b.box) - getBoxAreaRatio(a.box));
+
+        const primaryTracked = unfoundTracked[0];
+        const secondArea = unfoundTracked[1] ? getBoxAreaRatio(unfoundTracked[1].box) : 0;
+        const primaryArea = primaryTracked ? getBoxAreaRatio(primaryTracked.box) : 0;
+        const dominates = unfoundTracked.length === 1 || primaryArea > secondArea * 1.85;
+
+        if (
+          primaryTracked &&
+          dominates &&
+          primaryTracked.confidence >= 0.6 &&
+          primaryArea >= 0.30 &&
+          Date.now() - guideCloserStartedAtRef.current >= MIN_GUIDE_BOX_LOCK_MS
+        ) {
+          const cand = candidateMap.get(primaryTracked.id);
+          if (cand) {
+            focusOnCandidate({
+              ...cand,
+              box2d: primaryTracked.box,
+            });
+          }
+        }
       }
     }, 140);
 
     return () => window.clearInterval(trackerTimer);
-  }, [clearOverlayAndTracker, clearScoutSceneMemory, isActive, paintOverlay, stage, tagCandidateAndKeepHunting]);
+  }, [
+    clearLiveBoxesOnly,
+    clearScoutSceneMemory,
+    describeCandidateWorldTag,
+    focusOnCandidate,
+    isActive,
+    paintOverlay,
+    stage,
+  ]);
 
-  // Persistent Stage 0 sampling loop (360ms): never tears down on treasure saves or stage transitions.
+  // Persistent Stage 0 sampling loop (360ms): runs seamlessly across both Exploring and Focusing!
   useEffect(() => {
     if (!isActive) {
       return;
@@ -820,7 +1293,7 @@ export function useTreasureScanner({
 
       const restStatus = restDetectorRef.current.update(delta, tickNow, accelDelta);
       if (restStatus.justPaused) {
-        clearOverlayAndTracker();
+        clearAllTrackingAndFocus();
         setStage('idle-resting');
         setGuidanceHeading('Paused While Phone Is Resting');
         setGuidanceText(
@@ -841,6 +1314,7 @@ export function useTreasureScanner({
       if (
         pendingGuideResetRef.current &&
         stageRef.current === 'scouting' &&
+        !activeFocusRef.current &&
         now >= guidanceLockedUntilRef.current
       ) {
         pendingGuideResetRef.current = false;
@@ -848,123 +1322,7 @@ export function useTreasureScanner({
         setGuidanceText(INITIAL_GUIDE_TEXT);
       }
 
-      // Non-blocking lean-in close-up capture while an item is tagged on the live camera.
-      if (stageRef.current === 'tagged-live' && activeTagRef.current) {
-        const tag = activeTagRef.current;
-        const elapsed = now - tag.taggedAtMs;
-
-        if (!tag.closeUpAdded && elapsed >= MIN_LEAN_IN_AFTER_TAG_MS) {
-          if (delta < 20) {
-            const probe = frameCaptureRef.current.sampleSharpness320();
-            if (probe && probe.sharpness >= MIN_CLOSEUP_SHARPNESS) {
-              const entry = {
-                getDataUrl: () => frameCaptureRef.current.encodeBestFrameJpeg(),
-                sharpnessScore: probe.sharpness,
-                capturedAtMs: now,
-                smallGray: probe.smallGray,
-                gray64,
-              };
-              burstBufferRef.current.push(entry);
-              if (burstBufferRef.current.getSharpest() === entry) {
-                frameCaptureRef.current.drawBestFrame960();
-              }
-            }
-          } else if (delta >= 28) {
-            burstBufferRef.current.clear();
-          }
-
-          if (burstBufferRef.current.size >= 2) {
-            const best = burstBufferRef.current.getSharpest();
-            if (best) {
-              const hash = computeScenePerceptualHash(best.smallGray);
-              const hashDist = sceneHashDistance(hash, tag.baselineHash);
-              const currentCanvas = frameCaptureRef.current.captureViewportCanvas(256);
-              const currentEmb = currentCanvas
-                ? embedderRef.current?.embedCanvas(currentCanvas) ?? null
-                : null;
-              const hasBothEmbeddings = Boolean(currentEmb) && Boolean(tag.baselineEmbedding);
-              const movedCloser = hasBothEmbeddings
-                ? (embedderRef.current?.cosineSimilarity(currentEmb, tag.baselineEmbedding) ?? 1) <
-                  0.93
-                : hashDist >= 5;
-
-              if (movedCloser) {
-                const bestDataUrl = materializeFrameDataUrl(best);
-                if (!bestDataUrl) return;
-                tag.closeUpAdded = true;
-                burstBufferRef.current.clear();
-
-                const detailPhoto = {
-                  dataUrl: bestDataUrl,
-                  sharpness: best.sharpnessScore,
-                  isDetail: true,
-                };
-                if (tag.jobId) {
-                  queueRef.current.attachCloseUpPhoto(tag.jobId, detailPhoto);
-                } else if (tag.matchedSavedId) {
-                  tag.jobId = queueRef.current.enqueue({
-                    user: userRef.current,
-                    house: houseRef.current,
-                    workingTitle: tag.candidate.label,
-                    visualSummary: tag.candidate.visualSummary || tag.candidate.label,
-                    preliminarySummary:
-                      tag.candidate.preliminarySummary ||
-                      tag.candidate.visualSummary ||
-                      tag.candidate.label,
-                    matchedExistingTreasureId: tag.matchedSavedId,
-                    initialPhoto: detailPhoto,
-                  });
-                }
-
-                const updatedOverlays = liveOverlayBoxesRef.current
-                  .filter((b) => b.variant !== 'detail')
-                  .map((b) => ({
-                    ...b,
-                    label: `${tag.candidate.label} — Close-Up Added`,
-                  }));
-                liveOverlayBoxesRef.current = updatedOverlays;
-                paintOverlay(updatedOverlays, false);
-
-                guidanceLockedUntilRef.current = now + MIN_GUIDANCE_DWELL_MS;
-                setGuidanceHeading(`Close-Up Added: ${tag.candidate.label}`);
-                setGuidanceText(
-                  'Got that closer detail picture. Point your camera at the next item whenever you are ready.'
-                );
-              }
-            }
-          }
-        }
-
-        if (
-          delta < 20 &&
-          ((tag.closeUpAdded && now - tag.taggedAtMs >= 2_500) ||
-            (!tag.candidate.needsCloserLook && now - tag.taggedAtMs >= 3_200) ||
-            now - tag.taggedAtMs >= 9_000)
-        ) {
-          const checkCanvas = frameCaptureRef.current.captureViewportCanvas(256);
-          const checkEmb = checkCanvas
-            ? embedderRef.current?.embedCanvas(checkCanvas) ?? null
-            : null;
-          const checkHash = checkCanvas
-            ? computeScenePerceptualHash(extractSmallGrayscale(checkCanvas))
-            : '';
-          const pannedToDifferentObject =
-            checkEmb && tag.baselineEmbedding
-              ? (embedderRef.current?.cosineSimilarity(checkEmb, tag.baselineEmbedding) ?? 1) < 0.80
-              : Boolean(
-                  checkHash && tag.baselineHash && sceneHashDistance(checkHash, tag.baselineHash) >= 12
-                );
-
-          if (pannedToDifferentObject) {
-            clearOverlayAndTracker();
-            clearScoutSceneMemory();
-            setStage('scouting');
-          }
-        }
-        return;
-      }
-
-      if (delta < 22) {
+      if (delta < 21) {
         const probe = frameCaptureRef.current.sampleSharpness320();
         if (probe && probe.sharpness >= MIN_SCOUT_SHARPNESS) {
           const entry = {
@@ -983,11 +1341,13 @@ export function useTreasureScanner({
         burstBufferRef.current.clear();
       }
 
+      const hasFocus = Boolean(activeFocusRef.current);
       if (
         !scoutInFlightRef.current &&
         burstBufferRef.current.size >= 2 &&
         now - lastScoutAtRef.current > SCOUT_COOLDOWN_MS &&
-        (stageRef.current !== 'guide-closer' || now - guideCloserStartedAtRef.current >= 1_600)
+        (stageRef.current !== 'guide-closer' || now - guideCloserStartedAtRef.current >= 1_400) &&
+        (!hasFocus || now - (activeFocusRef.current?.lastUpdatedAtMs ?? 0) >= 1_100)
       ) {
         const best = burstBufferRef.current.getSharpest();
         if (!best) return;
@@ -1005,8 +1365,9 @@ export function useTreasureScanner({
           ? embedderRef.current?.embedCanvas(embedCanvas) ?? null
           : null;
 
-        const simThreshold = stageRef.current === 'guide-closer' ? 0.92 : 0.90;
-        const hashThreshold = stageRef.current === 'guide-closer' ? 5 : 6;
+        // Slightly more sensitive scene-change check when Focusing so leaning closer or flipping triggers briskly.
+        const simThreshold = hasFocus ? 0.93 : stageRef.current === 'guide-closer' ? 0.92 : 0.90;
+        const hashThreshold = hasFocus ? 5 : stageRef.current === 'guide-closer' ? 5 : 6;
 
         let isNewScene: boolean;
         if (embedding && lastScoutEmbeddingRef.current) {
@@ -1018,6 +1379,7 @@ export function useTreasureScanner({
         }
 
         const shouldRetryEmptyScout =
+          !hasFocus &&
           stageRef.current === 'scouting' &&
           !isNewScene &&
           consecutiveEmptyScoutsRef.current === 1 &&
@@ -1045,9 +1407,9 @@ export function useTreasureScanner({
             fullFrameUrl,
             frameSharpness: best.sharpnessScore,
             frameCapturedAtMs: best.capturedAtMs,
+            frameHash: hash,
             smallGray: best.smallGray,
             refGray64: refGray,
-            embedding,
             cropSnapshot,
           });
         }
@@ -1055,24 +1417,33 @@ export function useTreasureScanner({
     }, SAMPLE_INTERVAL_MS);
 
     return () => window.clearInterval(timer);
-  }, [
-    clearOverlayAndTracker,
-    clearScoutSceneMemory,
-    isActive,
-    paintOverlay,
-    runScoutPass,
-  ]);
+  }, [clearAllTrackingAndFocus, clearScoutSceneMemory, isActive, runScoutPass]);
+
+  const handleSelectFloatingTag = useCallback(
+    (tag: FloatingWorldTag) => {
+      if (!tag.candidate) return;
+      focusOnCandidate({
+        ...tag.candidate,
+        box2d: tag.box2d,
+      });
+    },
+    [focusOnCandidate]
+  );
 
   const handleSelectCropCandidate = useCallback(
     (candidate: ScoutCandidate) => {
-      tagCandidateAndKeepHunting(
+      focusOnCandidate(
         candidate,
         candidate.cropDataUrl
-          ? { dataUrl: candidate.cropDataUrl, sharpness: candidate.cropSharpness ?? 0 }
+          ? {
+              dataUrl: candidate.cropDataUrl,
+              scoutFrameUrl: candidate.cropDataUrl,
+              sharpness: candidate.cropSharpness ?? 0,
+            }
           : undefined
       );
     },
-    [tagCandidateAndKeepHunting]
+    [focusOnCandidate]
   );
 
   const handleSkipCropPicker = useCallback(() => {
@@ -1080,15 +1451,15 @@ export function useTreasureScanner({
     setScoutCandidates([]);
     clearScoutSceneMemory();
     guidanceLockedUntilRef.current = 0;
-    clearOverlayAndTracker();
+    clearAllTrackingAndFocus();
     setStage('scouting');
     setGuidanceHeading(INITIAL_GUIDE_HEADING);
     setGuidanceText('Point your camera at another spot in the room.');
-  }, [clearOverlayAndTracker, clearScoutSceneMemory]);
+  }, [clearAllTrackingAndFocus, clearScoutSceneMemory]);
 
   const repaintCurrentOverlays = useCallback(() => {
     if (liveOverlayBoxesRef.current.length > 0) {
-      paintOverlay(liveOverlayBoxesRef.current, stageRef.current === 'guide-closer');
+      paintOverlay(liveOverlayBoxesRef.current, showPrimaryArrowRef.current);
     }
   }, [paintOverlay]);
 
@@ -1096,6 +1467,8 @@ export function useTreasureScanner({
     stage,
     guidanceHeading,
     guidanceText,
+    capturedPhotos,
+    floatingTags,
     scoutCandidates,
     errorBanner,
     handlePageHiddenReset,
@@ -1103,6 +1476,7 @@ export function useTreasureScanner({
     handleProximityBlocked,
     handleProximityAllowed,
     handleProximityError,
+    handleSelectFloatingTag,
     handleSelectCropCandidate,
     handleSkipCropPicker,
     repaintCurrentOverlays,

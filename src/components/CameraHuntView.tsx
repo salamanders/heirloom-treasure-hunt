@@ -1,6 +1,7 @@
-import { useRef } from 'react';
+import { useMemo, useRef } from 'react';
 import type {
   CompletedFindSummary,
+  FloatingWorldTag,
   HouseMembership,
   TreasureRecord,
   UserProfile,
@@ -23,6 +24,38 @@ interface CameraHuntViewProps {
   onClearBackgroundError: () => void;
   onViewLeaderboard: () => void;
   onOpenInvite: () => void;
+}
+
+interface PositionedWorldTag {
+  tag: FloatingWorldTag;
+  leftPct: number;
+  topPct: number;
+}
+
+/**
+ * Anchors floating world callouts to each item's tracked 2D bounding box while
+ * gently separating nearby pills vertically so side-by-side items never overlap.
+ */
+function layoutFloatingWorldTags(tags: FloatingWorldTag[]): PositionedWorldTag[] {
+  const placed: PositionedWorldTag[] = [];
+  for (const tag of tags) {
+    const [ymin, xmin, ymax, xmax] = tag.box2d;
+    const centerX = Math.max(14, Math.min(86, (xmin + xmax) / 20));
+    let anchorY = ymin >= 135 ? Math.max(8, ymin / 10 - 6) : Math.min(84, ymax / 10 + 3);
+
+    for (const prev of placed) {
+      if (Math.abs(prev.leftPct - centerX) < 34 && Math.abs(prev.topPct - anchorY) < 13) {
+        anchorY = Math.min(86, prev.topPct + 14);
+      }
+    }
+
+    placed.push({
+      tag,
+      leftPct: Math.round(centerX * 10) / 10,
+      topPct: Math.round(anchorY * 10) / 10,
+    });
+  }
+  return placed;
 }
 
 export function CameraHuntView({
@@ -66,6 +99,11 @@ export function CameraHuntView({
     onPageHidden: scanner.handlePageHiddenReset,
     onWakeFromBackground: scanner.wakeAndResetScanStateAfterSleep,
   });
+
+  const positionedTags = useMemo(
+    () => layoutFloatingWorldTags(scanner.floatingTags),
+    [scanner.floatingTags]
+  );
 
   const isSheetStage =
     scanner.stage === 'outside-house-blocked' || scanner.stage === 'crop-picker';
@@ -119,13 +157,55 @@ export function CameraHuntView({
             height={720}
             aria-hidden="true"
           />
+
+          {positionedTags.length > 0 && (
+            <div className="world-tags-layer">
+              {positionedTags.map(({ tag, leftPct, topPct }) => (
+                <button
+                  key={tag.id}
+                  type="button"
+                  className={`world-tag-pill world-tag-${tag.status}`}
+                  style={{ left: `${leftPct}%`, top: `${topPct}%` }}
+                  onClick={() => scanner.handleSelectFloatingTag(tag)}
+                >
+                  <span className="world-tag-title">{tag.label}</span>
+                  {tag.sublabel && (
+                    <span className="world-tag-sublabel">{tag.sublabel}</span>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="camera-guidance-panel">
-          <div role="status" aria-live="polite">
-            <p className="camera-guidance-heading">{scanner.guidanceHeading}</p>
-            <p className="camera-guidance-text">{scanner.guidanceText}</p>
+          <div className="camera-guidance-row">
+            {scanner.capturedPhotos.length > 0 && (
+              <div
+                className="captured-stills-tray"
+                aria-label="Captured pictures of current item"
+              >
+                {scanner.capturedPhotos.map((shot, idx) => (
+                  <div key={shot.id} className="captured-still-thumb">
+                    <img
+                      src={shot.dataUrl}
+                      alt={shot.label}
+                      className="captured-still-img"
+                    />
+                    <span className="captured-still-number" aria-hidden="true">
+                      #{idx + 1}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="camera-guidance-copy" role="status" aria-live="polite">
+              <p className="camera-guidance-heading">{scanner.guidanceHeading}</p>
+              <p className="camera-guidance-text">{scanner.guidanceText}</p>
+            </div>
           </div>
+
           <nav aria-label="Main choices" className="bottom-bar-actions">
             <button
               type="button"

@@ -470,6 +470,81 @@ p, li {
   pointer-events: none;
 }
 
+/* Floating Live World Callouts ("Magic Glasses" Exploring & Focusing Tags) */
+.world-tags-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.world-tag-pill {
+  position: absolute;
+  transform: translate(-50%, 0);
+  pointer-events: auto;
+  appearance: none;
+  font-family: var(--font-body);
+  min-block-size: 48px;
+  min-inline-size: 48px;
+  max-inline-size: min(17.5rem, calc(100% - 1rem));
+  padding: 0.45rem 0.85rem;
+  border-radius: 12px;
+  border: 2.5px solid #FFFDF8;
+  box-shadow: 0 3px 12px rgba(20, 15, 11, 0.34);
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  text-align: start;
+  cursor: pointer;
+  overflow-wrap: break-word;
+  transition: left 130ms linear, top 130ms linear, background-color 240ms var(--ease-calm);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .world-tag-pill {
+    transition: none;
+  }
+}
+
+.world-tag-pill:focus-visible {
+  outline: 3px solid #FFFDF8;
+  outline-offset: 3px;
+}
+
+.world-tag-unexplored {
+  background-color: rgba(35, 27, 21, 0.92);
+  color: #FFFDF8;
+  border-color: #E8A87C;
+}
+
+.world-tag-focusing,
+.world-tag-researching {
+  background-color: rgba(22, 68, 43, 0.94);
+  color: #FFFDF8;
+  border-color: #A8E0BE;
+}
+
+.world-tag-completed {
+  background-color: rgba(255, 251, 240, 0.96);
+  color: #1F1915;
+  border-color: #8C3B20;
+}
+
+.world-tag-title {
+  font-size: 1.05rem;
+  font-weight: 700;
+  line-height: 1.22;
+}
+
+.world-tag-sublabel {
+  font-size: 0.92rem;
+  font-weight: 600;
+  line-height: 1.2;
+  opacity: 0.92;
+  margin-block-start: 0.1rem;
+}
+
 .camera-guidance-panel {
   flex: 0 0 auto;
   min-block-size: 7.5rem;
@@ -482,18 +557,72 @@ p, li {
   gap: 0.75rem;
 }
 
+.camera-guidance-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  min-inline-size: 0;
+}
+
+.camera-guidance-copy {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow-wrap: break-word;
+}
+
+.captured-stills-tray {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  flex: 0 0 auto;
+}
+
+.captured-still-thumb {
+  position: relative;
+  inline-size: 4.1rem;
+  block-size: 4.1rem;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 2.5px solid var(--forest);
+  background-color: #241D18;
+  flex: 0 0 auto;
+}
+
+.captured-still-img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.captured-still-number {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  background-color: rgba(22, 68, 43, 0.92);
+  color: #FFFDF8;
+  font-size: 0.82rem;
+  font-weight: 700;
+  line-height: 1.15;
+  text-align: center;
+  padding-block: 0.1rem;
+}
+
 .camera-guidance-heading {
   font-family: var(--font-heading);
   font-size: 1.35rem;
   font-weight: 700;
   margin: 0 0 0.35rem;
   color: var(--ink);
+  text-wrap: balance;
 }
 
 .camera-guidance-text {
-  font-size: 1.2rem;
+  font-size: 1.15rem;
   color: var(--ink);
   margin: 0;
+  text-wrap: pretty;
 }
 
 .hunt-padded-sheet {

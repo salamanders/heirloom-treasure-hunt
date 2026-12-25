@@ -11,6 +11,7 @@ export interface ScoreBreakdown {
 }
 
 export const MIN_OVERVIEW_HERO_SHARPNESS = 25;
+export const MIN_DETAIL_PHOTO_SHARPNESS = 25;
 export const MIN_ADDITIONAL_PHOTO_SHARPNESS = 45;
 export const MAX_ADDITIONAL_SHARPNESS_DROP = 12;
 export const MAX_ADDITIONAL_PHOTOS = 8;
@@ -92,11 +93,11 @@ export function isKeepableAdditionalPhoto(
   heroSharpness: number,
   isDetail?: boolean
 ): boolean {
+  if (isDetail) {
+    return photoSharpness >= MIN_DETAIL_PHOTO_SHARPNESS;
+  }
   if (photoSharpness < MIN_ADDITIONAL_PHOTO_SHARPNESS) {
     return false;
-  }
-  if (isDetail) {
-    return true;
   }
   return photoSharpness >= heroSharpness - MAX_ADDITIONAL_SHARPNESS_DROP;
 }
@@ -115,20 +116,25 @@ export function poolAndSortPhotos<T extends { url: string; sharpness: number }>(
 }
 
 /**
- * Sorts photos sharpest-first, prefers the sharpest overview photo (non-detail, >= 25) as hero,
- * and keeps up to 8 additional photos when they pass the sharpness bar (close-up detail mark shots
- * skip the relative hero-sharpness drop so smooth ceramics/stamps aren't discarded).
+ * Sorts photos sharpest-first, prefers an AI-selected full-item hero (`preferredHero`) or
+ * the sharpest overview photo (non-detail, >= 25) as hero, and keeps up to 8 additional photos
+ * when they pass the sharpness bar (close-up detail mark shots skip the relative hero-sharpness
+ * drop so smooth ceramics/stamps aren't discarded).
  */
-export function filterSharpPhotoSet<T extends { sharpness: number; isDetail?: boolean }>(
-  photos: T[]
-): { kept: T[]; dropped: T[] } {
+export function filterSharpPhotoSet<
+  T extends { sharpness: number; isDetail?: boolean; preferredHero?: boolean }
+>(photos: T[]): { kept: T[]; dropped: T[] } {
   if (photos.length === 0) {
     return { kept: [], dropped: [] };
   }
   const sorted = [...photos].sort((a, b) => b.sharpness - a.sharpness);
-  const overviewIndex = sorted.findIndex(
-    (p) => !p.isDetail && p.sharpness >= MIN_OVERVIEW_HERO_SHARPNESS
+  const preferredIndex = sorted.findIndex(
+    (p) => p.preferredHero === true && !p.isDetail && p.sharpness >= MIN_OVERVIEW_HERO_SHARPNESS
   );
+  const overviewIndex =
+    preferredIndex >= 0
+      ? preferredIndex
+      : sorted.findIndex((p) => !p.isDetail && p.sharpness >= MIN_OVERVIEW_HERO_SHARPNESS);
   const heroIndex = overviewIndex >= 0 ? overviewIndex : 0;
   const hero = sorted[heroIndex];
   const kept: T[] = [hero];
@@ -155,7 +161,7 @@ export function filterSharpPhotoSet<T extends { sharpness: number; isDetail?: bo
  * photos are returned in `droppedIncoming`.
  */
 export function mergeTreasurePhotos<
-  T extends { url: string; sharpness: number; isDetail?: boolean }
+  T extends { url: string; sharpness: number; isDetail?: boolean; preferredHero?: boolean }
 >(
   existingHero: T | null,
   existingAdditional: T[],
@@ -182,6 +188,22 @@ export function mergeTreasurePhotos<
     incomingPhotos.filter((p) => Boolean(p.url && !existingUrls.has(p.url)))
   );
 
+  // If an existing photo (already uploaded on an earlier revision) wasn't promoted yet
+  // and incoming photos carry a preferredHero matching an existing additional photo, promote it.
+  const preferredExistingIdx =
+    existingHero &&
+    incomingPhotos.some((inc) => inc.preferredHero === true && inc.url === existingHero.url)
+      ? -1
+      : preservedAdditional.findIndex((existingPhoto) =>
+          incomingPhotos.some(
+            (inc) =>
+              inc.preferredHero === true &&
+              !inc.isDetail &&
+              inc.url === existingPhoto.url &&
+              existingPhoto.sharpness >= MIN_OVERVIEW_HERO_SHARPNESS
+          )
+        );
+
   if (!existingHero?.url) {
     const { kept, dropped } = filterSharpPhotoSet(newUnique);
     const hero = kept[0] ?? null;
@@ -198,16 +220,27 @@ export function mergeTreasurePhotos<
   let promotedSharpPhoto = false;
   let promotedUrl: string | null = null;
 
-  const bestNewOverview = newUnique.find((p) => !p.isDetail) ?? null;
+  const preferredNewOverview =
+    newUnique.find(
+      (p) => p.preferredHero === true && !p.isDetail && p.sharpness >= MIN_OVERVIEW_HERO_SHARPNESS
+    ) ?? null;
+  const bestNewOverview = preferredNewOverview ?? newUnique.find((p) => !p.isDetail) ?? null;
+
   if (
     bestNewOverview &&
-    (bestNewOverview.sharpness > existingHero.sharpness ||
+    (bestNewOverview.preferredHero === true ||
+      bestNewOverview.sharpness > existingHero.sharpness ||
       (existingHero.isDetail === true &&
         bestNewOverview.sharpness >= MIN_OVERVIEW_HERO_SHARPNESS))
   ) {
     hero = bestNewOverview;
     promotedSharpPhoto = true;
     promotedUrl = bestNewOverview.url;
+    preservedAdditional.unshift(existingHero);
+  } else if (preferredExistingIdx >= 0) {
+    const [promotedFromAdditional] = preservedAdditional.splice(preferredExistingIdx, 1);
+    hero = { ...promotedFromAdditional, isDetail: false, preferredHero: true };
+    promotedSharpPhoto = true;
     preservedAdditional.unshift(existingHero);
   }
 

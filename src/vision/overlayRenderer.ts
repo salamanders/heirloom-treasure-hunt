@@ -6,6 +6,7 @@ export interface OverlayBox {
   label: string;
   color: string;
   variant?: 'guide' | 'tagged' | 'detail';
+  hideLabelPill?: boolean;
 }
 
 export function drawRoundedRect(
@@ -101,39 +102,41 @@ export function drawOverlays(
 
     ctx.save();
     if (entry.variant === 'tagged') {
-      // Steady, calm warm-green halo around tagged items (zero flashing or pulsing).
+      // Steady, calm warm-green halo around focused/completed items (zero flashing or pulsing).
       ctx.strokeStyle = 'rgba(46, 158, 95, 0.38)';
-      ctx.lineWidth = 22;
+      ctx.lineWidth = 20;
       drawRoundedRect(ctx, x, y, w, h, 16);
       ctx.stroke();
     }
 
     ctx.strokeStyle = '#FFFDF8';
-    ctx.lineWidth = 9;
+    ctx.lineWidth = 8;
     drawRoundedRect(ctx, x, y, w, h, 14);
     ctx.stroke();
 
     ctx.strokeStyle = entry.color;
-    ctx.lineWidth = 4.5;
+    ctx.lineWidth = 4;
     drawRoundedRect(ctx, x, y, w, h, 14);
     ctx.stroke();
 
-    ctx.font = 'bold 20px "Atkinson Hyperlegible", system-ui, sans-serif';
-    const maxPillWidth = Math.max(80, width - 40);
-    const textWidth = Math.min(maxPillWidth, ctx.measureText(entry.label).width + 24);
-    const pillX = Math.max(20, Math.min(width - textWidth - 20, x));
-    const pillY = y >= 52 ? y - 42 : Math.min(height - 48, Math.max(16, y + h + 8));
+    if (!entry.hideLabelPill && entry.label) {
+      ctx.font = 'bold 20px "Atkinson Hyperlegible", system-ui, sans-serif';
+      const maxPillWidth = Math.max(80, width - 40);
+      const textWidth = Math.min(maxPillWidth, ctx.measureText(entry.label).width + 24);
+      const pillX = Math.max(20, Math.min(width - textWidth - 20, x));
+      const pillY = y >= 52 ? y - 42 : Math.min(height - 48, Math.max(16, y + h + 8));
 
-    ctx.fillStyle = entry.variant === 'tagged' ? '#16442B' : '#231B15';
-    drawRoundedRect(ctx, pillX, pillY, textWidth, 34, 8);
-    ctx.fill();
-    ctx.strokeStyle = '#FFFDF8';
-    ctx.lineWidth = 2;
-    ctx.stroke();
+      ctx.fillStyle = entry.variant === 'tagged' ? '#16442B' : '#231B15';
+      drawRoundedRect(ctx, pillX, pillY, textWidth, 34, 8);
+      ctx.fill();
+      ctx.strokeStyle = '#FFFDF8';
+      ctx.lineWidth = 2;
+      ctx.stroke();
 
-    ctx.fillStyle = '#FFFDF8';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(entry.label, pillX + 12, pillY + 17, textWidth - 24);
+      ctx.fillStyle = '#FFFDF8';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(entry.label, pillX + 12, pillY + 17, textWidth - 24);
+    }
     ctx.restore();
 
     const shouldConsiderArrow =

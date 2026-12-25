@@ -669,6 +669,7 @@ export const submitOrMergeTreasure = onCall(
           sharpness,
           takenByName: user.displayName,
           ...(item.isDetail === true ? { isDetail: true } : {}),
+          ...(item.preferredHero === true ? { preferredHero: true } : {}),
         });
       }
     } else if (typeof treasure.heroPhotoUrl === 'string' && treasure.heroPhotoUrl.trim().length > 0) {

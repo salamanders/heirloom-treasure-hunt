@@ -1,5 +1,7 @@
 import { getGenerativeModel, Schema, ThinkingLevel } from 'firebase/ai';
 import type {
+  ActiveFocusContext,
+  ActiveFocusRelation,
   BoundingBox2D,
   GroundingSource,
   HistorianResearchResult,
@@ -199,23 +201,39 @@ export const CLOSER_DIRECTION_HINTS: Record<Exclude<CloserDirectionCode, 'none'>
   hold_steadier: 'Hold steady a moment longer for an extra-sharp close-up, or keep looking around.',
 };
 
+export const ACTIVE_FOCUS_RELATIONS: readonly ActiveFocusRelation[] = [
+  'none',
+  'same_item_new_clue',
+  'same_item_better_overview',
+  'same_item_unchanged',
+  'switched_to_new_item',
+  'pulled_back_exploring',
+] as const;
+
 /**
- * LIVE SCOUT + CLOSE-UP COACH (gemini-helium with ThinkingLevel.MINIMAL, compact 512px frame)
+ * LIVE SCOUT + CLOSE-UP MIND-READER (gemini-helium with ThinkingLevel.MINIMAL, compact 512px frame)
  * In one fast (~1.2–1.5s) pass:
  * 1. Spots 1–4 promising heirloom items with normalized [ymin, xmin, ymax, xmax] bounding boxes.
- * 2. Matches against already-saved or currently-researching house treasures to avoid duplicates.
- * 3. Picks 1 of 20 bounded close-up directions (1 enum token) plus an optional visible detailBox2d
- *    so the camera tags & starts background research immediately with zero blocking.
+ * 2. Matches against already-saved or currently-researching house treasures (with visualSummary) to avoid duplicates
+ *    and re-anchor Coolness Points right onto objects in the room.
+ * 3. When `activeFocus` is provided, compares the last-captured item's 512px frame against the new frame so
+ *    flipping an item upside-down (underside stamp, back label, opened lid, closer detail) automatically links
+ *    to that item, while pointing at a new item or pulling back wide glides smoothly back to exploring.
  */
 export async function scoutRoomWithGemini(
   frameDataUrl: string,
   existingTreasures: TreasureRecord[],
-  inFlightTreasures: InFlightTreasureSummary[] = []
+  inFlightTreasures: InFlightTreasureSummary[] = [],
+  activeFocus?: ActiveFocusContext | null
 ): Promise<ScoutResult> {
   const { ai, models } = await requireAiContext();
+  const hasFocusRef = Boolean(activeFocus?.referenceFrameDataUrl);
+
   const scoutSchema = Schema.object({
     properties: {
       roomSummary: Schema.string(),
+      activeFocusRelation: Schema.enumString({ enum: [...ACTIVE_FOCUS_RELATIONS] }),
+      focusFeedback: Schema.string({ nullable: true }),
       items: Schema.array({
         items: Schema.object({
           properties: {
@@ -236,30 +254,55 @@ export async function scoutRoomWithGemini(
     ...inFlightTreasures.map((t) => ({
       id: t.id,
       title: t.title,
-      visualSummary: t.visualSummary,
+      visualSummary: t.visualSummary.slice(0, 140),
     })),
-    ...existingTreasures.slice(0, 300).map((t) => ({
+    ...existingTreasures.slice(0, 200).map((t) => ({
       id: t.id,
       title: t.title,
+      ...(t.visualSummary ? { visualSummary: t.visualSummary.slice(0, 140) } : {}),
     })),
   ];
   const validKnownIds = new Set(catalog.map((c) => c.id));
 
   const systemInstruction =
-    'You are a patient, warm museum guide helping grandparents and kids explore a family home for hidden history and story-rich keepsakes, including antique or vintage furniture, clocks, and antique hand-knotted area rugs as well as smaller objects. Ignore people, feet, legs, hands, shoes, pets, wall-to-wall carpet, bare floors, ceilings, modern electronics, light switches, and everyday clutter. Returning an empty items array ([]) is completely expected whenever no genuine heirloom or keepsake is clearly framed. Use only plain, literal everyday English suitable for someone who grew up before computers. Never mention resale prices or money.';
+    'You are a patient, warm museum guide helping grandparents and kids explore a family home for hidden history and story-rich keepsakes, including antique or vintage furniture, clocks, and antique hand-knotted area rugs as well as smaller objects (even small knick-knacks tucked in a drawer). Ignore people, feet, legs, hands, shoes, pets, wall-to-wall carpet, bare floors, ceilings, modern electronics, light switches, and everyday clutter. Returning an empty items array ([]) is completely expected whenever no genuine heirloom or keepsake is clearly framed. Use only plain, literal everyday English suitable for someone who grew up before computers. Never mention resale prices or money.';
 
-  const prompt = [
-    'Find 0 to 4 interesting heirloom objects, artwork, stained glass, old silverware, keepsakes, ceramics, steins, framed prints, handmade quilts, vintage tools, clocks, antique hand-knotted area rugs, or antique and vintage furniture worth looking at.',
-    'Do not dismiss carved or old wooden furniture as mere background.',
-    'Return an empty items list ([]) if the camera is pointed at someone\'s feet, shoes, hands, pets, ordinary wall-to-wall carpeting, plain flooring, or modern everyday household items — never guess or force an item when no heirloom is there.',
+  const promptLines = [
+    hasFocusRef
+      ? `Two images are attached. Image 1 is the ACTIVE FOCUSED ITEM the user just captured moments ago ("${activeFocus!.label}" — ${activeFocus!.visualSummary}, id="${activeFocus!.id}"). Image 2 is the CURRENT LIVE CAMERA VIEW.`
+      : 'Analyze the attached CURRENT LIVE CAMERA VIEW.',
+    hasFocusRef
+      ? [
+          'First, classify how Image 2 relates to Image 1 in activeFocusRelation:',
+          '- "same_item_new_clue": Image 2 shows a NEW informative angle, flipped underside/base, back label, inside lid/door, maker stamp, hallmark, signature, or much closer detail of the EXACT SAME physical object from Image 1 (even if held in a hand or upside down so it looks totally different from the front).',
+          '- "same_item_better_overview": Image 2 shows the full front/overview of the EXACT SAME object from Image 1 noticeably closer, clearer, or with less glare.',
+          '- "same_item_unchanged": Image 2 still shows roughly the same view of the Image 1 object (e.g. setting it back down) with no new hidden side or closer detail.',
+          '- "switched_to_new_item": Image 2 is focused closely on a DIFFERENT heirloom object than Image 1.',
+          '- "pulled_back_exploring": Image 2 pulled back to a wider shelf, drawer, or room view showing multiple items or a new area.',
+          'When activeFocusRelation is "same_item_new_clue" or "same_item_better_overview", write focusFeedback as one short, cheerful plain-English sentence acknowledging what new detail you see (e.g., "Got a clear picture of the bottom stamp." or "Got the back label."); otherwise set focusFeedback to null.',
+        ].join('\n')
+      : 'Set activeFocusRelation to "none" and focusFeedback to null.',
+    'In the CURRENT LIVE CAMERA VIEW, find 0 to 4 interesting heirloom objects, knick-knacks, artwork, stained glass, old silverware, keepsakes, ceramics, steins, framed prints, handmade quilts, vintage tools, clocks, antique hand-knotted area rugs, or antique and vintage furniture worth looking at.',
+    'Do not dismiss carved or old wooden furniture, or small vintage curios tucked in a drawer, as mere background.',
+    'Return an empty items list ([]) if the current view is pointed only at someone\'s feet, shoes, bare hands without an heirloom, pets, ordinary wall-to-wall carpeting, plain flooring, ceiling, or modern everyday household clutter — never guess or force an item when no heirloom is there.',
     catalog.length > 0
-      ? `Known items in this house: ${JSON.stringify(catalog)}. If a spotted item is clearly the exact same physical object as a known item, set matchedExistingTreasureId to its exact id (and prioritize unfound items when both appear); otherwise set matchedExistingTreasureId to null.`
+      ? `Known items in this house: ${JSON.stringify(catalog)}. If a spotted item in the current view is the exact same physical object as a known item (including an underside or close-up of that known item), set matchedExistingTreasureId to its exact id; otherwise set matchedExistingTreasureId to null.`
       : 'Set matchedExistingTreasureId to null.',
-    'For each item return: label (short specific name), box2d ([ymin, xmin, ymax, xmax] 0..1000), plainInstruction (short calm step-closer direction if distant), and visualSummary (one brief factual sentence).',
-    'Pick closerDirection from the enum: use "none" if this view already shows everything needed, or pick the single best follow-up angle/spot (such as underside, back, dial_or_face, lower_right, handle_or_stem, avoid_glare, joinery_or_hardware, etc.) that would help confirm maker or age. Set detailBox2d ([ymin, xmin, ymax, xmax] 0..1000) ONLY when closerDirection points to a detail area currently visible on the front; otherwise null.',
-  ].join('\n');
+    'For each item return: label (short specific name), box2d ([ymin, xmin, ymax, xmax] 0..1000 in the CURRENT LIVE CAMERA VIEW), plainInstruction (short calm step-closer direction if distant), and visualSummary (one brief factual sentence).',
+    'Pick closerDirection from the enum: use "none" if this view already shows everything needed, or pick the single best follow-up angle/spot (such as underside, back, dial_or_face, lower_right, handle_or_stem, avoid_glare, joinery_or_hardware, etc.) that would help confirm maker or age. Set detailBox2d ([ymin, xmin, ymax, xmax] 0..1000) ONLY when closerDirection points to a detail area currently visible; otherwise null.',
+  ];
+  const prompt = promptLines.join('\n');
 
-  const inlineFrame = dataUrlToInlinePart(frameDataUrl);
+  const contentParts: Array<string | ReturnType<typeof dataUrlToInlinePart>> = hasFocusRef
+    ? [
+        prompt,
+        'Image 1 (Active Focused Item Reference):',
+        dataUrlToInlinePart(activeFocus!.referenceFrameDataUrl),
+        'Image 2 (Current Live Camera View):',
+        dataUrlToInlinePart(frameDataUrl),
+      ]
+    : [prompt, dataUrlToInlinePart(frameDataUrl)];
+
   const runWithModel = async (modelName: string, timeoutMs: number) => {
     const model = getGenerativeModel(ai, {
       model: modelName,
@@ -274,7 +317,7 @@ export async function scoutRoomWithGemini(
     });
     const startedAt = Date.now();
     const res = await withAiTimeout(timeoutMs, 'live_scout_coach', (signal) =>
-      model.generateContent([prompt, inlineFrame], { timeout: timeoutMs, signal })
+      model.generateContent(contentParts, { timeout: timeoutMs, signal })
     );
     warnIfSlow('live_scout_coach', modelName, startedAt);
     return { text: res.response.text(), modelUsed: modelName };
@@ -302,6 +345,8 @@ export async function scoutRoomWithGemini(
     items: parsedScout.items,
     roomSummary: parsedScout.roomSummary,
     modelUsed: responsePayload.modelUsed,
+    activeFocusRelation: parsedScout.activeFocusRelation,
+    focusFeedback: parsedScout.focusFeedback,
   };
 }
 
@@ -309,13 +354,20 @@ export function parseScoutResponse(
   rawText: string,
   validKnownIds: ReadonlySet<string>,
   nowMs: number = Date.now()
-): { items: ScoutResult['items']; roomSummary: string } {
+): {
+  items: ScoutResult['items'];
+  roomSummary: string;
+  activeFocusRelation: ActiveFocusRelation;
+  focusFeedback?: string;
+} {
   const parsed = parseStageJson(
     rawText,
     'live_scout_coach',
     'Could not read the room scan response.'
   ) as {
     roomSummary?: string;
+    activeFocusRelation?: string;
+    focusFeedback?: string | null;
     items?: Array<{
       label?: string;
       plainInstruction?: string;
@@ -328,6 +380,19 @@ export function parseScoutResponse(
   };
 
   const validDirections = new Set<string>(CLOSER_DIRECTIONS);
+  const validRelations = new Set<string>(ACTIVE_FOCUS_RELATIONS);
+  const rawRel =
+    typeof parsed.activeFocusRelation === 'string' ? parsed.activeFocusRelation.trim() : 'none';
+  const activeFocusRelation: ActiveFocusRelation = validRelations.has(rawRel)
+    ? (rawRel as ActiveFocusRelation)
+    : 'none';
+  const focusFeedback =
+    typeof parsed.focusFeedback === 'string' &&
+    parsed.focusFeedback.trim().length > 0 &&
+    parsed.focusFeedback.trim().toLowerCase() !== 'null'
+      ? parsed.focusFeedback.trim()
+      : undefined;
+
   const items: ScoutResult['items'] = [];
 
   for (const [idx, item] of (parsed.items ?? []).entries()) {
@@ -385,6 +450,8 @@ export function parseScoutResponse(
       typeof parsed.roomSummary === 'string' && parsed.roomSummary.trim().length > 0
         ? parsed.roomSummary.trim()
         : 'Looking gently around the room.',
+    activeFocusRelation,
+    ...(focusFeedback ? { focusFeedback } : {}),
   };
 }
 
@@ -402,6 +469,7 @@ export function parseHistorianResponse(
     workingTitle: string;
     preliminarySummary: string;
     groundingSources?: GroundingSource[];
+    photoCount?: number;
   }
 ): HistorianResearchResult {
   const parsed = parseStageJson(
@@ -432,6 +500,19 @@ export function parseHistorianResponse(
       ? parsed.visualSummary.trim()
       : params.preliminarySummary;
 
+  const rawHeroIdx = parseOptionalFiniteScore(parsed.bestHeroPhotoIndex);
+  let bestHeroPhotoIndex: number | undefined;
+  if (rawHeroIdx !== undefined) {
+    const roundedIdx = Math.round(rawHeroIdx);
+    if (
+      roundedIdx >= 0 &&
+      (params.photoCount === undefined ||
+        (params.photoCount > 0 && roundedIdx < params.photoCount))
+    ) {
+      bestHeroPhotoIndex = roundedIdx;
+    }
+  }
+
   return {
     title,
     eraGuess,
@@ -440,13 +521,14 @@ export function parseHistorianResponse(
     ...scores,
     historicalStory,
     groundingSources: (params.groundingSources ?? []).slice(0, MAX_GROUNDING_SOURCES),
+    ...(bestHeroPhotoIndex !== undefined ? { bestHeroPhotoIndex } : {}),
   };
 }
 
 /**
- * STAGE 3 — Historical Researcher & Coolness Scorer (gemini-4-neon + Google Search Grounding)
- * Researches verifiable historical facts, materials, maker clues, and authenticity details using sharp captured pictures.
- * Does NOT generate forced conversation questions or speculate about a family's personal memories.
+ * STAGE 3 — Historical Researcher, Hero Picker & Coolness Scorer (gemini-4-neon + Google Search Grounding)
+ * Researches verifiable historical facts, materials, maker clues, and authenticity details using the cluster
+ * of sharp captured pictures, and picks the clearest full-item portrait as `bestHeroPhotoIndex` in the same call.
  * Scoring priority: 1. Age & Authenticity (0–45), 2. Conversation Spark (0–35), 3. Historical Story (0–20).
  * Resale price has ZERO weight. Reproductions can still score high for a great story.
  */
@@ -465,6 +547,7 @@ export async function researchStoryWithGemini(params: {
       ageAndAuthenticityScore: Schema.number(),
       conversationSparkScore: Schema.number(),
       historicalStoryScore: Schema.number(),
+      bestHeroPhotoIndex: Schema.number(),
       historicalStory: Schema.string(),
     },
   });
@@ -483,9 +566,10 @@ export async function researchStoryWithGemini(params: {
       'You are a factual museum and decorative-arts researcher.',
       'Stay strictly in your lane: you do NOT know this family\'s personal memories or how they acquired the item, so NEVER invent or speculate about family stories, never use sentimental filler ("lovely", "wonderful memories", "magic"), never write conversation starters or questions, and NEVER mention resale value, collector market price, or dollar amounts.',
       'You MUST respond with a single valid JSON object (no surrounding prose) matching these exact keys:',
-      'title, eraGuess, visualSummary, authenticityStatus, ageAndAuthenticityScore, conversationSparkScore, historicalStoryScore, historicalStory.',
+      'title, eraGuess, visualSummary, authenticityStatus, ageAndAuthenticityScore, conversationSparkScore, historicalStoryScore, bestHeroPhotoIndex, historicalStory.',
       'authenticityStatus must be EXACTLY one of: "Likely Authentic Original", "Reproduction with a Great Story", or "Needs More Clues".',
       'Scoring priority (sum up to 100): ageAndAuthenticityScore (0-45), conversationSparkScore (0-35), historicalStoryScore (0-20). Note: reproductions with real historical roots can still earn high scores.',
+      'Set bestHeroPhotoIndex to the 0-based index (0 to N-1) of the attached photo that makes the clearest, best-framed main cover picture of the whole item right-side-up (always prefer a clear full view of the item over an upside-down underside, back label, or tight macro stamp).',
       'Using the photo(s) and Google Search, write historicalStory as 2 to 4 clear plain-English paragraphs separated by blank lines covering only concrete, verifiable historical facts about the object — what it is, probable maker/origin and era, materials and construction techniques, how items like this were historically used, and physical clues distinguishing a period original from a later reproduction — and then stop.',
     ].join(' '),
   });
@@ -494,8 +578,11 @@ export async function researchStoryWithGemini(params: {
     `Item to research: ${params.workingTitle}. Earlier notes: ${params.preliminarySummary}. Use Google Search to check maker marks, historical periods, craft techniques, cultural origins, and genuine vs. reproduction clues. State verifiable historical facts only — no family speculation, no sentimental filler, and no questions. Return JSON only.`,
   ];
   if (params.photoDataUrls.length > 0) {
-    parts.push('Here are the clear pictures captured of this item:');
-    for (const url of params.photoDataUrls) {
+    parts.push(
+      `Here are ${params.photoDataUrls.length} clear picture(s) captured of this item (indexed 0 to ${params.photoDataUrls.length - 1}):`
+    );
+    for (const [idx, url] of params.photoDataUrls.entries()) {
+      parts.push(`Photo ${idx}:`);
       parts.push(dataUrlToInlinePart(url));
     }
   }
@@ -527,5 +614,6 @@ export async function researchStoryWithGemini(params: {
     workingTitle: params.workingTitle,
     preliminarySummary: params.preliminarySummary,
     groundingSources,
+    photoCount: params.photoDataUrls.length,
   });
 }

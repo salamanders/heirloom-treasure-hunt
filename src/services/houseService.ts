@@ -372,7 +372,13 @@ export async function saveOrMergeHouseTreasure(params: {
   coords: Coordinates;
   matchedExistingTreasureId: string | null;
   research: HistorianResearchResult;
-  photos: Array<{ dataUrl: string; uploadedUrl?: string; sharpness: number; isDetail?: boolean }>;
+  photos: Array<{
+    dataUrl: string;
+    uploadedUrl?: string;
+    sharpness: number;
+    isDetail?: boolean;
+    preferredHero?: boolean;
+  }>;
   photoOnly?: boolean;
 }): Promise<SaveTreasureResult> {
   const services = requireFirebaseServices();
@@ -395,6 +401,7 @@ export async function saveOrMergeHouseTreasure(params: {
         url: photo.uploadedUrl,
         sharpness: photo.sharpness,
         ...(photo.isDetail ? { isDetail: true } : {}),
+        ...(photo.preferredHero ? { preferredHero: true } : {}),
       };
     }
     if (!photo.dataUrl) return null;
@@ -410,6 +417,7 @@ export async function saveOrMergeHouseTreasure(params: {
       url,
       sharpness: photo.sharpness,
       ...(photo.isDetail ? { isDetail: true } : {}),
+      ...(photo.preferredHero ? { preferredHero: true } : {}),
     };
   });
 
@@ -422,7 +430,10 @@ export async function saveOrMergeHouseTreasure(params: {
 
   const uploadedPhotos = settled
     .map((r) => (r.status === 'fulfilled' ? r.value : null))
-    .filter((p): p is { url: string; sharpness: number; isDetail?: boolean } => p !== null);
+    .filter(
+      (p): p is { url: string; sharpness: number; isDetail?: boolean; preferredHero?: boolean } =>
+        p !== null
+    );
 
   let serverResult: {
     treasureId: string;
