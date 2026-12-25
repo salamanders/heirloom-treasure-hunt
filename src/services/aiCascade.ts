@@ -7,7 +7,7 @@ import type {
   ScoutResult,
   TreasureRecord,
 } from '../types/treasure';
-import { getActiveModelNames, getLiveFirebaseServices } from './firebase';
+import { getActiveModelNames, getLiveAiService, getLiveFirebaseServices } from './firebase';
 import { clampScoreBreakdown, normalizeAuthenticityStatus } from './treasureMerge';
 import { logClientWarn } from './clientLogger';
 
@@ -120,9 +120,10 @@ function warnIfSlow(stageName: string, model: string, startedAtMs: number): void
   }
 }
 
-function requireAiContext() {
+async function requireAiContext() {
   const services = getLiveFirebaseServices();
-  if (!services) {
+  const ai = await getLiveAiService();
+  if (!services || !ai) {
     throw new Error('Live Firebase AI Logic is not configured yet.');
   }
   if (import.meta.env.PROD && !services.appCheckInitialized) {
@@ -132,7 +133,7 @@ function requireAiContext() {
       'This app could not confirm its safety check right now. Please reload the page.'
     );
   }
-  return { ai: services.ai, models: getActiveModelNames() };
+  return { ai, models: getActiveModelNames() };
 }
 
 function parseStageJson(
@@ -210,7 +211,7 @@ export async function scoutRoomWithGemini(
   existingTreasures: TreasureRecord[],
   inFlightTreasures: InFlightTreasureSummary[] = []
 ): Promise<ScoutResult> {
-  const { ai, models } = requireAiContext();
+  const { ai, models } = await requireAiContext();
   const scoutSchema = Schema.object({
     properties: {
       roomSummary: Schema.string(),
@@ -366,7 +367,7 @@ export async function researchStoryWithGemini(params: {
   workingTitle: string;
   preliminarySummary: string;
 }): Promise<HistorianResearchResult> {
-  const { ai, models } = requireAiContext();
+  const { ai, models } = await requireAiContext();
   const historianSchema = Schema.object({
     properties: {
       title: Schema.string(),

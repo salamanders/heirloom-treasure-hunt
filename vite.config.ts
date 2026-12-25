@@ -7,6 +7,31 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 5173,
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'firebase-firestore',
+              test: /node_modules[\\/].*(?:@firebase\+firestore|firebase[\\/]firestore)/,
+              priority: 20,
+            },
+            {
+              name: 'firebase-sdk',
+              test: /node_modules[\\/].*(?:@firebase\+(?:auth|storage|functions|remote-config|app-check|app|component|logger|util|installations)|firebase[\\/](?:auth|storage|functions|remote-config|app-check|app))/,
+              priority: 15,
+            },
+            {
+              name: 'react-vendor',
+              test: /node_modules[\\/](?:react|react-dom|scheduler)/,
+              priority: 10,
+            },
+          ],
+        },
+      },
+    },
+  },
   test: {
     environment: 'jsdom',
     globals: true,

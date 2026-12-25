@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   computeCoverCropRect,
   computePointerArrowEndpoints,
@@ -8,6 +8,7 @@ import {
   LocalPatchTracker,
   MIN_VISUAL_DETAIL_SCORE,
   MultiPatchTracker,
+  OnDeviceSceneEmbedder,
   RollingGrayBreadcrumbBuffer,
   computeVisualDetailScore,
 } from '../vision/onDeviceVision';
@@ -311,5 +312,26 @@ describe('On-device visual detail gate and local 2D patch tracker', () => {
     expect(recovered.lostAll).toBe(false);
     expect(recovered.boxes).toHaveLength(1);
     expect(recovered.boxes[0].confidence).toBeGreaterThanOrEqual(0.5);
+  });
+
+  it('closes a late-resolving ImageEmbedder if close() is called while init() is pending', async () => {
+    const closeSpy = vi.fn();
+    let resolveLoader!: (inst: { embed: () => { embeddings: [] }; close: () => void }) => void;
+
+    const embedder = new OnDeviceSceneEmbedder({
+      timeoutMs: 5_000,
+      createEmbedder: () =>
+        new Promise((resolve) => {
+          resolveLoader = resolve;
+        }),
+    });
+
+    const initPromise = embedder.init();
+    embedder.close();
+
+    resolveLoader({ embed: () => ({ embeddings: [] }), close: closeSpy });
+    const ready = await initPromise;
+    expect(ready).toBe(false);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
   });
 });

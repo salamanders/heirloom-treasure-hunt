@@ -1,9 +1,5 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app';
-import {
-  AgentPlatformBackend,
-  getAI,
-  type AI,
-} from 'firebase/ai';
+import type { AI } from 'firebase/ai';
 import {
   initializeAppCheck,
   ReCaptchaEnterpriseProvider,
@@ -73,7 +69,6 @@ export interface LiveFirebaseServices {
   db: Firestore;
   storage: FirebaseStorage;
   functions: Functions;
-  ai: AI;
   remoteConfig: RemoteConfig;
   appCheckInitialized: boolean;
 }
@@ -111,6 +106,7 @@ export function resolveFirebaseAuthDomain(
 }
 
 let cachedServices: LiveFirebaseServices | null = null;
+let cachedAiPromise: Promise<AI> | null = null;
 let cachedModelNames: FirebaseModelNames = { ...DEFAULT_MODEL_NAMES };
 
 export function getLiveFirebaseServices(): LiveFirebaseServices | null {
@@ -156,8 +152,6 @@ export function getLiveFirebaseServices(): LiveFirebaseServices | null {
   const storage = getStorage(app);
   const region = (import.meta.env.VITE_FUNCTIONS_REGION as string | undefined) || 'us-central1';
   const functions = getFunctions(app, region);
-  // Uses AgentPlatformBackend (billed directly to the project's Blaze plan, global endpoint).
-  const ai = getAI(app, { backend: new AgentPlatformBackend() });
 
   const remoteConfig = getRemoteConfig(app);
   remoteConfig.defaultConfig = {
@@ -175,7 +169,6 @@ export function getLiveFirebaseServices(): LiveFirebaseServices | null {
     db,
     storage,
     functions,
-    ai,
     remoteConfig,
     appCheckInitialized,
   };
@@ -196,6 +189,22 @@ export function getLiveFirebaseServices(): LiveFirebaseServices | null {
     });
 
   return cachedServices;
+}
+
+/**
+ * Lazily loads `firebase/ai` on first AI call so the initial sign-in/list bundle stays small.
+ */
+export async function getLiveAiService(): Promise<AI | null> {
+  const services = getLiveFirebaseServices();
+  if (!services) {
+    return null;
+  }
+  if (!cachedAiPromise) {
+    cachedAiPromise = import('firebase/ai').then(({ AgentPlatformBackend, getAI }) =>
+      getAI(services.app, { backend: new AgentPlatformBackend() })
+    );
+  }
+  return cachedAiPromise;
 }
 
 export function getActiveModelNames(): FirebaseModelNames {

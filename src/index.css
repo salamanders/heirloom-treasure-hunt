@@ -159,6 +159,26 @@ p, li {
   padding: 0;
 }
 
+.spa-view-active {
+  display: contents;
+}
+
+.spa-view-hidden {
+  content-visibility: hidden;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  inline-size: 0;
+  block-size: 0;
+  overflow: hidden;
+}
+
+@supports not (content-visibility: hidden) {
+  .spa-view-hidden {
+    display: none;
+  }
+}
+
 /* Buttons — zero icons, generous 64px minimum touch height, plain literal labels */
 .btn {
   appearance: none;

@@ -1,4 +1,4 @@
-import { FilesetResolver, ImageEmbedder } from '@mediapipe/tasks-vision';
+import type { ImageEmbedder } from '@mediapipe/tasks-vision';
 import type { BoundingBox2D } from '../types/treasure';
 import { logClientWarn } from '../services/clientLogger';
 
@@ -62,6 +62,11 @@ export function computeVisualDetailScore(
   return Math.round((weightedSum / totalWeight) * 100) / 100;
 }
 
+export interface EmbedderLoaderDeps {
+  createEmbedder?: () => Promise<Pick<ImageEmbedder, 'embed' | 'close'>>;
+  timeoutMs?: number;
+}
+
 /**
  * Lazy singleton wrapper around MediaPipe ImageEmbedder (MobileNetV3-Small on CPU WASM).
  * Uses semantic embeddings to suppress duplicate Stage 1 cloud calls when handheld sway
@@ -69,10 +74,18 @@ export function computeVisualDetailScore(
  * Fails gracefully to null vectors so local perceptual hash fallback always works.
  */
 export class OnDeviceSceneEmbedder {
-  private embedder: ImageEmbedder | null = null;
+  private embedder: Pick<ImageEmbedder, 'embed' | 'close'> | null = null;
   private initPromise: Promise<boolean> | null = null;
   private failed = false;
+  private disposed = false;
   private warnedFallback = false;
+  private readonly customLoader?: EmbedderLoaderDeps['createEmbedder'];
+  private readonly timeoutMs: number;
+
+  constructor(deps?: EmbedderLoaderDeps) {
+    this.customLoader = deps?.createEmbedder;
+    this.timeoutMs = deps?.timeoutMs ?? EMBEDDER_INIT_TIMEOUT_MS;
+  }
 
   private warnOnce(reason: string): void {
     if (this.warnedFallback) return;
@@ -81,39 +94,71 @@ export class OnDeviceSceneEmbedder {
   }
 
   async init(): Promise<boolean> {
+    if (this.disposed) return false;
     if (this.embedder) return true;
     if (this.failed) return false;
     if (this.initPromise) return this.initPromise;
 
     this.initPromise = (async () => {
       let timeoutId: ReturnType<typeof setTimeout> | undefined;
+      let settledByTimeout = false;
       try {
         const loadTask = (async () => {
-          const vision = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_BASE);
-          return ImageEmbedder.createFromOptions(vision, {
-            baseOptions: {
-              modelAssetPath: MOBILENET_EMBEDDER_MODEL_URL,
-              delegate: 'CPU',
-            },
-            runningMode: 'IMAGE',
-            l2Normalize: true,
-          });
+          const created = this.customLoader
+            ? await this.customLoader()
+            : await (async () => {
+                const { FilesetResolver, ImageEmbedder: MediaPipeImageEmbedder } =
+                  await import('@mediapipe/tasks-vision');
+                const vision = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_BASE);
+                return MediaPipeImageEmbedder.createFromOptions(vision, {
+                  baseOptions: {
+                    modelAssetPath: MOBILENET_EMBEDDER_MODEL_URL,
+                    delegate: 'CPU',
+                  },
+                  runningMode: 'IMAGE',
+                  l2Normalize: true,
+                });
+              })();
+          if (this.disposed || settledByTimeout) {
+            try {
+              created.close();
+            } catch {
+              // ignore close errors on late/disposed instance
+            }
+            return null;
+          }
+          return created;
         })();
+        // Prevent unhandled rejection if loadTask fails after timeout won the race.
+        loadTask.catch(() => {});
 
         const timeoutTask = new Promise<never>((_, reject) => {
-          timeoutId = setTimeout(
-            () => reject(new Error(`MediaPipe embedder init timed out after ${EMBEDDER_INIT_TIMEOUT_MS}ms`)),
-            EMBEDDER_INIT_TIMEOUT_MS
-          );
+          timeoutId = setTimeout(() => {
+            settledByTimeout = true;
+            reject(new Error(`MediaPipe embedder init timed out after ${this.timeoutMs}ms`));
+          }, this.timeoutMs);
         });
 
-        this.embedder = await Promise.race([loadTask, timeoutTask]);
+        const instance = await Promise.race([loadTask, timeoutTask]);
+        if (!instance || this.disposed) {
+          if (instance) {
+            try {
+              instance.close();
+            } catch {
+              // ignore
+            }
+          }
+          return false;
+        }
+        this.embedder = instance;
         return true;
       } catch (err) {
         this.failed = true;
-        this.warnOnce(
-          err instanceof Error ? err.message : 'Could not load on-device MediaPipe embedder'
-        );
+        if (!this.disposed) {
+          this.warnOnce(
+            err instanceof Error ? err.message : 'Could not load on-device MediaPipe embedder'
+          );
+        }
         return false;
       } finally {
         if (timeoutId !== undefined) {
@@ -126,7 +171,7 @@ export class OnDeviceSceneEmbedder {
   }
 
   embedCanvas(canvas: HTMLCanvasElement): Float32Array | null {
-    if (!this.embedder) return null;
+    if (!this.embedder || this.disposed) return null;
     try {
       const result = this.embedder.embed(canvas);
       const vector = result.embeddings?.[0]?.floatEmbedding;
@@ -157,6 +202,7 @@ export class OnDeviceSceneEmbedder {
   }
 
   close(): void {
+    this.disposed = true;
     try {
       this.embedder?.close();
     } catch {

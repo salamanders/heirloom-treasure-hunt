@@ -1,11 +1,24 @@
 import type { BoundingBox2D, ScoutCandidate } from '../types/treasure';
 
 export interface BufferedFrame {
-  dataUrl: string;
+  dataUrl?: string;
+  getDataUrl?: () => string;
   sharpnessScore: number;
   capturedAtMs: number;
   smallGray: Uint8Array;
   gray64?: Uint8Array;
+}
+
+export function materializeFrameDataUrl(frame: BufferedFrame): string {
+  if (frame.dataUrl) {
+    return frame.dataUrl;
+  }
+  if (frame.getDataUrl) {
+    const encoded = frame.getDataUrl();
+    frame.dataUrl = encoded;
+    return encoded;
+  }
+  return '';
 }
 
 export interface CandidateSelectionDecision {
@@ -449,13 +462,14 @@ export function classifyCandidateSelection(
 }
 
 /**
- * Extracts a padded JPEG crop from a canvas using Gemini normalized [ymin, xmin, ymax, xmax] (0..1000) coordinates.
+ * Extracts a padded JPEG crop from a canvas using Gemini normalized [ymin, xmin, ymax, xmax] (0..1000) coordinates,
+ * along with its real computed Laplacian sharpness score.
  */
-export function cropNormalizedBoxToDataUrl(
+export function cropNormalizedBoxWithSharpness(
   sourceCanvas: HTMLCanvasElement,
   box: BoundingBox2D,
   paddingRatio: number = 0.14
-): string {
+): { dataUrl: string; sharpness: number } {
   const [ymin, xmin, ymax, xmax] = box;
   const sw = sourceCanvas.width;
   const sh = sourceCanvas.height;
@@ -482,10 +496,29 @@ export function cropNormalizedBoxToDataUrl(
   cropCanvas.height = Math.max(1, Math.round(ch * scale));
 
   const ctx = cropCanvas.getContext('2d');
-  if (!ctx) return '';
+  if (!ctx) return { dataUrl: '', sharpness: 0 };
   ctx.fillStyle = '#F7F3EB';
   ctx.fillRect(0, 0, cropCanvas.width, cropCanvas.height);
   ctx.drawImage(sourceCanvas, sx, sy, cw, ch, 0, 0, cropCanvas.width, cropCanvas.height);
 
-  return cropCanvas.toDataURL('image/jpeg', 0.88);
+  let sharpness = 0;
+  try {
+    const imgData = ctx.getImageData(0, 0, cropCanvas.width, cropCanvas.height);
+    sharpness = computeLaplacianSharpness(imgData.data, cropCanvas.width, cropCanvas.height);
+  } catch {
+    sharpness = 0;
+  }
+
+  return { dataUrl: cropCanvas.toDataURL('image/jpeg', 0.88), sharpness };
+}
+
+/**
+ * Extracts a padded JPEG crop from a canvas using Gemini normalized [ymin, xmin, ymax, xmax] (0..1000) coordinates.
+ */
+export function cropNormalizedBoxToDataUrl(
+  sourceCanvas: HTMLCanvasElement,
+  box: BoundingBox2D,
+  paddingRatio: number = 0.14
+): string {
+  return cropNormalizedBoxWithSharpness(sourceCanvas, box, paddingRatio).dataUrl;
 }

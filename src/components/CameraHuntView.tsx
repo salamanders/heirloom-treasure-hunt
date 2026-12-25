@@ -17,9 +17,10 @@ import {
   computeLaplacianSharpness,
   computePointerArrowEndpoints,
   computeScenePerceptualHash,
-  cropNormalizedBoxToDataUrl,
+  cropNormalizedBoxWithSharpness,
   extractSmallGrayscale,
   getBoxAreaRatio,
+  materializeFrameDataUrl,
   sampleSourceCropToGray,
   sceneHashDistance,
 } from '../vision/frameAnalyzer';
@@ -47,6 +48,7 @@ import {
 } from '../services/houseService';
 import { getActiveModelNames } from '../services/firebase';
 import { logClientError, logClientWarn } from '../services/clientLogger';
+import { toPlainEnglishError } from '../services/plainErrors';
 import {
   isCameraStartReady,
   isTransientCameraStartError,
@@ -55,7 +57,7 @@ import {
 import { BottomActionBar } from './BottomActionBar';
 import { MultiItemCropPicker } from './MultiItemCropPicker';
 
-const MIN_GUIDANCE_DWELL_MS = 6_000;
+const MIN_GUIDANCE_DWELL_MS = 8_000;
 const MIN_GUIDE_BOX_LOCK_MS = 750;
 const MIN_LEAN_IN_AFTER_TAG_MS = 1_100;
 const SCOUT_COOLDOWN_MS = 1_500;
@@ -65,6 +67,7 @@ const TRACKER_GRID_SIZE = 64;
 const TRACKER_WHIP_PAN_DELTA = 32;
 const MIN_SCOUT_SHARPNESS = 20;
 const MIN_CLOSEUP_SHARPNESS = 40;
+const PROXIMITY_RECHECK_STALE_MS = 5 * 60 * 1000;
 const INITIAL_GUIDE_HEADING = 'Looking Around the Room';
 const INITIAL_GUIDE_TEXT =
   'Point your camera steadily at a wall, shelf, or piece of furniture to tag interesting old items while you explore.';
@@ -76,6 +79,7 @@ interface CameraHuntViewProps {
   researchQueue: BackgroundResearchQueue;
   latestCompletedFind: CompletedFindSummary | null;
   backgroundError: string | null;
+  isActive?: boolean;
   onClearBackgroundError: () => void;
   onViewLeaderboard: () => void;
   onOpenInvite: () => void;
@@ -251,10 +255,13 @@ export function CameraHuntView({
   researchQueue,
   latestCompletedFind,
   backgroundError,
+  isActive = true,
   onClearBackgroundError,
   onViewLeaderboard,
   onOpenInvite,
 }: CameraHuntViewProps) {
+  const isActiveRef = useRef<boolean>(isActive);
+  isActiveRef.current = isActive;
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const embedderRef = useRef<OnDeviceSceneEmbedder | null>(null);
@@ -262,6 +269,11 @@ export function CameraHuntView({
   const breadcrumbsRef = useRef(new RollingGrayBreadcrumbBuffer(28));
   const burstBufferRef = useRef(new RollingSharpFrameBuffer(6));
   const restDetectorRef = useRef(new RestingPhoneDetector(90_000, 2.6));
+  const scoreCanvas320Ref = useRef<HTMLCanvasElement | null>(null);
+  const bestCanvas960Ref = useRef<HTMLCanvasElement | null>(null);
+  const scoutCanvas512Ref = useRef<HTMLCanvasElement | null>(null);
+  const inFlightCropCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cleanCaptureCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const lastGrayRef = useRef<Uint8Array | null>(null);
   const lastTrackerGrayRef = useRef<Uint8Array | null>(null);
@@ -280,6 +292,8 @@ export function CameraHuntView({
   const trackedCandidatesByIdRef = useRef<Map<string, ScoutCandidate>>(new Map());
   const activeTagRef = useRef<ActiveTagSession | null>(null);
   const lastAnnouncedFindIdRef = useRef<string | null>(null);
+  const lastProximityAllowedAtRef = useRef<number>(0);
+  const recheckProximityRef = useRef<(() => void) | null>(null);
 
   const lastAccelMagRef = useRef<number | null>(null);
   const latestAccelDeltaRef = useRef<number>(0);
@@ -473,6 +487,109 @@ export function CameraHuntView({
     );
   }, [getVisibleVideoCrop]);
 
+  // Fast sharpness + perceptual-gray probe reusing ONE persistent 320px canvas.
+  const sampleSharpness320 = useCallback((): {
+    sharpness: number;
+    smallGray: Uint8Array;
+  } | null => {
+    const visible = getVisibleVideoCrop();
+    if (!visible) return null;
+    const { video, crop, viewW, viewH } = visible;
+    const scale = 320 / Math.max(viewW, viewH, 1);
+    const w = Math.max(64, Math.round(viewW * scale));
+    const h = Math.max(64, Math.round(viewH * scale));
+    if (!scoreCanvas320Ref.current) {
+      scoreCanvas320Ref.current = document.createElement('canvas');
+    }
+    const c = scoreCanvas320Ref.current;
+    if (c.width !== w || c.height !== h) {
+      c.width = w;
+      c.height = h;
+    }
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(video, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, w, h);
+    let sharpness = 0;
+    try {
+      const imgData = ctx.getImageData(0, 0, w, h);
+      sharpness = computeLaplacianSharpness(imgData.data, w, h);
+    } catch {
+      sharpness = 0;
+    }
+    return {
+      sharpness,
+      smallGray: extractSmallGrayscale(c),
+    };
+  }, [getVisibleVideoCrop]);
+
+  // Draws the visible object-fit: cover crop onto the dedicated 960px best-frame canvas ONLY when a new sharpest candidate arrives.
+  const drawBestFrame960 = useCallback((): HTMLCanvasElement | null => {
+    const visible = getVisibleVideoCrop();
+    if (!visible) return null;
+
+    const { video, crop, viewW, viewH } = visible;
+    const scale = 960 / Math.max(viewW, viewH, 1);
+    const targetW = Math.max(200, Math.round(viewW * scale));
+    const targetH = Math.max(200, Math.round(viewH * scale));
+    if (!bestCanvas960Ref.current) {
+      bestCanvas960Ref.current = document.createElement('canvas');
+    }
+    const c = bestCanvas960Ref.current;
+    if (c.width !== targetW || c.height !== targetH) {
+      c.width = targetW;
+      c.height = targetH;
+    }
+    const ctx = c.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(video, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, targetW, targetH);
+    return c;
+  }, [getVisibleVideoCrop]);
+
+  // Derives the compact 512px scout JPEG and a safe 960px crop snapshot from bestCanvas960Ref.
+  const buildScoutFrameAndCropFromBest = useCallback((): {
+    scoutFrameUrl: string;
+    cropSnapshot: HTMLCanvasElement | null;
+  } => {
+    const bestCanvas = bestCanvas960Ref.current;
+    if (!bestCanvas || bestCanvas.width === 0 || bestCanvas.height === 0) {
+      return { scoutFrameUrl: '', cropSnapshot: null };
+    }
+
+    const scale = 512 / Math.max(bestCanvas.width, bestCanvas.height, 1);
+    const sw = Math.max(160, Math.round(bestCanvas.width * scale));
+    const sh = Math.max(160, Math.round(bestCanvas.height * scale));
+    if (!scoutCanvas512Ref.current) {
+      scoutCanvas512Ref.current = document.createElement('canvas');
+    }
+    const scoutCanvas = scoutCanvas512Ref.current;
+    if (scoutCanvas.width !== sw || scoutCanvas.height !== sh) {
+      scoutCanvas.width = sw;
+      scoutCanvas.height = sh;
+    }
+    const scoutCtx = scoutCanvas.getContext('2d');
+    const scoutFrameUrl = scoutCtx
+      ? (() => {
+          scoutCtx.drawImage(bestCanvas, 0, 0, sw, sh);
+          return scoutCanvas.toDataURL('image/jpeg', 0.76);
+        })()
+      : '';
+
+    if (!inFlightCropCanvasRef.current) {
+      inFlightCropCanvasRef.current = document.createElement('canvas');
+    }
+    const cropCanvas = inFlightCropCanvasRef.current;
+    if (cropCanvas.width !== bestCanvas.width || cropCanvas.height !== bestCanvas.height) {
+      cropCanvas.width = bestCanvas.width;
+      cropCanvas.height = bestCanvas.height;
+    }
+    const cropCtx = cropCanvas.getContext('2d');
+    if (cropCtx) {
+      cropCtx.drawImage(bestCanvas, 0, 0);
+    }
+
+    return { scoutFrameUrl, cropSnapshot: cropCtx ? cropCanvas : null };
+  }, []);
+
   // Draws the visible object-fit: cover crop onto a new canvas without encoding or scoring.
   const captureViewportCanvas = useCallback(
     (maxDim: number = 960): HTMLCanvasElement | null => {
@@ -503,35 +620,44 @@ export function CameraHuntView({
     [getVisibleVideoCrop]
   );
 
-  // Captures a crisp 960px JPEG for saving & historian research.
+  // Captures a crisp 960px JPEG onto an isolated canvas so it never clobbers bestCanvas960Ref.
   const captureCleanFrame = useCallback((): {
     dataUrl: string;
     sharpness: number;
     smallGray: Uint8Array;
   } => {
-    const tempCanvas = captureViewportCanvas(960);
-    const ctx = tempCanvas?.getContext('2d');
-    if (!tempCanvas || !ctx) {
+    const visible = getVisibleVideoCrop();
+    const probe = sampleSharpness320();
+    if (!visible || !probe) {
       return { dataUrl: '', sharpness: 0, smallGray: new Uint8Array(0) };
     }
-
-    let clarity = 72;
-    try {
-      const imgData = ctx.getImageData(0, 0, tempCanvas.width, tempCanvas.height);
-      clarity = computeLaplacianSharpness(imgData.data, tempCanvas.width, tempCanvas.height);
-    } catch {
-      // default fallback
+    const { video, crop, viewW, viewH } = visible;
+    const scale = 960 / Math.max(viewW, viewH, 1);
+    const targetW = Math.max(200, Math.round(viewW * scale));
+    const targetH = Math.max(200, Math.round(viewH * scale));
+    if (!cleanCaptureCanvasRef.current) {
+      cleanCaptureCanvasRef.current = document.createElement('canvas');
     }
+    const c = cleanCaptureCanvasRef.current;
+    if (c.width !== targetW || c.height !== targetH) {
+      c.width = targetW;
+      c.height = targetH;
+    }
+    const ctx = c.getContext('2d');
+    if (!ctx) {
+      return { dataUrl: '', sharpness: 0, smallGray: new Uint8Array(0) };
+    }
+    ctx.drawImage(video, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, targetW, targetH);
     return {
-      dataUrl: tempCanvas.toDataURL('image/jpeg', 0.84),
-      sharpness: clarity,
-      smallGray: extractSmallGrayscale(tempCanvas),
+      dataUrl: c.toDataURL('image/jpeg', 0.84),
+      sharpness: probe.sharpness,
+      smallGray: probe.smallGray,
     };
-  }, [captureViewportCanvas]);
+  }, [getVisibleVideoCrop, sampleSharpness320]);
 
   const recoverToScoutingOnError = useCallback(
     (heading: string, err: unknown, fallbackMsg: string, resetStage: boolean = true) => {
-      const msg = err instanceof Error ? err.message : fallbackMsg;
+      const msg = toPlainEnglishError(err, fallbackMsg);
       setErrorBanner(msg);
       setGuidanceHeading(heading);
       setGuidanceText(msg);
@@ -598,6 +724,7 @@ export function CameraHuntView({
           scheduleRetry(30_000);
         } else {
           lastStatus = 'allowed';
+          lastProximityAllowedAtRef.current = Date.now();
           setProximityStatus('allowed');
           setErrorBanner(null);
           setStage((prev) => {
@@ -656,6 +783,10 @@ export function CameraHuntView({
       }
     };
 
+    recheckProximityRef.current = () => {
+      void runCheck();
+    };
+
     window.addEventListener('focus', handleRetryTrigger);
     window.addEventListener('online', handleRetryTrigger);
     document.addEventListener('visibilitychange', onVisibility);
@@ -663,12 +794,32 @@ export function CameraHuntView({
     void runCheck();
     return () => {
       active = false;
+      recheckProximityRef.current = null;
       clearRetry();
       window.removeEventListener('focus', handleRetryTrigger);
       window.removeEventListener('online', handleRetryTrigger);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [clearOverlayAndTracker, house.houseId, house.nickname, resetWatchdog]);
+
+  // Pause overlays and flush pending jobs while kept alive behind the leaderboard; re-check stale proximity on return.
+  useEffect(() => {
+    if (!isActive) {
+      clearOverlayAndTracker();
+      burstBufferRef.current.clear();
+      return;
+    }
+    if (
+      lastProximityAllowedAtRef.current > 0 &&
+      Date.now() - lastProximityAllowedAtRef.current > PROXIMITY_RECHECK_STALE_MS
+    ) {
+      recheckProximityRef.current?.();
+    }
+    const video = videoRef.current;
+    if (video?.paused && video.isConnected && proximityStatus === 'allowed') {
+      video.play().catch(() => {});
+    }
+  }, [clearOverlayAndTracker, isActive, proximityStatus]);
 
   const wakeAndResetScanStateAfterSleep = useCallback(() => {
     const now = Date.now();
@@ -1066,6 +1217,7 @@ export function CameraHuntView({
       if (
         disposed ||
         intentionalCameraStopRef.current ||
+        !isActiveRef.current ||
         document.visibilityState === 'hidden'
       ) {
         return;
@@ -1129,13 +1281,14 @@ export function CameraHuntView({
         const recentBuffered = burstBufferRef.current.getSharpest();
         const isFresh = Boolean(
           recentBuffered &&
-            recentBuffered.dataUrl &&
             now - recentBuffered.capturedAtMs <= 2_500
         );
+        const bufferedDataUrl =
+          isFresh && recentBuffered ? materializeFrameDataUrl(recentBuffered) : '';
         const liveGray = sampleGray64FromVideo();
         const clean = captureCleanFrame();
-        if (isFresh && recentBuffered && recentBuffered.sharpnessScore >= clean.sharpness) {
-          photoUrl = recentBuffered.dataUrl;
+        if (bufferedDataUrl && recentBuffered && recentBuffered.sharpnessScore >= clean.sharpness) {
+          photoUrl = bufferedDataUrl;
           photoSharpness = recentBuffered.sharpnessScore;
           photoCapturedAtMs = recentBuffered.capturedAtMs;
           smallGray = recentBuffered.smallGray;
@@ -1357,14 +1510,22 @@ export function CameraHuntView({
 
         const withCrops = result.items.map((item) => {
           let cropDataUrl = '';
+          let cropSharpness = 0;
           if (params.cropSnapshot) {
             try {
-              cropDataUrl = cropNormalizedBoxToDataUrl(params.cropSnapshot, item.box2d, 0.14);
+              const cropped = cropNormalizedBoxWithSharpness(
+                params.cropSnapshot,
+                item.box2d,
+                0.14
+              );
+              cropDataUrl = cropped.dataUrl;
+              cropSharpness = cropped.sharpness;
             } catch {
               cropDataUrl = '';
+              cropSharpness = 0;
             }
           }
-          return { ...item, cropDataUrl };
+          return { ...item, cropDataUrl, cropSharpness };
         });
 
         setScoutCandidates(withCrops);
@@ -1501,7 +1662,7 @@ export function CameraHuntView({
   // Real-time 140ms on-device 2D box tracker loop during guide-closer and tagged-live.
   // Keeps glowing tagged boxes and distant guide boxes stuck to targets and clears when turning away.
   useEffect(() => {
-    if (stage !== 'guide-closer' && stage !== 'tagged-live') {
+    if (!isActive || (stage !== 'guide-closer' && stage !== 'tagged-live')) {
       return;
     }
 
@@ -1608,6 +1769,7 @@ export function CameraHuntView({
   }, [
     clearOverlayAndTracker,
     clearScoutSceneMemory,
+    isActive,
     paintOverlayCanvas,
     sampleGray64FromVideo,
     stage,
@@ -1617,7 +1779,7 @@ export function CameraHuntView({
   // Stage 0 sampling loop (360ms): detail gate, MediaPipe semantic dedupe, breadcrumb recording,
   // automatic lean-in close-up attachment during tagged-live, 90s resting-phone sleep, and watchdog.
   useEffect(() => {
-    if (stage === 'outside-house-blocked' || stage === 'crop-picker') {
+    if (!isActive || stage === 'outside-house-blocked' || stage === 'crop-picker') {
       return;
     }
 
@@ -1693,13 +1855,20 @@ export function CameraHuntView({
 
         if (!tag.closeUpAdded && elapsed >= MIN_LEAN_IN_AFTER_TAG_MS) {
           if (delta < 20) {
-            const clean = captureCleanFrame();
-            if (clean.dataUrl && clean.sharpness >= MIN_CLOSEUP_SHARPNESS) {
+            const probe = sampleSharpness320();
+            if (probe && probe.sharpness >= MIN_CLOSEUP_SHARPNESS) {
+              const prevBest = burstBufferRef.current.getSharpest()?.sharpnessScore ?? -1;
+              if (probe.sharpness >= prevBest) {
+                drawBestFrame960();
+              }
               burstBufferRef.current.push({
-                dataUrl: clean.dataUrl,
-                sharpnessScore: clean.sharpness,
+                getDataUrl: () =>
+                  bestCanvas960Ref.current
+                    ? bestCanvas960Ref.current.toDataURL('image/jpeg', 0.84)
+                    : '',
+                sharpnessScore: probe.sharpness,
                 capturedAtMs: now,
-                smallGray: clean.smallGray,
+                smallGray: probe.smallGray,
                 gray64,
               });
             }
@@ -1723,11 +1892,13 @@ export function CameraHuntView({
                 : hashDist >= 5;
 
               if (movedCloser) {
+                const bestDataUrl = materializeFrameDataUrl(best);
+                if (!bestDataUrl) return;
                 tag.closeUpAdded = true;
                 burstBufferRef.current.clear();
 
                 const detailPhoto = {
-                  dataUrl: best.dataUrl,
+                  dataUrl: bestDataUrl,
                   sharpness: best.sharpnessScore,
                   isDetail: true,
                 };
@@ -1758,7 +1929,7 @@ export function CameraHuntView({
                 liveOverlayBoxesRef.current = updatedOverlays;
                 paintOverlayCanvas(updatedOverlays, false);
 
-                guidanceLockedUntilRef.current = now + 4_500;
+                guidanceLockedUntilRef.current = now + MIN_GUIDANCE_DWELL_MS;
                 setGuidanceHeading(`Close-Up Added: ${tag.candidate.label}`);
                 setGuidanceText(
                   'Got that closer detail picture. Point your camera at the next item whenever you are ready.'
@@ -1844,16 +2015,22 @@ export function CameraHuntView({
         }
       }
 
-      // Relaxed handheld steadiness gate: buffer sharp frames during normal hand sway;
-      // clear only during active panning.
+      // Relaxed handheld steadiness gate: score on 320px and draw bestCanvas960Ref only on sharpness improvements.
       if (delta < 22) {
-        const clean = captureCleanFrame();
-        if (clean.dataUrl && clean.sharpness >= MIN_SCOUT_SHARPNESS) {
+        const probe = sampleSharpness320();
+        if (probe && probe.sharpness >= MIN_SCOUT_SHARPNESS) {
+          const prevBest = burstBufferRef.current.getSharpest()?.sharpnessScore ?? -1;
+          if (probe.sharpness >= prevBest) {
+            drawBestFrame960();
+          }
           burstBufferRef.current.push({
-            dataUrl: clean.dataUrl,
-            sharpnessScore: clean.sharpness,
+            getDataUrl: () =>
+              bestCanvas960Ref.current
+                ? bestCanvas960Ref.current.toDataURL('image/jpeg', 0.84)
+                : '',
+            sharpnessScore: probe.sharpness,
             capturedAtMs: now,
-            smallGray: clean.smallGray,
+            smallGray: probe.smallGray,
             gray64,
           });
         }
@@ -1908,13 +2085,11 @@ export function CameraHuntView({
         }
 
         if (isNewScene || shouldRetryEmptyScout) {
-          // Upload a compact 512px JPEG (~30 KB) for the ~1.2–1.5s Helium live pass
-          // while preserving best.dataUrl (960px) locally for background research & saving.
-          const scoutCanvas = captureViewportCanvas(512);
-          const scoutFrameUrl = scoutCanvas
-            ? scoutCanvas.toDataURL('image/jpeg', 0.76)
-            : best.dataUrl;
-          const cropSnapshot = captureViewportCanvas(960);
+          // Encode JPEG ONCE from bestCanvas960Ref and derive both 512px scout JPEG and 960px crop snapshot from it.
+          const fullFrameUrl = materializeFrameDataUrl(best);
+          if (!fullFrameUrl) return;
+          const { scoutFrameUrl: derivedScout, cropSnapshot } = buildScoutFrameAndCropFromBest();
+          const scoutFrameUrl = derivedScout || fullFrameUrl;
 
           lastScoutHashRef.current = hash;
           lastScoutEmbeddingRef.current = embedding;
@@ -1923,7 +2098,7 @@ export function CameraHuntView({
 
           void runScoutPass({
             scoutFrameUrl,
-            fullFrameUrl: best.dataUrl,
+            fullFrameUrl,
             frameSharpness: best.sharpnessScore,
             frameCapturedAtMs: best.capturedAtMs,
             smallGray: best.smallGray,
@@ -1937,16 +2112,19 @@ export function CameraHuntView({
 
     return () => window.clearInterval(timer);
   }, [
-    captureCleanFrame,
+    buildScoutFrameAndCropFromBest,
     captureViewportCanvas,
     clearOverlayAndTracker,
     clearScoutSceneMemory,
+    drawBestFrame960,
     house,
+    isActive,
     paintOverlayCanvas,
     researchQueue,
     resetWatchdog,
     runScoutPass,
     sampleGray64FromVideo,
+    sampleSharpness320,
     stage,
     user,
     wakeAndResetScanStateAfterSleep,
@@ -2069,7 +2247,7 @@ export function CameraHuntView({
                 tagCandidateAndKeepHunting(
                   candidate,
                   candidate.cropDataUrl
-                    ? { dataUrl: candidate.cropDataUrl, sharpness: 56 }
+                    ? { dataUrl: candidate.cropDataUrl, sharpness: candidate.cropSharpness ?? 0 }
                     : undefined
                 );
               }}

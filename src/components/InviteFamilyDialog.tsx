@@ -6,6 +6,7 @@ import {
   requestBrowserCoordinates,
 } from '../services/houseService';
 import { logClientError } from '../services/clientLogger';
+import { toPlainEnglishError } from '../services/plainErrors';
 
 interface InviteFamilyDialogProps {
   open: boolean;
@@ -61,9 +62,7 @@ export function InviteFamilyDialog({
         if (!active) return;
         logClientError('fetchHouseInviteCode', err, { houseId: house.houseId });
         setCodeError(
-          err instanceof Error
-            ? err.message
-            : 'Could not load the six-digit house code right now.'
+          toPlainEnglishError(err, 'Could not load the six-digit house code right now.')
         );
       } finally {
         if (active) setLoadingCode(false);
@@ -109,9 +108,10 @@ export function InviteFamilyDialog({
     } catch (err) {
       logClientError('mergeFamilyHouses', err, { houseId: house.houseId });
       setMergeError(
-        err instanceof Error
-          ? err.message
-          : 'Could not combine those two houses. Check both six-digit codes and try again.'
+        toPlainEnglishError(
+          err,
+          'Could not combine those two houses. Check both six-digit codes and try again.'
+        )
       );
     } finally {
       setMergeBusy(false);

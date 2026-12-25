@@ -6,7 +6,6 @@ import type {
   InFlightTreasureSummary,
   UserProfile,
 } from '../types/treasure';
-import { researchStoryWithGemini } from './aiCascade';
 import { logClientError } from './clientLogger';
 import { getActiveModelNames } from './firebase';
 import {
@@ -128,7 +127,12 @@ export class BackgroundResearchQueue {
     this.recentDedupeGraceMs = deps.recentDedupeGraceMs ?? 6_000;
     this.closerWaitMs = Math.max(0, deps.closerWaitMs ?? 0);
     this.now = deps.now ?? (() => Date.now());
-    this.researchFn = deps.researchFn ?? researchStoryWithGemini;
+    this.researchFn =
+      deps.researchFn ??
+      (async (params) => {
+        const { researchStoryWithGemini } = await import('./aiCascade');
+        return researchStoryWithGemini(params);
+      });
     this.checkQuotaFn = deps.checkQuotaFn;
     this.getCoordsFn = deps.getCoordsFn ?? requestBrowserCoordinates;
     this.saveFn = deps.saveFn ?? saveOrMergeHouseTreasure;

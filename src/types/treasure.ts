@@ -11,6 +11,7 @@ export interface ScoutCandidate {
   interestReason: string;
   box2d: BoundingBox2D; // Normalized 0..1000 coordinates from Gemini
   cropDataUrl?: string;
+  cropSharpness?: number;
   matchedExistingTreasureId?: string | null;
   visualSummary?: string;
   preliminarySummary?: string;

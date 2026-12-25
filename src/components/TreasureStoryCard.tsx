@@ -7,6 +7,7 @@ import {
   sanitizeGroundingSources,
 } from '../services/treasureMerge';
 import { logClientError } from '../services/clientLogger';
+import { toPlainEnglishError } from '../services/plainErrors';
 import { BottomActionBar, type BottomAction } from './BottomActionBar';
 
 interface TreasureStoryCardProps {
@@ -72,9 +73,7 @@ export function TreasureStoryCard({
     } catch (err) {
       logClientError('removeHouseTreasure', err, { treasureId: treasure.id });
       setRemoveError(
-        err instanceof Error
-          ? err.message
-          : 'Could not remove this item right now. Please try again.'
+        toPlainEnglishError(err, 'Could not remove this item right now. Please try again.')
       );
     } finally {
       setRemoving(false);

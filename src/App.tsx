@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import type {
   AppScreen,
   CompletedFindSummary,
@@ -24,10 +24,18 @@ import { removeTreasureFromList } from './services/treasureMerge';
 import { BackgroundResearchQueue } from './services/backgroundResearch';
 import { WelcomeAuthScreen } from './components/WelcomeAuthScreen';
 import { HouseGateScreen } from './components/HouseGateScreen';
-import { InviteFamilyDialog } from './components/InviteFamilyDialog';
-import { CameraHuntView } from './components/CameraHuntView';
-import { HouseLeaderboardView } from './components/HouseLeaderboardView';
 import { logClientError } from './services/clientLogger';
+import { toPlainEnglishError } from './services/plainErrors';
+
+const CameraHuntView = lazy(() =>
+  import('./components/CameraHuntView').then((m) => ({ default: m.CameraHuntView }))
+);
+const HouseLeaderboardView = lazy(() =>
+  import('./components/HouseLeaderboardView').then((m) => ({ default: m.HouseLeaderboardView }))
+);
+const InviteFamilyDialog = lazy(() =>
+  import('./components/InviteFamilyDialog').then((m) => ({ default: m.InviteFamilyDialog }))
+);
 
 const SCREEN_TITLES: Record<AppScreen, string> = {
   welcome: 'Welcome | Family Heirloom Treasure Hunt',
@@ -59,8 +67,7 @@ export function App() {
         setLatestCompletedFind(completedFind);
       },
       onJobError: ({ workingTitle, error }) => {
-        const detail =
-          error instanceof Error ? error.message : 'Please try pointing at it again.';
+        const detail = toPlainEnglishError(error, 'Please try pointing at it again.');
         setBackgroundError(`Could not finish researching ${workingTitle}: ${detail}`);
       },
     });
@@ -116,7 +123,7 @@ export function App() {
       .catch((err) => {
         logClientError('google_redirect_result', err);
         if (!active) return;
-        setErrorMessage(err instanceof Error ? err.message : 'Sign-in could not finish.');
+        setErrorMessage(toPlainEnglishError(err, 'Sign-in could not finish.'));
       })
       .finally(() => {
         if (active) setBusy(false);
@@ -184,7 +191,7 @@ export function App() {
       }
     } catch (err) {
       logClientError('google_sign_in', err);
-      setErrorMessage(err instanceof Error ? err.message : 'Sign-in could not finish.');
+      setErrorMessage(toPlainEnglishError(err, 'Sign-in could not finish.'));
     } finally {
       if (!redirecting) {
         setBusy(false);
@@ -204,9 +211,10 @@ export function App() {
     } catch (err) {
       logClientError('join_house', err);
       setErrorMessage(
-        err instanceof Error
-          ? err.message
-          : 'Could not join that family house. Check the six numbers and your distance.'
+        toPlainEnglishError(
+          err,
+          'Could not join that family house. Check the six numbers and your distance.'
+        )
       );
     } finally {
       setBusy(false);
@@ -225,15 +233,14 @@ export function App() {
       setScreen('hunt');
     } catch (err) {
       logClientError('create_house', err);
-      setErrorMessage(
-        err instanceof Error ? err.message : 'Could not create the house right now.'
-      );
+      setErrorMessage(toPlainEnglishError(err, 'Could not create the house right now.'));
     } finally {
       setBusy(false);
     }
   }
 
   const isHuntScreen = screen === 'hunt' && Boolean(user && activeHouse);
+  const keepHuntMounted = Boolean(user && activeHouse && (screen === 'hunt' || screen === 'leaderboard'));
 
   return (
     <div className={isHuntScreen ? 'app-shell app-shell-hunt' : 'app-shell'}>
@@ -271,48 +278,68 @@ export function App() {
           />
         )}
 
-        {screen === 'hunt' && user && activeHouse && (
-          <CameraHuntView
-            user={user}
-            house={activeHouse}
-            treasures={treasures}
-            researchQueue={researchQueueRef.current!}
-            latestCompletedFind={latestCompletedFind}
-            backgroundError={backgroundError}
-            onClearBackgroundError={() => setBackgroundError(null)}
-            onViewLeaderboard={() => setScreen('leaderboard')}
-            onOpenInvite={() => setInviteOpen(true)}
-          />
-        )}
+        <Suspense
+          fallback={
+            <section>
+              <p style={{ margin: 0 }}>Loading...</p>
+            </section>
+          }
+        >
+          {keepHuntMounted && user && activeHouse && (
+            <div
+              className={isHuntScreen ? 'spa-view-active' : 'spa-view-hidden'}
+              aria-hidden={!isHuntScreen}
+              inert={!isHuntScreen}
+            >
+              <CameraHuntView
+                key={activeHouse.houseId}
+                user={user}
+                house={activeHouse}
+                treasures={treasures}
+                researchQueue={researchQueueRef.current!}
+                latestCompletedFind={latestCompletedFind}
+                backgroundError={backgroundError}
+                isActive={isHuntScreen}
+                onClearBackgroundError={() => setBackgroundError(null)}
+                onViewLeaderboard={() => setScreen('leaderboard')}
+                onOpenInvite={() => setInviteOpen(true)}
+              />
+            </div>
+          )}
 
-        {screen === 'leaderboard' && activeHouse && (
-          <HouseLeaderboardView
-            houseNickname={activeHouse.nickname}
-            treasures={treasures}
-            onRemoveTreasure={async (treasureId) => {
-              await removeHouseTreasure({
-                houseId: activeHouse.houseId,
-                treasureId,
-              });
-              researchQueueRef.current?.forgetTreasure(treasureId);
-              setTreasures((prev) => removeTreasureFromList(prev, treasureId));
-              setLatestCompletedFind((prev) => (prev?.id === treasureId ? null : prev));
-            }}
-            onLookAround={() => {
-              setErrorMessage(null);
-              setScreen('hunt');
-            }}
-            onOpenInvite={() => setInviteOpen(true)}
-          />
-        )}
+          {screen === 'leaderboard' && activeHouse && (
+            <HouseLeaderboardView
+              houseNickname={activeHouse.nickname}
+              treasures={treasures}
+              onRemoveTreasure={async (treasureId) => {
+                await removeHouseTreasure({
+                  houseId: activeHouse.houseId,
+                  treasureId,
+                });
+                researchQueueRef.current?.forgetTreasure(treasureId);
+                setTreasures((prev) => removeTreasureFromList(prev, treasureId));
+                setLatestCompletedFind((prev) => (prev?.id === treasureId ? null : prev));
+              }}
+              onLookAround={() => {
+                setErrorMessage(null);
+                setScreen('hunt');
+              }}
+              onOpenInvite={() => setInviteOpen(true)}
+            />
+          )}
+        </Suspense>
       </main>
 
-      <InviteFamilyDialog
-        open={inviteOpen}
-        house={activeHouse}
-        onClose={() => setInviteOpen(false)}
-        onHouseUpdated={setActiveHouse}
-      />
+      {inviteOpen && (
+        <Suspense fallback={null}>
+          <InviteFamilyDialog
+            open={inviteOpen}
+            house={activeHouse}
+            onClose={() => setInviteOpen(false)}
+            onHouseUpdated={setActiveHouse}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
