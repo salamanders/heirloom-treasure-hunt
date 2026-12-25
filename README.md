@@ -39,10 +39,11 @@ npm --prefix functions install && npm --prefix functions run build
 - **Firebase Project ID**: `vibe-coding-sandbox`
 - **Firebase Web App ID**: `1:518158985522:web:d0492ad6e4dfb25ee6cf2b` (`Heirloom Treasure Hunt`)
 - **Region**: `us-central1`
+- **App Check Site Key (public)**: `6LdTTFAuAAAAAOl-ex8Q4n8Oklev9zGEcctiauf-`
 - **Hosting URL**: https://vibe-coding-sandbox.web.app
 - **Deploy command**:
   ```bash
-  # Fetch public web config into .env.local (if missing), build, and deploy:
+  # Fetch public web config + App Check site key into .env.local (if missing), build, and deploy:
   npm run build
   npm --prefix functions run build
   npx -y firebase-tools@latest deploy --only firestore,storage,functions,hosting --project vibe-coding-sandbox --non-interactive
