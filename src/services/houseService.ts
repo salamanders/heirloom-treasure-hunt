@@ -1,6 +1,8 @@
 import {
-  signInWithPopup,
+  getRedirectResult,
   onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
 } from 'firebase/auth';
 import {
   collection,
@@ -101,6 +103,70 @@ function toUserProfile(fbUser: {
   };
 }
 
+const AUTH_REDIRECT_PENDING_KEY = 'heirloom_auth_redirect_ts';
+const AUTH_REDIRECT_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * Use same-tab `signInWithRedirect` on iOS, iPadOS (including desktop-UA iPad Safari),
+ * and mobile browsers whenever `authDomain` matches the current page hostname so no
+ * popup tab opens or auto-closes into an older Safari tab.
+ */
+export function shouldPreferRedirectSignIn(params: {
+  currentHostname: string;
+  authDomain: string;
+  userAgent: string;
+  maxTouchPoints?: number;
+}): boolean {
+  const host = params.currentHostname.trim().toLowerCase();
+  const authHost = params.authDomain.trim().toLowerCase();
+  if (!host || !authHost || host !== authHost) {
+    return false;
+  }
+
+  const ua = params.userAgent || '';
+  const isMobileUa = /(iPhone|iPad|iPod|Android|Mobile)/i.test(ua);
+  const isIPadDesktopMode = /Macintosh/i.test(ua) && (params.maxTouchPoints ?? 0) > 1;
+  return isMobileUa || isIPadDesktopMode;
+}
+
+export function markPendingAuthRedirect(nowMs: number = Date.now()): void {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(AUTH_REDIRECT_PENDING_KEY, String(nowMs));
+    }
+  } catch {
+    // Ignore storage errors in restricted browsing modes.
+  }
+}
+
+export function hasPendingAuthRedirect(nowMs: number = Date.now()): boolean {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) {
+      return false;
+    }
+    const raw = window.sessionStorage.getItem(AUTH_REDIRECT_PENDING_KEY);
+    if (!raw) return false;
+    const ts = Number(raw);
+    if (!Number.isFinite(ts) || nowMs - ts > AUTH_REDIRECT_TTL_MS) {
+      window.sessionStorage.removeItem(AUTH_REDIRECT_PENDING_KEY);
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearPendingAuthRedirect(): void {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.removeItem(AUTH_REDIRECT_PENDING_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted browsing modes.
+  }
+}
+
 export function subscribeToAuth(
   onUser: (user: UserProfile | null) => void
 ): () => void {
@@ -110,16 +176,70 @@ export function subscribeToAuth(
     return () => {};
   }
   return onAuthStateChanged(services.auth, (fbUser) => {
+    if (fbUser) {
+      clearPendingAuthRedirect();
+    }
     onUser(fbUser ? toUserProfile(fbUser) : null);
   });
 }
 
-export async function signInWithGoogle(): Promise<UserProfile> {
+export async function completePendingGoogleRedirect(): Promise<UserProfile | null> {
+  const services = getLiveFirebaseServices();
+  if (!services) {
+    clearPendingAuthRedirect();
+    return null;
+  }
+  try {
+    const result = await getRedirectResult(services.auth);
+    return result?.user ? toUserProfile(result.user) : null;
+  } finally {
+    clearPendingAuthRedirect();
+  }
+}
+
+/**
+ * Initiates Google Sign-In. Returns the signed-in UserProfile for desktop popup login,
+ * or `null` when navigating in the same tab via `signInWithRedirect` on mobile browsers.
+ */
+export async function signInWithGoogle(): Promise<UserProfile | null> {
   const services = requireFirebaseServices(
     'Firebase is not connected yet. Add your Firebase project keys in .env.local to sign in.'
   );
-  const result = await signInWithPopup(services.auth, services.googleProvider);
-  return toUserProfile(result.user);
+  const currentHostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  const userAgent = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const maxTouchPoints = typeof navigator !== 'undefined' ? navigator.maxTouchPoints : 0;
+
+  if (
+    shouldPreferRedirectSignIn({
+      currentHostname,
+      authDomain: services.authDomain,
+      userAgent,
+      maxTouchPoints,
+    })
+  ) {
+    markPendingAuthRedirect();
+    await signInWithRedirect(services.auth, services.googleProvider);
+    return null;
+  }
+
+  try {
+    const result = await signInWithPopup(services.auth, services.googleProvider);
+    return toUserProfile(result.user);
+  } catch (err) {
+    const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+    const isSameOriginAuth =
+      currentHostname.trim().toLowerCase() === services.authDomain.trim().toLowerCase();
+    if (
+      isSameOriginAuth &&
+      (code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment')
+    ) {
+      markPendingAuthRedirect();
+      await signInWithRedirect(services.auth, services.googleProvider);
+      return null;
+    }
+    throw err;
+  }
 }
 
 export async function getUserHouse(user: UserProfile): Promise<HouseMembership | null> {

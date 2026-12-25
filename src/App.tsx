@@ -6,8 +6,11 @@ import type {
   UserProfile,
 } from './types/treasure';
 import {
+  clearPendingAuthRedirect,
+  completePendingGoogleRedirect,
   createFamilyHouse,
   getUserHouse,
+  hasPendingAuthRedirect,
   joinFamilyHouse,
   requestBrowserCoordinates,
   signInWithGoogle,
@@ -36,16 +39,27 @@ export function App() {
   const [checkingHouse, setCheckingHouse] = useState(false);
   const [treasures, setTreasures] = useState<TreasureRecord[]>([]);
   const [inviteOpen, setInviteOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(() => hasPendingAuthRedirect());
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
     document.title = SCREEN_TITLES[screen];
   }, [screen]);
 
-  // Listen to live Firebase Auth and load the user's single family house.
+  // Listen to live Firebase Auth (including same-tab mobile redirect completion) and load the user's single family house.
   useEffect(() => {
     let active = true;
+
+    completePendingGoogleRedirect()
+      .catch((err) => {
+        logClientError('google_redirect_result', err);
+        if (!active) return;
+        setErrorMessage(err instanceof Error ? err.message : 'Sign-in could not finish.');
+      })
+      .finally(() => {
+        if (active) setBusy(false);
+      });
+
     const unsub = subscribeToAuth((fbUser) => {
       if (!active) return;
       if (!fbUser) {
@@ -56,6 +70,7 @@ export function App() {
         return;
       }
 
+      setBusy(false);
       setUser(fbUser);
       setCheckingHouse(true);
       getUserHouse(fbUser)
@@ -80,8 +95,17 @@ export function App() {
         });
     });
 
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted && active) {
+        clearPendingAuthRedirect();
+        setBusy(false);
+      }
+    };
+    window.addEventListener('pageshow', handlePageShow);
+
     return () => {
       active = false;
+      window.removeEventListener('pageshow', handlePageShow);
       unsub();
     };
   }, []);
@@ -98,13 +122,19 @@ export function App() {
   async function handleGoogleSignIn() {
     setBusy(true);
     setErrorMessage(null);
+    let redirecting = false;
     try {
-      await signInWithGoogle();
+      const signedInProfile = await signInWithGoogle();
+      if (!signedInProfile) {
+        redirecting = true;
+      }
     } catch (err) {
       logClientError('google_sign_in', err);
       setErrorMessage(err instanceof Error ? err.message : 'Sign-in could not finish.');
     } finally {
-      setBusy(false);
+      if (!redirecting) {
+        setBusy(false);
+      }
     }
   }
 

@@ -42,6 +42,12 @@ import {
 import { getActiveModelNames } from '../services/firebase';
 import { filterSharpPhotoSet } from '../services/treasureMerge';
 import { logClientError, logClientWarn } from '../services/clientLogger';
+import {
+  isCameraStartReady,
+  isTransientCameraStartError,
+  streamHasLiveVideoTrack,
+  type ProximityGateStatus,
+} from '../vision/cameraStartup';
 import { MultiItemCropPicker } from './MultiItemCropPicker';
 import { TreasureStoryCard } from './TreasureStoryCard';
 
@@ -323,6 +329,7 @@ export function CameraHuntView({
   const [frozenPhotoUrl, setFrozenPhotoUrl] = useState<string | null>(null);
   const [savedStory, setSavedStory] = useState<TreasureRecord | null>(null);
   const [proximityDistance, setProximityDistance] = useState<number | null>(null);
+  const [proximityStatus, setProximityStatus] = useState<ProximityGateStatus>('checking');
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const isSheetStage =
@@ -526,9 +533,10 @@ export function CameraHuntView({
     [resetWatchdog]
   );
 
-  // Check 150m house proximity once per house mount before allowing scanning or saving treasures.
+  // Check 150m house proximity once per house mount before allowing camera startup or saving treasures.
   useEffect(() => {
     let active = true;
+    setProximityStatus('checking');
     (async () => {
       try {
         const coords = await requestBrowserCoordinates();
@@ -536,6 +544,7 @@ export function CameraHuntView({
         if (!active) return;
         setProximityDistance(check.distanceMeters);
         if (!check.allowed) {
+          setProximityStatus('blocked');
           clearOverlayAndTracker();
           setStage('outside-house-blocked');
           setGuidanceHeading('Outside the Family House Area');
@@ -543,6 +552,7 @@ export function CameraHuntView({
             `You are about ${check.distanceMeters} meters from ${house.nickname}. Scanning new items only works within 150 meters of the house, so nobody can peek at a neighbor's things.`
           );
         } else {
+          setProximityStatus('allowed');
           setStage((prev) => {
             if (prev === 'outside-house-blocked') {
               setGuidanceHeading('Back Inside the Family House');
@@ -555,6 +565,7 @@ export function CameraHuntView({
         }
       } catch (err) {
         if (!active) return;
+        setProximityStatus('error');
         logClientError('scan_proximity_check', err, { houseId: house.houseId });
         setErrorBanner(
           err instanceof Error ? err.message : 'Could not verify distance from the house.'
@@ -566,69 +577,143 @@ export function CameraHuntView({
     };
   }, [clearOverlayAndTracker, house.houseId, house.nickname, resetWatchdog]);
 
-  // Manage live rear camera stream ONCE for the lifetime of CameraHuntView.
-  // Because <video> stays mounted across stage changes, srcObject is never lost.
+  // Manage live rear camera stream ONCE proximity is verified and the tab is foregrounded.
+  // Because <video> stays mounted across stage changes, srcObject is never dropped;
+  // also retries transient post-redirect focus hiccups and recovers when returning to the tab.
   useEffect(() => {
-    let cancelled = false;
-    let startupTimer: number | undefined;
-    setCameraError(null);
-
-    if (!navigator.mediaDevices?.getUserMedia) {
-      const err = new Error('navigator.mediaDevices.getUserMedia is unavailable');
-      logClientError('camera_api_missing', err);
-      setCameraError(
-        'We could not turn on your phone camera. Please open this page in Safari on iPhone or Chrome on Android.'
-      );
+    if (proximityStatus !== 'allowed') {
+      if (videoRef.current?.srcObject) {
+        (videoRef.current.srcObject as MediaStream).getTracks().forEach((t) => t.stop());
+        videoRef.current.srcObject = null;
+      }
       return;
     }
 
-    openRearCameraWithFallback()
-      .then((stream) => {
-        if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        const video = videoRef.current;
-        if (video) {
-          video.srcObject = stream;
-          video.play().catch((playErr) => {
-            logClientWarn('camera_video_play_rejected', 'video.play() rejected', {
-              message: playErr instanceof Error ? playErr.message : String(playErr),
-            });
-          });
-        }
+    let cancelled = false;
+    let startupTimer: number | undefined;
+    let retryTimer: number | undefined;
+    let starting = false;
 
-        startupTimer = window.setTimeout(() => {
-          const v = videoRef.current;
-          if (!v || v.readyState < 2 || v.videoWidth === 0) {
-            logClientWarn(
-              'camera_stream_stalled_startup',
-              'Video stream attached but has 0 dimensions after 4s',
-              { readyState: v?.readyState ?? -1 }
-            );
-          }
-        }, 4000);
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          logClientError('camera_open_failed', err);
-          setCameraError(
-            'We could not turn on your phone camera. Please allow camera access in your phone settings and reload this page.'
-          );
-        }
-      });
-
-    return () => {
-      cancelled = true;
+    const clearTimers = () => {
       if (startupTimer !== undefined) {
         window.clearTimeout(startupTimer);
+        startupTimer = undefined;
       }
+      if (retryTimer !== undefined) {
+        window.clearTimeout(retryTimer);
+        retryTimer = undefined;
+      }
+    };
+
+    const stopCurrentStream = () => {
       if (videoRef.current?.srcObject) {
         (videoRef.current.srcObject as MediaStream).getTracks().forEach((t) => t.stop());
         videoRef.current.srcObject = null;
       }
     };
-  }, []);
+
+    const startCamera = (allowTransientRetry: boolean) => {
+      if (cancelled || starting) return;
+      if (!isCameraStartReady({ proximityStatus, visibilityState: document.visibilityState })) {
+        return;
+      }
+
+      if (!navigator.mediaDevices?.getUserMedia) {
+        const err = new Error('navigator.mediaDevices.getUserMedia is unavailable');
+        logClientError('camera_api_missing', err);
+        setCameraError(
+          'We could not turn on your phone camera. Please open this page in Safari on iPhone or Chrome on Android.'
+        );
+        return;
+      }
+
+      starting = true;
+      clearTimers();
+
+      openRearCameraWithFallback()
+        .then((stream) => {
+          starting = false;
+          if (cancelled) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
+          }
+
+          stopCurrentStream();
+          setCameraError(null);
+          const video = videoRef.current;
+          if (video) {
+            video.srcObject = stream;
+            if (video.isConnected) {
+              video.play().catch((playErr) => {
+                const playName = playErr instanceof Error ? playErr.name : '';
+                if (playName !== 'AbortError') {
+                  logClientWarn('camera_video_play_rejected', 'video.play() rejected', {
+                    message: playErr instanceof Error ? playErr.message : String(playErr),
+                  });
+                }
+              });
+            }
+          }
+
+          for (const track of stream.getVideoTracks()) {
+            track.addEventListener('ended', () => {
+              if (!cancelled && isCameraStartReady({ proximityStatus, visibilityState: document.visibilityState })) {
+                startCamera(true);
+              }
+            });
+          }
+
+          startupTimer = window.setTimeout(() => {
+            const v = videoRef.current;
+            if (!cancelled && document.visibilityState === 'visible' && (!v || v.readyState < 2 || v.videoWidth === 0)) {
+              logClientWarn(
+                'camera_stream_stalled_startup',
+                'Video stream attached but has 0 dimensions after 4s',
+                { readyState: v?.readyState ?? -1 }
+              );
+            }
+          }, 4000);
+        })
+        .catch((err) => {
+          starting = false;
+          if (cancelled) return;
+
+          if (allowTransientRetry && isTransientCameraStartError(err)) {
+            retryTimer = window.setTimeout(() => {
+              if (!cancelled && isCameraStartReady({ proximityStatus, visibilityState: document.visibilityState })) {
+                startCamera(false);
+              }
+            }, 450);
+            return;
+          }
+
+          logClientError('camera_open_failed', err);
+          setCameraError(
+            'We could not turn on your phone camera. Please allow camera access in your phone settings and reload this page.'
+          );
+        });
+    };
+
+    const handleVisibilityChange = () => {
+      if (cancelled) return;
+      if (document.visibilityState === 'visible') {
+        const currentStream = videoRef.current?.srcObject as MediaStream | null;
+        if (!streamHasLiveVideoTrack(currentStream)) {
+          startCamera(true);
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    startCamera(true);
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      clearTimers();
+      stopCurrentStream();
+    };
+  }, [proximityStatus]);
 
   // Stage 3: Research while keeping the sharpest captured photo visible inside the viewfinder.
   const runResearchAndSave = useCallback(
@@ -1391,7 +1476,11 @@ export function CameraHuntView({
             playsInline
             muted
             autoPlay
-            onLoadedMetadata={() => {
+            onLoadedMetadata={(e) => {
+              const v = e.currentTarget;
+              if (v.paused) {
+                v.play().catch(() => {});
+              }
               if (liveOverlayBoxesRef.current.length > 0) {
                 paintOverlayCanvas(liveOverlayBoxesRef.current, true);
               }
