@@ -35,6 +35,7 @@ import {
   MIN_VISUAL_DETAIL_SCORE,
   MultiPatchTracker,
   OnDeviceSceneEmbedder,
+  RollingGrayBreadcrumbBuffer,
   computeVisualDetailScore,
 } from '../vision/onDeviceVision';
 import {
@@ -60,12 +61,15 @@ import { MultiItemCropPicker } from './MultiItemCropPicker';
 import { TreasureStoryCard } from './TreasureStoryCard';
 
 const MIN_GUIDANCE_DWELL_MS = 8_000;
-const AUTO_LOCK_BOX_PREVIEW_MS = 900;
+const MIN_GUIDE_BOX_LOCK_MS = 900;
+const SCOUT_COOLDOWN_MS = 2_000;
+const EMPTY_SCOUT_RETRY_MS = 6_500;
 const CLOSER_READ_HEADSTART_MS = 5_000;
 const CLOSER_AUTO_RESEARCH_MS = 16_000;
 const TRACKER_GRID_SIZE = 64;
-const MIN_SCOUT_SHARPNESS = 32;
-const MIN_CLOSEUP_SHARPNESS = 50;
+const TRACKER_WHIP_PAN_DELTA = 32;
+const MIN_SCOUT_SHARPNESS = 20;
+const MIN_CLOSEUP_SHARPNESS = 42;
 const INITIAL_GUIDE_HEADING = 'Looking Around the Room';
 const INITIAL_GUIDE_TEXT =
   'Point your camera steadily at a wall, shelf, or piece of furniture to look for interesting old items.';
@@ -233,10 +237,12 @@ export function CameraHuntView({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const embedderRef = useRef<OnDeviceSceneEmbedder | null>(null);
   const multiTrackerRef = useRef(new MultiPatchTracker(TRACKER_GRID_SIZE));
+  const breadcrumbsRef = useRef(new RollingGrayBreadcrumbBuffer(28));
   const burstBufferRef = useRef(new RollingSharpFrameBuffer(6));
   const restDetectorRef = useRef(new RestingPhoneDetector(90_000, 2.6));
 
   const lastGrayRef = useRef<Uint8Array | null>(null);
+  const lastTrackerGrayRef = useRef<Uint8Array | null>(null);
   const lastScoutHashRef = useRef<string>('');
   const lastScoutEmbeddingRef = useRef<Float32Array | null>(null);
   const lastScoutAtRef = useRef<number>(0);
@@ -244,6 +250,7 @@ export function CameraHuntView({
   const consecutiveEmptyScoutsRef = useRef<number>(0);
 
   const guidanceLockedUntilRef = useRef<number>(0);
+  const guideCloserStartedAtRef = useRef<number>(0);
   const pendingGuideResetRef = useRef<boolean>(false);
   const liveOverlayBoxesRef = useRef<OverlayBox[]>([]);
   const trackedCandidateRef = useRef<ScoutCandidate | null>(null);
@@ -383,17 +390,24 @@ export function CameraHuntView({
     }
   }, []);
 
+  const clearScoutSceneMemory = useCallback(() => {
+    lastScoutHashRef.current = '';
+    lastScoutEmbeddingRef.current = null;
+    lastScoutAtRef.current = 0;
+  }, []);
+
   const clearOverlayAndTracker = useCallback(() => {
     multiTrackerRef.current.clear();
+    lastTrackerGrayRef.current = null;
     liveOverlayBoxesRef.current = [];
     trackedCandidateRef.current = null;
     trackedCandidatesByIdRef.current.clear();
     paintOverlayCanvas([], false);
   }, [paintOverlayCanvas]);
 
-  // Clear overlays whenever we leave the live-guidance or pre-lock stages.
+  // Clear overlays whenever we leave the live-guidance or steady-inspection stages.
   useEffect(() => {
-    if (stage !== 'guide-closer' && stage !== 'guiding-closer' && stage !== 'locking-on') {
+    if (stage !== 'guide-closer' && stage !== 'guiding-closer' && stage !== 'inspecting') {
       paintOverlayCanvas([], false);
     }
   }, [paintOverlayCanvas, stage]);
@@ -554,20 +568,20 @@ export function CameraHuntView({
     restDetectorRef.current.reset(now);
     resetWatchdog();
     lastGrayRef.current = null;
+    lastTrackerGrayRef.current = null;
+    breadcrumbsRef.current.clear();
     burstBufferRef.current.clear();
 
     const currentStage = stageRef.current;
     if (
       currentStage === 'idle-resting' ||
-      currentStage === 'locking-on' ||
       currentStage === 'guide-closer'
     ) {
       flowTokenRef.current += 1;
       scoutInFlightRef.current = false;
       guidanceLockedUntilRef.current = 0;
       pendingGuideResetRef.current = false;
-      lastScoutHashRef.current = '';
-      lastScoutEmbeddingRef.current = null;
+      clearScoutSceneMemory();
       clearOverlayAndTracker();
       setStage('scouting');
       setGuidanceHeading(INITIAL_GUIDE_HEADING);
@@ -577,10 +591,9 @@ export function CameraHuntView({
         flowTokenRef.current += 1;
         scoutInFlightRef.current = false;
       }
-      lastScoutHashRef.current = '';
-      lastScoutEmbeddingRef.current = null;
+      clearScoutSceneMemory();
     }
-  }, [clearOverlayAndTracker, resetWatchdog]);
+  }, [clearOverlayAndTracker, clearScoutSceneMemory, resetWatchdog]);
 
   // Manage live rear camera stream ONCE proximity is verified and the tab is foregrounded.
   // Releases on screen lock/background and cleanly restarts on unlock or track interruption.
@@ -878,10 +891,11 @@ export function CameraHuntView({
       if (wasBackgroundedRef.current) return;
       wasBackgroundedRef.current = true;
       burstBufferRef.current.clear();
+      breadcrumbsRef.current.clear();
       lastGrayRef.current = null;
+      lastTrackerGrayRef.current = null;
       if (
         stageRef.current === 'scouting' ||
-        stageRef.current === 'locking-on' ||
         stageRef.current === 'guide-closer'
       ) {
         clearOverlayAndTracker();
@@ -1049,35 +1063,58 @@ export function CameraHuntView({
     async (
       candidate: ScoutCandidate,
       tokenOverride?: number,
-      initialFrame?: { dataUrl: string; sharpness: number }
+      initialFrame?: {
+        dataUrl: string;
+        sharpness: number;
+        capturedAtMs?: number;
+        gray64?: Uint8Array;
+        overlays?: OverlayBox[];
+      }
     ) => {
       const myToken = tokenOverride ?? ++flowTokenRef.current;
-      clearOverlayAndTracker();
+      multiTrackerRef.current.clear();
+      lastTrackerGrayRef.current = null;
+      trackedCandidateRef.current = null;
+      trackedCandidatesByIdRef.current.clear();
       setErrorBanner(null);
       setChosenCandidate(candidate);
 
       let firstUrl = initialFrame?.dataUrl || '';
       let firstSharpness = initialFrame?.sharpness ?? 0;
+      let firstCapturedAtMs = initialFrame?.capturedAtMs ?? Date.now();
+      let firstGray64: Uint8Array | null = initialFrame?.gray64 ?? null;
 
       if (!firstUrl) {
+        const now = Date.now();
         const recentBuffered = burstBufferRef.current.getSharpest();
         const isFreshBuffer = Boolean(
           recentBuffered &&
             recentBuffered.dataUrl &&
-            Date.now() - recentBuffered.capturedAtMs <= 3_000
+            now - recentBuffered.capturedAtMs <= 3_000
         );
+        const liveGray = sampleGray64FromVideo();
         const clean = captureCleanFrame();
         if (isFreshBuffer && recentBuffered && recentBuffered.sharpnessScore >= clean.sharpness) {
           firstUrl = recentBuffered.dataUrl;
           firstSharpness = recentBuffered.sharpnessScore;
+          firstCapturedAtMs = recentBuffered.capturedAtMs;
+          firstGray64 = recentBuffered.gray64 ?? liveGray;
         } else if (clean.dataUrl) {
           firstUrl = clean.dataUrl;
           firstSharpness = clean.sharpness;
+          firstCapturedAtMs = now;
+          firstGray64 = liveGray;
         } else if (candidate.cropDataUrl) {
           firstUrl = candidate.cropDataUrl;
           firstSharpness = 50;
+          firstCapturedAtMs = now;
+          firstGray64 = liveGray;
         }
       }
+
+      const inspectOverlays = initialFrame?.overlays ?? [];
+      liveOverlayBoxesRef.current = inspectOverlays;
+      paintOverlayCanvas(inspectOverlays, false);
 
       setFrozenPhotoUrl(firstUrl || null);
       setStage('inspecting');
@@ -1105,24 +1142,49 @@ export function CameraHuntView({
           burstBufferRef.current.clear();
 
           const liveGray = sampleGray64FromVideo();
-          const overlay: OverlayBox = {
-            box: guidance.targetBox2d,
+          const targetItem = {
+            id: 'closer_target',
             label: guidance.workingTitle,
             color: '#1B4D89',
+            box: guidance.targetBox2d,
+            isPrimary: true,
           };
-          liveOverlayBoxesRef.current = [overlay];
-          if (liveGray) {
-            multiTrackerRef.current.startAll(liveGray, [
-              {
-                id: 'closer_target',
+
+          if (firstGray64) {
+            const crumbs = breadcrumbsRef.current.getSince(firstCapturedAtMs);
+            if (liveGray) {
+              crumbs.push(liveGray);
+            }
+            const caughtUp = multiTrackerRef.current.startAndCatchUp(
+              firstGray64,
+              [targetItem],
+              crumbs
+            );
+            if (!caughtUp.lostAll && caughtUp.boxes.length > 0) {
+              const liveBox: OverlayBox = {
+                box: caughtUp.boxes[0].box,
                 label: guidance.workingTitle,
                 color: '#1B4D89',
-                box: guidance.targetBox2d,
-                isPrimary: true,
-              },
-            ]);
+              };
+              lastTrackerGrayRef.current = liveGray;
+              liveOverlayBoxesRef.current = [liveBox];
+              paintOverlayCanvas([liveBox], true);
+            } else {
+              clearOverlayAndTracker();
+            }
+          } else if (liveGray) {
+            const overlay: OverlayBox = {
+              box: guidance.targetBox2d,
+              label: guidance.workingTitle,
+              color: '#1B4D89',
+            };
+            multiTrackerRef.current.startAll(liveGray, [targetItem]);
+            lastTrackerGrayRef.current = liveGray;
+            liveOverlayBoxesRef.current = [overlay];
+            paintOverlayCanvas([overlay], true);
+          } else {
+            clearOverlayAndTracker();
           }
-          paintOverlayCanvas([overlay], true);
 
           setStage('guiding-closer');
           setGuidanceHeading('Look a Little Closer');
@@ -1167,6 +1229,7 @@ export function CameraHuntView({
     async (
       frameUrl: string,
       frameSharpness: number,
+      frameCapturedAtMs: number,
       cropSnapshot: HTMLCanvasElement | null,
       refGray64: Uint8Array
     ) => {
@@ -1177,17 +1240,19 @@ export function CameraHuntView({
 
       try {
         const result = await scoutRoomWithGemini(frameUrl, treasures);
-        if (flowTokenRef.current !== myToken) return;
+        if (flowTokenRef.current !== myToken) {
+          clearScoutSceneMemory();
+          return;
+        }
 
         if (result.items.length === 0) {
           consecutiveEmptyScoutsRef.current += 1;
-          if (consecutiveEmptyScoutsRef.current >= 3) {
+          if (consecutiveEmptyScoutsRef.current === 3) {
             logClientWarn(
               'repeated_empty_scout',
               '3 consecutive room scouts returned 0 items',
               { model: result.modelUsed, roomSummary: result.roomSummary }
             );
-            consecutiveEmptyScoutsRef.current = 0;
           }
         } else {
           consecutiveEmptyScoutsRef.current = 0;
@@ -1209,43 +1274,19 @@ export function CameraHuntView({
 
         const decision = classifyCandidateSelection(withCrops);
         if (decision.mode === 'auto-lock' && decision.primary) {
-          const primaryId = decision.primary.id;
-          const ordered = [
-            decision.primary,
-            ...withCrops.filter((c) => c.id !== primaryId),
-          ];
-          const lockOverlays: OverlayBox[] = ordered.map((c) => ({
-            box: c.box2d,
-            label: c.label,
-            color: c.id === primaryId ? '#1E5638' : '#8C3B20',
-          }));
-          trackedCandidatesByIdRef.current = new Map(ordered.map((c) => [c.id, c]));
-          trackedCandidateRef.current = decision.primary;
-          liveOverlayBoxesRef.current = lockOverlays;
-          multiTrackerRef.current.startAll(
-            refGray64,
-            ordered.map((c, idx) => ({
-              id: c.id,
-              label: c.label,
-              color: c.id === primaryId ? '#1E5638' : '#8C3B20',
-              box: c.box2d,
-              isPrimary: idx === 0,
-            }))
-          );
-          paintOverlayCanvas(lockOverlays, false);
-          setStage('locking-on');
-          setGuidanceHeading('Found Something Interesting');
-          setGuidanceText(decision.guidanceText);
-
-          await new Promise<void>((resolve) => {
-            window.setTimeout(resolve, AUTO_LOCK_BOX_PREVIEW_MS);
-          });
-          if (flowTokenRef.current !== myToken) return;
-
-          // Reuse the crisp buffered scout frame instead of snapping a mid-motion frame later.
+          const lockOverlay: OverlayBox = {
+            box: decision.primary.box2d,
+            label: decision.primary.label,
+            color: '#1E5638',
+          };
+          // Start Stage 2 immediately (0ms delay, non-abortable by slight hand sway) while keeping
+          // the steady bounding box painted directly on the crisp scout snapshot during inspection.
           await beginInspectionForCandidate(decision.primary, myToken, {
             dataUrl: frameUrl,
             sharpness: frameSharpness,
+            capturedAtMs: frameCapturedAtMs,
+            gray64: refGray64,
+            overlays: [lockOverlay],
           });
           return;
         }
@@ -1264,15 +1305,13 @@ export function CameraHuntView({
             decision.primary,
             ...withCrops.filter((c) => c.id !== primaryId),
           ];
-          const overlays: OverlayBox[] = ordered.map((c) => ({
-            box: c.box2d,
-            label: c.label,
-            color: '#8C3B20',
-          }));
-          liveOverlayBoxesRef.current = overlays;
-          trackedCandidatesByIdRef.current = new Map(ordered.map((c) => [c.id, c]));
-          trackedCandidateRef.current = decision.primary;
-          multiTrackerRef.current.startAll(
+          const liveGray = sampleGray64FromVideo();
+          const crumbs = breadcrumbsRef.current.getSince(frameCapturedAtMs);
+          if (liveGray) {
+            crumbs.push(liveGray);
+          }
+
+          const caughtUp = multiTrackerRef.current.startAndCatchUp(
             refGray64,
             ordered.map((c, idx) => ({
               id: c.id,
@@ -1280,10 +1319,46 @@ export function CameraHuntView({
               color: '#8C3B20',
               box: c.box2d,
               isPrimary: idx === 0,
-            }))
+            })),
+            crumbs
           );
+
+          if (caughtUp.lostAll || caughtUp.boxes.length === 0) {
+            // Camera panned away while Stage 1 was in flight; skip painting a stale box
+            // and clear scene dedupe so the new view scouts right away.
+            clearOverlayAndTracker();
+            clearScoutSceneMemory();
+            setStage('scouting');
+            return;
+          }
+
+          const candidateMap = new Map(ordered.map((c) => [c.id, c]));
+          trackedCandidatesByIdRef.current = candidateMap;
+
+          const orderedCaughtUp = [...caughtUp.boxes];
+          const primaryIdx = orderedCaughtUp.findIndex((b) => b.id === primaryId);
+          if (primaryIdx > 0) {
+            const [primaryEntry] = orderedCaughtUp.splice(primaryIdx, 1);
+            orderedCaughtUp.unshift(primaryEntry);
+            trackedCandidateRef.current = decision.primary;
+          } else if (primaryIdx === 0) {
+            trackedCandidateRef.current = decision.primary;
+          } else {
+            orderedCaughtUp.sort((a, b) => getBoxAreaRatio(b.box) - getBoxAreaRatio(a.box));
+            trackedCandidateRef.current =
+              candidateMap.get(orderedCaughtUp[0].id) ?? decision.primary;
+          }
+
+          const overlays: OverlayBox[] = orderedCaughtUp.map((entry) => ({
+            box: entry.box,
+            label: entry.label,
+            color: '#8C3B20',
+          }));
+          lastTrackerGrayRef.current = liveGray;
+          liveOverlayBoxesRef.current = overlays;
           paintOverlayCanvas(overlays, true);
 
+          guideCloserStartedAtRef.current = Date.now();
           pendingGuideResetRef.current = false;
           guidanceLockedUntilRef.current = Date.now() + MIN_GUIDANCE_DWELL_MS;
           setStage('guide-closer');
@@ -1320,32 +1395,31 @@ export function CameraHuntView({
     [
       beginInspectionForCandidate,
       clearOverlayAndTracker,
+      clearScoutSceneMemory,
       house.houseId,
       paintOverlayCanvas,
       recoverToScoutingOnError,
       resetWatchdog,
+      sampleGray64FromVideo,
       stage,
       treasures,
     ]
   );
 
-  // Real-time 140ms on-device 2D box tracker loop during guide-closer / guiding-closer / locking-on.
+  // Real-time 140ms on-device 2D box tracker loop during guide-closer / guiding-closer.
   // Keeps all spotted boxes stuck to targets as you move and clears immediately if you turn away.
   useEffect(() => {
-    if (stage !== 'guide-closer' && stage !== 'guiding-closer' && stage !== 'locking-on') {
+    if (stage !== 'guide-closer' && stage !== 'guiding-closer') {
       return;
     }
 
     const handleGuideTrackLost = () => {
-      if (stage === 'locking-on') {
-        flowTokenRef.current += 1;
-        scoutInFlightRef.current = false;
-      }
       clearOverlayAndTracker();
-      if (stage === 'guide-closer' || stage === 'locking-on') {
-        pendingGuideResetRef.current = stage === 'guide-closer';
+      if (stage === 'guide-closer') {
+        clearScoutSceneMemory();
+        pendingGuideResetRef.current = true;
         setStage('scouting');
-        if (stage === 'locking-on' || Date.now() >= guidanceLockedUntilRef.current) {
+        if (Date.now() >= guidanceLockedUntilRef.current) {
           setGuidanceHeading(INITIAL_GUIDE_HEADING);
           setGuidanceText(INITIAL_GUIDE_TEXT);
           pendingGuideResetRef.current = false;
@@ -1357,8 +1431,12 @@ export function CameraHuntView({
       const gray64 = sampleGray64FromVideo();
       if (!gray64) return;
 
-      const delta = lastGrayRef.current ? computeFrameDelta(lastGrayRef.current, gray64) : 0;
-      if (delta >= 26) {
+      const trackerDelta = lastTrackerGrayRef.current
+        ? computeFrameDelta(lastTrackerGrayRef.current, gray64)
+        : 0;
+      lastTrackerGrayRef.current = gray64;
+
+      if (trackerDelta >= TRACKER_WHIP_PAN_DELTA) {
         handleGuideTrackLost();
         return;
       }
@@ -1374,7 +1452,7 @@ export function CameraHuntView({
       }
 
       const currentPrimaryId = trackedCandidateRef.current?.id;
-      let orderedTracked = [...trackResult.boxes];
+      const orderedTracked = [...trackResult.boxes];
       const primaryIdx = currentPrimaryId
         ? orderedTracked.findIndex((b) => b.id === currentPrimaryId)
         : orderedTracked.findIndex((b) => b.isPrimary);
@@ -1400,39 +1478,68 @@ export function CameraHuntView({
       liveOverlayBoxesRef.current = nextOverlays;
       paintOverlayCanvas(nextOverlays, showArrow);
 
-      // Local auto-lock when the user walks closer until the primary tracked item fills >= 30% of the frame.
+      // Local auto-lock when the user walks closer until the primary tracked item fills >= 28% of the frame.
       const primaryTracked = orderedTracked[0];
       if (
         stage === 'guide-closer' &&
         trackedCandidateRef.current &&
         primaryTracked &&
-        primaryTracked.confidence >= 0.65 &&
-        getBoxAreaRatio(primaryTracked.box) >= 0.30 &&
-        Date.now() >= guidanceLockedUntilRef.current
+        primaryTracked.confidence >= 0.58 &&
+        getBoxAreaRatio(primaryTracked.box) >= 0.28 &&
+        Date.now() - guideCloserStartedAtRef.current >= MIN_GUIDE_BOX_LOCK_MS
       ) {
         const target = trackedCandidateRef.current;
-        clearOverlayAndTracker();
-        void beginInspectionForCandidate(target);
+        const now = Date.now();
+        const buffered = burstBufferRef.current.getSharpest();
+        const clean = captureCleanFrame();
+        const useBuffered = Boolean(
+          buffered &&
+            buffered.dataUrl &&
+            now - buffered.capturedAtMs <= 1_500 &&
+            buffered.sharpnessScore >= clean.sharpness
+        );
+        const chosenUrl = useBuffered ? buffered!.dataUrl : clean.dataUrl;
+        const chosenSharpness = useBuffered ? buffered!.sharpnessScore : clean.sharpness;
+        const chosenAt = useBuffered ? buffered!.capturedAtMs : now;
+        const chosenGray = useBuffered ? buffered!.gray64 ?? gray64 : gray64;
+        const lockOverlay: OverlayBox = {
+          box: primaryTracked.box,
+          label: target.label,
+          color: '#1E5638',
+        };
+        void beginInspectionForCandidate(
+          target,
+          undefined,
+          chosenUrl
+            ? {
+                dataUrl: chosenUrl,
+                sharpness: chosenSharpness,
+                capturedAtMs: chosenAt,
+                gray64: chosenGray,
+                overlays: [lockOverlay],
+              }
+            : undefined
+        );
       }
     }, 140);
 
     return () => window.clearInterval(trackerTimer);
   }, [
     beginInspectionForCandidate,
+    captureCleanFrame,
     clearOverlayAndTracker,
+    clearScoutSceneMemory,
     paintOverlayCanvas,
     sampleGray64FromVideo,
     stage,
   ]);
 
-  // Stage 0 sampling loop (450ms): detail gate, MediaPipe semantic dedupe, 8s reading dwell,
+  // Stage 0 sampling loop (450ms): detail gate, MediaPipe semantic dedupe, breadcrumb recording,
   // 5s close-up reading head start, 90s resting-phone sleep, and 15s stall watchdog.
   useEffect(() => {
     if (
       stage === 'outside-house-blocked' ||
-      stage === 'locking-on' ||
       stage === 'crop-picker' ||
-      stage === 'inspecting' ||
       stage === 'researching' ||
       stage === 'story-card'
     ) {
@@ -1466,6 +1573,12 @@ export function CameraHuntView({
         return;
       }
       consecutiveNullFramesRef.current = 0;
+      breadcrumbsRef.current.push(tickNow, gray64);
+
+      if (stage === 'inspecting') {
+        lastGrayRef.current = gray64;
+        return;
+      }
 
       const delta = lastGrayRef.current ? computeFrameDelta(lastGrayRef.current, gray64) : 12;
       lastGrayRef.current = gray64;
@@ -1473,7 +1586,7 @@ export function CameraHuntView({
       const accelDelta = latestAccelDeltaRef.current;
       latestAccelDeltaRef.current = 0;
 
-      const restStatus = restDetectorRef.current.update(delta, Date.now(), accelDelta);
+      const restStatus = restDetectorRef.current.update(delta, tickNow, accelDelta);
       if (restStatus.justPaused) {
         clearOverlayAndTracker();
         setStage('idle-resting');
@@ -1486,6 +1599,7 @@ export function CameraHuntView({
       if (restStatus.justWoke) {
         resetWatchdog();
         guidanceLockedUntilRef.current = 0;
+        clearScoutSceneMemory();
         setStage('scouting');
         setGuidanceHeading(INITIAL_GUIDE_HEADING);
         setGuidanceText(INITIAL_GUIDE_TEXT);
@@ -1513,7 +1627,7 @@ export function CameraHuntView({
 
         // Snapshot baseline view after the user has had 5 seconds to read.
         if (!closerBaselineCapturedRef.current) {
-          const baseCanvas = captureViewportCanvas(320);
+          const baseCanvas = captureViewportCanvas(256);
           if (baseCanvas) {
             closerBaselineCapturedRef.current = true;
             closerBaselineHashRef.current = computeScenePerceptualHash(
@@ -1534,6 +1648,7 @@ export function CameraHuntView({
               sharpnessScore: clean.sharpness,
               capturedAtMs: now,
               smallGray: clean.smallGray,
+              gray64,
             });
           }
         } else if (delta >= 28) {
@@ -1545,7 +1660,7 @@ export function CameraHuntView({
           if (best) {
             const hash = computeScenePerceptualHash(best.smallGray);
             const hashDist = sceneHashDistance(hash, closerBaselineHashRef.current);
-            const currentCanvas = captureViewportCanvas(320);
+            const currentCanvas = captureViewportCanvas(256);
             const currentEmb = currentCanvas
               ? embedderRef.current?.embedCanvas(currentCanvas) ?? null
               : null;
@@ -1592,11 +1707,6 @@ export function CameraHuntView({
         return;
       }
 
-      // Respect the 8-second reading lock while displaying a guide-closer instruction.
-      if (stage === 'guide-closer' && now < guidanceLockedUntilRef.current) {
-        return;
-      }
-
       // Track stall watchdog telemetry while scouting.
       if (stage === 'scouting' && !scoutInFlightRef.current) {
         const wd = watchdogRef.current;
@@ -1634,6 +1744,7 @@ export function CameraHuntView({
             sharpnessScore: clean.sharpness,
             capturedAtMs: now,
             smallGray: clean.smallGray,
+            gray64,
           });
         }
       } else if (delta >= 28) {
@@ -1642,38 +1753,53 @@ export function CameraHuntView({
 
       if (
         !scoutInFlightRef.current &&
-        now >= guidanceLockedUntilRef.current &&
         burstBufferRef.current.size >= 2 &&
-        now - lastScoutAtRef.current > 3200
+        now - lastScoutAtRef.current > SCOUT_COOLDOWN_MS &&
+        (stage !== 'guide-closer' || now - guideCloserStartedAtRef.current >= 1_800)
       ) {
         const best = burstBufferRef.current.getSharpest();
         if (!best) return;
 
         // Filter blank walls / ceilings / low-detail frames locally at 0 tokens.
-        const detailScore = computeVisualDetailScore(gray64, TRACKER_GRID_SIZE, TRACKER_GRID_SIZE);
+        const refGray = best.gray64 ?? gray64;
+        const detailScore = computeVisualDetailScore(refGray, TRACKER_GRID_SIZE, TRACKER_GRID_SIZE);
         if (detailScore < MIN_VISUAL_DETAIL_SCORE || best.sharpnessScore < MIN_SCOUT_SHARPNESS) {
           burstBufferRef.current.clear();
           return;
         }
 
-        const cropSnapshot = captureViewportCanvas(960);
         const hash = computeScenePerceptualHash(best.smallGray);
-        const embedding = cropSnapshot
-          ? embedderRef.current?.embedCanvas(cropSnapshot) ?? null
+        const embedCanvas = captureViewportCanvas(256);
+        const embedding = embedCanvas
+          ? embedderRef.current?.embedCanvas(embedCanvas) ?? null
           : null;
+
+        const simThreshold = stage === 'guide-closer' ? 0.92 : 0.90;
+        const hashThreshold = stage === 'guide-closer' ? 5 : 6;
 
         let isNewScene: boolean;
         if (embedding && lastScoutEmbeddingRef.current) {
-          const sim = embedderRef.current?.cosineSimilarity(
-            embedding,
-            lastScoutEmbeddingRef.current
-          ) ?? 0;
-          isNewScene = sim < 0.90;
+          const sim =
+            embedderRef.current?.cosineSimilarity(embedding, lastScoutEmbeddingRef.current) ?? 0;
+          isNewScene = sim < simThreshold;
         } else {
-          isNewScene = sceneHashDistance(hash, lastScoutHashRef.current) >= 6;
+          isNewScene = sceneHashDistance(hash, lastScoutHashRef.current) >= hashThreshold;
         }
 
+        // Allow at most one calm retry if an initial scout returned 0 items while holding on a detailed object.
+        const shouldRetryEmptyScout =
+          stage === 'scouting' &&
+          !isNewScene &&
+          consecutiveEmptyScoutsRef.current === 1 &&
+          (delta >= 0.35 || accelDelta >= 0.08) &&
+          now - lastScoutAtRef.current >= EMPTY_SCOUT_RETRY_MS;
+
         if (isNewScene) {
+          consecutiveEmptyScoutsRef.current = 0;
+        }
+
+        if (isNewScene || shouldRetryEmptyScout) {
+          const cropSnapshot = captureViewportCanvas(960);
           lastScoutHashRef.current = hash;
           lastScoutEmbeddingRef.current = embedding;
           lastScoutAtRef.current = now;
@@ -1681,8 +1807,9 @@ export function CameraHuntView({
           void runScoutPass(
             best.dataUrl,
             best.sharpnessScore,
+            best.capturedAtMs,
             cropSnapshot,
-            gray64
+            refGray
           );
         }
       }
@@ -1694,6 +1821,7 @@ export function CameraHuntView({
     captureViewportCanvas,
     chosenCandidate?.label,
     clearOverlayAndTracker,
+    clearScoutSceneMemory,
     closerGuidance,
     resetWatchdog,
     runResearchAndSave,
@@ -1706,14 +1834,17 @@ export function CameraHuntView({
   function resetToLookAgain() {
     flowTokenRef.current += 1;
     scoutInFlightRef.current = false;
+    consecutiveEmptyScoutsRef.current = 0;
     capturedPhotosRef.current = [];
     closerBaselineCapturedRef.current = false;
     closerBaselineHashRef.current = '';
     closerBaselineEmbeddingRef.current = null;
     guidanceLockedUntilRef.current = 0;
+    guideCloserStartedAtRef.current = 0;
     pendingGuideResetRef.current = false;
-    lastScoutHashRef.current = '';
-    lastScoutEmbeddingRef.current = null;
+    breadcrumbsRef.current.clear();
+    burstBufferRef.current.clear();
+    clearScoutSceneMemory();
     clearOverlayAndTracker();
     setFrozenPhotoUrl(null);
     setSavedStory(null);
@@ -1770,7 +1901,9 @@ export function CameraHuntView({
                 v.play().catch(() => {});
               }
               if (liveOverlayBoxesRef.current.length > 0) {
-                paintOverlayCanvas(liveOverlayBoxesRef.current, true);
+                const showArrow =
+                  stageRef.current === 'guide-closer' || stageRef.current === 'guiding-closer';
+                paintOverlayCanvas(liveOverlayBoxesRef.current, showArrow);
               }
             }}
           />
@@ -1856,8 +1989,7 @@ export function CameraHuntView({
               onSkipAndKeepLooking={() => {
                 flowTokenRef.current += 1;
                 setScoutCandidates([]);
-                lastScoutHashRef.current = '';
-                lastScoutEmbeddingRef.current = null;
+                clearScoutSceneMemory();
                 guidanceLockedUntilRef.current = 0;
                 clearOverlayAndTracker();
                 resetWatchdog();

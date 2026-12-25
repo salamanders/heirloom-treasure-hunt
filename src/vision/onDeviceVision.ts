@@ -13,7 +13,14 @@ export const MIN_VISUAL_DETAIL_SCORE = 5.0;
 const EMBEDDER_INIT_TIMEOUT_MS = 10_000;
 const TRACKER_GRID_SIZE = 64;
 const TEMPLATE_SIZE = 14;
-const CANDIDATE_SCALES = [0.94, 1.0, 1.08, 1.18] as const;
+const TEMPLATE_CONTEXT_FACTOR = 1.14;
+const CANDIDATE_SCALES = [0.88, 0.94, 1.0, 1.07, 1.16] as const;
+const FINE_SCALES = [0.97, 1.03] as const;
+const MIN_TEMPLATE_STD = 1.4;
+const TRACK_MATCH_NCC = 0.50;
+const ADAPT_TEMPLATE_NCC = 0.75;
+const HARD_LOST_NCC = 0.15;
+const MAX_BLUR_HOLD_FRAMES = 6;
 
 /**
  * Center-weighted mean local gradient across a grayscale image.
@@ -309,6 +316,13 @@ export class LocalPatchTracker {
     this.gridSize = gridSize;
   }
 
+  private toContextPatchSpan(bwGrid: number, bhGrid: number): { pw: number; ph: number } {
+    return {
+      pw: Math.max(4, Math.min(this.gridSize - 1, bwGrid * TEMPLATE_CONTEXT_FACTOR)),
+      ph: Math.max(4, Math.min(this.gridSize - 1, bhGrid * TEMPLATE_CONTEXT_FACTOR)),
+    };
+  }
+
   start(refGray: Uint8Array, box: BoundingBox2D): boolean {
     if (refGray.length < this.gridSize * this.gridSize) {
       this.clear();
@@ -322,16 +336,17 @@ export class LocalPatchTracker {
     const cyNorm = (ymin + ymax) / 2;
 
     const scale = (this.gridSize - 1) / 1000;
+    const { pw, ph } = this.toContextPatchSpan(bwNorm * scale, bhNorm * scale);
     const { values, std } = extractNormalizedTemplate(
       refGray,
       this.gridSize,
       cxNorm * scale,
       cyNorm * scale,
-      Math.max(4, bwNorm * scale),
-      Math.max(4, bhNorm * scale)
+      pw,
+      ph
     );
 
-    if (std < 3) {
+    if (std < MIN_TEMPLATE_STD) {
       this.clear();
       return false;
     }
@@ -367,15 +382,16 @@ export class LocalPatchTracker {
     let bestBw = baseBw;
     let bestBh = baseBh;
 
-    // Coarse search: step 2 within +/- 10 grid cells across gentle scale growth factors.
+    // Coarse search: step 2 within +/- 12 grid cells across bidirectional scale factors.
     for (const s of CANDIDATE_SCALES) {
       const bw = Math.min(this.gridSize - 1, baseBw * s);
       const bh = Math.min(this.gridSize - 1, baseBh * s);
-      for (let dy = -10; dy <= 10; dy += 2) {
+      const { pw, ph } = this.toContextPatchSpan(bw, bh);
+      for (let dy = -12; dy <= 12; dy += 2) {
         const cy = baseCy + dy;
-        for (let dx = -10; dx <= 10; dx += 2) {
+        for (let dx = -12; dx <= 12; dx += 2) {
           const cx = baseCx + dx;
-          const score = computeNcc(this.template, currGray, this.gridSize, cx, cy, bw, bh);
+          const score = computeNcc(this.template, currGray, this.gridSize, cx, cy, pw, ph);
           if (score > bestScore) {
             bestScore = score;
             bestCx = cx;
@@ -387,11 +403,12 @@ export class LocalPatchTracker {
       }
     }
 
-    // Fine search: step 1 around best coarse match.
+    // Fine search: step 1 around best coarse match + gentle scale refinement.
     const refineCx = bestCx;
     const refineCy = bestCy;
     const refineBw = bestBw;
     const refineBh = bestBh;
+    const { pw: refinePw, ph: refinePh } = this.toContextPatchSpan(refineBw, refineBh);
     for (let dy = -1; dy <= 1; dy++) {
       for (let dx = -1; dx <= 1; dx++) {
         if (dx === 0 && dy === 0) continue;
@@ -401,8 +418,8 @@ export class LocalPatchTracker {
           this.gridSize,
           refineCx + dx,
           refineCy + dy,
-          refineBw,
-          refineBh
+          refinePw,
+          refinePh
         );
         if (score > bestScore) {
           bestScore = score;
@@ -412,17 +429,57 @@ export class LocalPatchTracker {
       }
     }
 
-    if (bestScore >= 0.56) {
+    for (const fs of FINE_SCALES) {
+      const bw = Math.min(this.gridSize - 1, refineBw * fs);
+      const bh = Math.min(this.gridSize - 1, refineBh * fs);
+      const { pw, ph } = this.toContextPatchSpan(bw, bh);
+      const score = computeNcc(this.template, currGray, this.gridSize, bestCx, bestCy, pw, ph);
+      if (score > bestScore) {
+        bestScore = score;
+        bestBw = bw;
+        bestBh = bh;
+      }
+    }
+
+    if (bestScore >= TRACK_MATCH_NCC) {
       const nextCxNorm = bestCx / scale;
       const nextCyNorm = bestCy / scale;
       const nextBwNorm = bestBw / scale;
       const nextBhNorm = bestBh / scale;
 
-      this.cxNorm = 0.35 * this.cxNorm + 0.65 * nextCxNorm;
-      this.cyNorm = 0.35 * this.cyNorm + 0.65 * nextCyNorm;
-      this.bwNorm = Math.max(40, Math.min(980, 0.35 * this.bwNorm + 0.65 * nextBwNorm));
-      this.bhNorm = Math.max(40, Math.min(980, 0.35 * this.bhNorm + 0.65 * nextBhNorm));
+      this.cxNorm = 0.3 * this.cxNorm + 0.7 * nextCxNorm;
+      this.cyNorm = 0.3 * this.cyNorm + 0.7 * nextCyNorm;
+      this.bwNorm = Math.max(40, Math.min(980, 0.3 * this.bwNorm + 0.7 * nextBwNorm));
+      this.bhNorm = Math.max(40, Math.min(980, 0.3 * this.bhNorm + 0.7 * nextBhNorm));
       this.lostCount = 0;
+
+      // Gently adapt the template on high-confidence matches so new close-up details
+      // (such as clock numerals as the user walks closer) do not break tracking.
+      if (bestScore >= ADAPT_TEMPLATE_NCC) {
+        const { pw, ph } = this.toContextPatchSpan(this.bwNorm * scale, this.bhNorm * scale);
+        const adapted = extractNormalizedTemplate(
+          currGray,
+          this.gridSize,
+          this.cxNorm * scale,
+          this.cyNorm * scale,
+          pw,
+          ph
+        );
+        if (adapted.std >= MIN_TEMPLATE_STD) {
+          let sqSum = 0;
+          for (let i = 0; i < this.template.length; i++) {
+            const blended = 0.9 * this.template[i] + 0.1 * adapted.values[i];
+            this.template[i] = blended;
+            sqSum += blended * blended;
+          }
+          const norm = Math.sqrt(sqSum);
+          if (norm > 1e-6) {
+            for (let i = 0; i < this.template.length; i++) {
+              this.template[i] /= norm;
+            }
+          }
+        }
+      }
 
       return {
         tracked: true,
@@ -432,7 +489,7 @@ export class LocalPatchTracker {
     }
 
     this.lostCount += 1;
-    if (bestScore < 0.38 || this.lostCount >= 2) {
+    if (bestScore <= HARD_LOST_NCC || this.lostCount >= MAX_BLUR_HOLD_FRAMES) {
       this.active = false;
       this.template = null;
     }
@@ -471,6 +528,14 @@ export interface MultiTrackUpdateResult {
   lostAll: boolean;
 }
 
+export interface TrackStartItem {
+  id: string;
+  label: string;
+  color: string;
+  box: BoundingBox2D;
+  isPrimary: boolean;
+}
+
 interface MultiTrackSlot {
   id: string;
   label: string;
@@ -479,6 +544,36 @@ interface MultiTrackSlot {
   lastBox: BoundingBox2D;
   lastConfidence: number;
   tracker: LocalPatchTracker;
+}
+
+/**
+ * Rolling ring buffer of recent 64x64 grayscale frames captured while an AI request is in flight.
+ * Lets MultiPatchTracker replay handheld camera motion between the moment a frame was snapped
+ * and the moment Gemini returns bounding boxes several seconds later.
+ */
+export class RollingGrayBreadcrumbBuffer {
+  private readonly maxFrames: number;
+  private frames: Array<{ capturedAtMs: number; gray: Uint8Array }> = [];
+
+  constructor(maxFrames: number = 24) {
+    this.maxFrames = Math.max(2, maxFrames);
+  }
+
+  push(capturedAtMs: number, gray: Uint8Array): void {
+    if (gray.length === 0) return;
+    this.frames.push({ capturedAtMs, gray });
+    if (this.frames.length > this.maxFrames) {
+      this.frames.shift();
+    }
+  }
+
+  getSince(afterMs: number): Uint8Array[] {
+    return this.frames.filter((entry) => entry.capturedAtMs > afterMs).map((entry) => entry.gray);
+  }
+
+  clear(): void {
+    this.frames = [];
+  }
 }
 
 /**
@@ -494,16 +589,7 @@ export class MultiPatchTracker {
     this.gridSize = gridSize;
   }
 
-  startAll(
-    refGray: Uint8Array,
-    items: Array<{
-      id: string;
-      label: string;
-      color: string;
-      box: BoundingBox2D;
-      isPrimary: boolean;
-    }>
-  ): number {
+  startAll(refGray: Uint8Array, items: TrackStartItem[]): number {
     this.clear();
     for (const item of items.slice(0, MAX_TRACKED_BOXES)) {
       const tracker = new LocalPatchTracker(this.gridSize);
@@ -521,6 +607,43 @@ export class MultiPatchTracker {
     }
     this.hadActiveSlots = this.slots.length > 0;
     return this.slots.length;
+  }
+
+  /**
+   * Anchors boxes on the exact historical frame Gemini analyzed, then steps forward through
+   * intermediate breadcrumb frames up to the live camera view so boxes appear at their
+   * current live positions instead of flashing and dropping against a 3-5s-stale template.
+   */
+  startAndCatchUp(
+    refGray: Uint8Array,
+    items: TrackStartItem[],
+    intermediateGrays: Uint8Array[]
+  ): MultiTrackUpdateResult {
+    const started = this.startAll(refGray, items);
+    if (started === 0) {
+      return { boxes: [], lostAll: items.length > 0 };
+    }
+
+    let latest: MultiTrackUpdateResult = {
+      boxes: this.slots.map((slot) => ({
+        id: slot.id,
+        label: slot.label,
+        color: slot.color,
+        box: slot.lastBox,
+        confidence: slot.lastConfidence,
+        isPrimary: slot.isPrimary,
+      })),
+      lostAll: false,
+    };
+
+    for (const frameGray of intermediateGrays) {
+      latest = this.updateAll(frameGray);
+      if (latest.lostAll || latest.boxes.length === 0) {
+        return { boxes: [], lostAll: true };
+      }
+    }
+
+    return latest;
   }
 
   updateAll(currGray: Uint8Array): MultiTrackUpdateResult {
@@ -546,7 +669,7 @@ export class MultiPatchTracker {
           isPrimary: slot.isPrimary,
         });
       } else if (slot.tracker.isActive) {
-        // Hold last known box across a single borderline jitter frame.
+        // Hold last known box calmly across brief autofocus or footstep blur frames.
         slot.lastConfidence = res.confidence;
         surviving.push(slot);
         boxes.push({

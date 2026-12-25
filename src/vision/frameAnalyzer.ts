@@ -5,6 +5,7 @@ export interface BufferedFrame {
   sharpnessScore: number;
   capturedAtMs: number;
   smallGray: Uint8Array;
+  gray64?: Uint8Array;
 }
 
 export interface CandidateSelectionDecision {
@@ -29,29 +30,27 @@ export function computeLaplacianSharpness(
     return 0;
   }
 
-  // Convert RGBA to luminance values.
-  const gray = new Float32Array(width * height);
-  for (let i = 0; i < width * height; i++) {
-    const offset = i * 4;
-    gray[i] = 0.299 * data[offset] + 0.587 * data[offset + 1] + 0.114 * data[offset + 2];
-  }
+  const lumAt = (pixelIdx: number): number => {
+    const offset = pixelIdx * 4;
+    return 0.299 * data[offset] + 0.587 * data[offset + 1] + 0.114 * data[offset + 2];
+  };
 
   let sum = 0;
   let sumSq = 0;
   let count = 0;
 
-  // Sample interior pixels with a stride on large images for fast 60fps scoring.
+  // Sample interior pixels with a stride on large images for fast scoring without allocating a full-frame buffer.
   const step = Math.max(1, Math.floor(Math.min(width, height) / 160));
   for (let y = 1; y < height - 1; y += step) {
     const row = y * width;
     for (let x = 1; x < width - 1; x += step) {
       const idx = row + x;
       const lap =
-        gray[idx - width] +
-        gray[idx + width] +
-        gray[idx - 1] +
-        gray[idx + 1] -
-        4 * gray[idx];
+        lumAt(idx - width) +
+        lumAt(idx + width) +
+        lumAt(idx - 1) +
+        lumAt(idx + 1) -
+        4 * lumAt(idx);
       sum += lap;
       sumSq += lap * lap;
       count++;
