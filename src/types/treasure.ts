@@ -100,6 +100,7 @@ export interface HouseMembership {
 export interface Coordinates {
   lat: number;
   lng: number;
+  accuracyMeters?: number;
 }
 
 export type AppScreen =

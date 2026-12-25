@@ -22,7 +22,7 @@ See [docs/mvp-scope.md](docs/mvp-scope.md) for the full record of what was kept 
   - Each Google account connects to one family house.
   - Houses use random opaque IDs and **never store or index street addresses**.
   - `houseSecrets/{houseId}` and `rateLimits/{key}` are strictly server-only (`allow read, write: if false`).
-  - Joining a house and scanning/saving treasures require **Google Sign-In + 6-digit code + live GPS within 150 meters** (verified server-side with HMAC lookup pepper, salted scrypt code hashing, and 5-attempt/15-min rate limiting).
+  - Joining a house and scanning/saving treasures require **Google Sign-In + 6-digit code + GPS within 150 meters** (note: browser GPS coordinates are client-reported, so the location check is a proximity guardrail against casual mistakes while the 6-digit house code, App Check, atomic transactional rate limits, per-house failed-join lockouts, and server-side membership are the primary security barriers).
   - Verified family members can still read all saved stories after driving home.
 
 ## Tests & Builds

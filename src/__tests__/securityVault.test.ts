@@ -3,6 +3,7 @@ import {
   computeCodeLookupKey,
   createSaltHex,
   decryptHouseCode,
+  effectiveHouseRadiusMeters,
   encryptHouseCode,
   evaluateRateLimit,
   extractHouseTreasureStoragePath,
@@ -12,6 +13,7 @@ import {
   isWithinHouseProximity,
   verifyHouseCode,
 } from '../../functions/src/security';
+import { sanitizeGroundingSources } from '../../functions/src/treasureRules';
 
 describe('Zero-neighbor-peeking vault security helpers', () => {
   const houseLat = 37.774929;
@@ -31,6 +33,14 @@ describe('Zero-neighbor-peeking vault security helpers', () => {
     const distance = haversineDistanceMeters(houseLat, houseLng, neighborLat, neighborLng);
     expect(distance).toBeGreaterThan(200);
     expect(isWithinHouseProximity(houseLat, houseLng, neighborLat, neighborLng, 150)).toBe(false);
+  });
+
+  it('caps GPS accuracy tolerance at 50 meters (max 200m effective radius)', () => {
+    expect(effectiveHouseRadiusMeters(undefined)).toBe(150);
+    expect(effectiveHouseRadiusMeters(-10)).toBe(150);
+    expect(effectiveHouseRadiusMeters(32)).toBe(182);
+    expect(effectiveHouseRadiusMeters(500)).toBe(200);
+    expect(effectiveHouseRadiusMeters(Number.NaN)).toBe(150);
   });
 
   it('hashes and verifies 6-digit house codes with constant-time comparison', () => {
@@ -66,17 +76,53 @@ describe('Zero-neighbor-peeking vault security helpers', () => {
     expect(decryptHouseCode(tampered, pepper)).toBeNull();
   });
 
-  it('extracts Storage object paths strictly scoped to the expected houseId', () => {
+  it('extracts Storage object paths strictly scoped to the expected houseId and bucket', () => {
     const valid =
       'https://firebasestorage.googleapis.com/v0/b/example-project.firebasestorage.app/o/houses%2FhouseA%2Ftreasures%2Fabc_0.jpg?alt=media&token=123';
     expect(extractHouseTreasureStoragePath(valid, 'houseA')).toBe(
       'houses/houseA/treasures/abc_0.jpg'
     );
+    expect(
+      extractHouseTreasureStoragePath(valid, 'houseA', {
+        expectedBucket: 'example-project.firebasestorage.app',
+      })
+    ).toBe('houses/houseA/treasures/abc_0.jpg');
+    expect(
+      extractHouseTreasureStoragePath(valid, 'houseA', {
+        expectedBucket: 'other-project.firebasestorage.app',
+      })
+    ).toBeNull();
     expect(extractHouseTreasureStoragePath(valid, 'houseB')).toBeNull();
+
+    const emulatorUrl =
+      'http://127.0.0.1:9199/v0/b/demo-bucket/o/houses%2FhouseA%2Ftreasures%2Fu1%2Fabc_0.jpg?alt=media';
+    expect(extractHouseTreasureStoragePath(emulatorUrl, 'houseA')).toBeNull();
+    expect(
+      extractHouseTreasureStoragePath(emulatorUrl, 'houseA', { allowEmulator: true })
+    ).toBe('houses/houseA/treasures/u1/abc_0.jpg');
 
     const traversal =
       'https://firebasestorage.googleapis.com/v0/b/example-project.firebasestorage.app/o/houses%2FhouseA%2Ftreasures%2F..%2F..%2FhouseB%2Ftreasures%2Fabc_0.jpg?alt=media';
     expect(extractHouseTreasureStoragePath(traversal, 'houseA')).toBeNull();
     expect(extractHouseTreasureStoragePath('https://evil.example/o/houses%2FhouseA%2Ftreasures%2Fabc.jpg', 'houseA')).toBeNull();
+  });
+
+  it('sanitizes groundingSources to unique HTTPS links with bounded title and URL lengths', () => {
+    const cleaned = sanitizeGroundingSources([
+      { title: 'Museum Archive', url: 'https://museum.example/item/1' },
+      { title: 'Duplicate', url: 'https://museum.example/item/1' },
+      { title: 'Bad JS', url: 'javascript:alert(1)' },
+      { title: 'Plain HTTP', url: 'http://insecure.example/item' },
+      { title: 'Data URL', url: 'data:text/html,hi' },
+      { title: '', url: 'https://history.example/entry' },
+      { title: 'Too long', url: `https://example.com/${'a'.repeat(500)}` },
+      { title: 'A'.repeat(260), url: 'https://craft.example/guide' },
+    ]);
+    expect(cleaned).toEqual([
+      { title: 'Museum Archive', url: 'https://museum.example/item/1' },
+      { title: 'history.example', url: 'https://history.example/entry' },
+      { title: 'A'.repeat(200), url: 'https://craft.example/guide' },
+    ]);
+    expect(sanitizeGroundingSources('not-an-array')).toEqual([]);
   });
 });

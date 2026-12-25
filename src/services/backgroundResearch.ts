@@ -26,7 +26,6 @@ export interface EnqueueTreasureResearchInput {
   preliminarySummary: string;
   matchedExistingTreasureId: string | null;
   initialPhoto: CapturedHuntPhoto;
-  cachedCoords?: Coordinates | null;
 }
 
 export interface BackgroundResearchQueueDeps {
@@ -71,7 +70,6 @@ interface ResearchJobState {
   preliminarySummary: string;
   matchedExistingTreasureId: string | null;
   photos: CapturedHuntPhoto[];
-  cachedCoords: Coordinates | null;
   revision: number;
   queuedRevision: number;
   runningRevision: number;
@@ -144,7 +142,6 @@ export class BackgroundResearchQueue {
       preliminarySummary: input.preliminarySummary || input.visualSummary || input.workingTitle,
       matchedExistingTreasureId: input.matchedExistingTreasureId,
       photos: input.initialPhoto.dataUrl ? [input.initialPhoto] : [],
-      cachedCoords: input.cachedCoords ?? null,
       revision: 1,
       queuedRevision: 1,
       runningRevision: 0,
@@ -291,7 +288,7 @@ export class BackgroundResearchQueue {
         return;
       }
 
-      const coords = job.cachedCoords ?? (await this.getCoordsFn());
+      const coords = await this.getCoordsFn();
       if (job.revision !== myRevision) {
         return;
       }

@@ -13,10 +13,12 @@ import {
   isKeepableAdditionalPhoto,
   normalizeAuthenticityStatus,
   poolAndSortPhotos,
+  sanitizeGroundingSources,
+  type GroundingSourceRule,
   type ScoreBreakdown,
 } from '../../functions/src/treasureRules';
 
-export type { ScoreBreakdown };
+export type { GroundingSourceRule, ScoreBreakdown };
 export {
   MAX_ADDITIONAL_SHARPNESS_DROP,
   MIN_ADDITIONAL_PHOTO_SHARPNESS,
@@ -25,6 +27,7 @@ export {
   isKeepableAdditionalPhoto,
   normalizeAuthenticityStatus,
   poolAndSortPhotos,
+  sanitizeGroundingSources,
 };
 
 export function getAuthenticityBadgeClass(status: AuthenticityStatus): string {

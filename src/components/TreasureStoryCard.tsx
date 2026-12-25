@@ -4,6 +4,7 @@ import {
   formatPlainDate,
   getAuthenticityBadgeClass,
   isKeepableAdditionalPhoto,
+  sanitizeGroundingSources,
 } from '../services/treasureMerge';
 import { logClientError } from '../services/clientLogger';
 import { BottomActionBar, type BottomAction } from './BottomActionBar';
@@ -147,20 +148,24 @@ export function TreasureStoryCard({
           </p>
         )}
 
-        {treasure.groundingSources.length > 0 && (
-          <div style={{ marginBlockStart: '1rem' }}>
-            <h3>Historical References</h3>
-            <ul className="sources-list">
-              {treasure.groundingSources.map((src) => (
-                <li key={src.url}>
-                  <a href={src.url} target="_blank" rel="noreferrer">
-                    {src.title}
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
+        {(() => {
+          const safeSources = sanitizeGroundingSources(treasure.groundingSources, 10);
+          if (safeSources.length === 0) return null;
+          return (
+            <div style={{ marginBlockStart: '1rem' }}>
+              <h3>Historical References</h3>
+              <ul className="sources-list">
+                {safeSources.map((src) => (
+                  <li key={src.url}>
+                    <a href={src.url} target="_blank" rel="noreferrer">
+                      {src.title}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          );
+        })()}
 
         {onRemoveTreasure && (
           <div className="section-divider" style={{ marginBlockStart: '1.5rem' }}>

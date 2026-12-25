@@ -6,9 +6,12 @@ import { defineSecret } from 'firebase-functions/params';
 import * as logger from 'firebase-functions/logger';
 import {
   DEFAULT_MAX_HOUSE_RADIUS_METERS,
+  HOUSE_JOIN_FAIL_MAX_ATTEMPTS,
+  HOUSE_JOIN_FAIL_WINDOW_MS,
   buildHouseCodeSecretFields,
   computeCodeLookupKey,
   decryptHouseCode,
+  effectiveHouseRadiusMeters,
   encryptHouseCode,
   evaluateRateLimit,
   extractHouseTreasureStoragePath,
@@ -25,6 +28,7 @@ import {
   filterSharpPhotoSet,
   normalizeAuthenticityStatus,
   poolAndSortPhotos,
+  sanitizeGroundingSources,
 } from './treasureRules';
 
 initializeApp();
@@ -123,41 +127,87 @@ async function loadMemberHouseDistance(params: {
   return { houseId, houseRef, secretRef, secret, distance };
 }
 
-async function enforceActionRateLimit(
+const GENERIC_JOIN_DENIED_MSG =
+  'That six-digit code did not work at your current location. Please check the six numbers with your family and make sure you are at the house.';
+
+const GENERIC_MERGE_SECOND_DENIED_MSG =
+  'That second six-digit code did not work at your current location. Please check both six-digit codes and make sure both houses were started here.';
+
+async function consumeActionRateLimit(
   docId: string,
   uid: string,
   warnTag: string,
-  retryMessage: (minutes: number) => string
-): Promise<{
-  rateRef: FirebaseFirestore.DocumentReference;
-  recordFailedAttempt: () => Promise<void>;
-}> {
+  retryMessage: (minutes: number) => string,
+  windowMs?: number,
+  maxAttempts?: number
+): Promise<{ rateRef: FirebaseFirestore.DocumentReference }> {
   const rateRef = db.collection('rateLimits').doc(docId);
   const nowMs = Date.now();
-  const rateSnap = await rateRef.get();
-  const existingAttempts: number[] = Array.isArray(rateSnap.data()?.attempts)
-    ? rateSnap.data()?.attempts
-    : [];
-  const rateCheck = evaluateRateLimit(existingAttempts, nowMs);
 
-  if (!rateCheck.allowed) {
-    logger.warn(warnTag, {
-      uid,
-      retryAfterSeconds: rateCheck.retryAfterSeconds,
-    });
-    throw new HttpsError(
-      'resource-exhausted',
-      retryMessage(Math.ceil(rateCheck.retryAfterSeconds / 60))
-    );
-  }
-
-  const recordFailedAttempt = async () => {
-    await rateRef.set({
+  const result = await db.runTransaction(async (tx) => {
+    const rateSnap = await tx.get(rateRef);
+    const existingAttempts: number[] = Array.isArray(rateSnap.data()?.attempts)
+      ? rateSnap.data()?.attempts
+      : [];
+    const rateCheck = evaluateRateLimit(existingAttempts, nowMs, windowMs, maxAttempts);
+    if (!rateCheck.allowed) {
+      return { allowed: false as const, retryAfterSeconds: rateCheck.retryAfterSeconds };
+    }
+    tx.set(rateRef, {
       attempts: [...rateCheck.prunedAttempts, nowMs],
       updatedAt: FieldValue.serverTimestamp(),
     });
-  };
-  return { rateRef, recordFailedAttempt };
+    return { allowed: true as const, retryAfterSeconds: 0 };
+  });
+
+  if (!result.allowed) {
+    logger.warn(warnTag, {
+      uid,
+      retryAfterSeconds: result.retryAfterSeconds,
+    });
+    throw new HttpsError(
+      'resource-exhausted',
+      retryMessage(Math.ceil(result.retryAfterSeconds / 60))
+    );
+  }
+
+  return { rateRef };
+}
+
+async function recordHouseDistantJoinFailure(houseId: string): Promise<void> {
+  const ref = db.collection('rateLimits').doc(`house_join_fail_${houseId}`);
+  const nowMs = Date.now();
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const existingAttempts: number[] = Array.isArray(snap.data()?.attempts)
+      ? snap.data()?.attempts
+      : [];
+    const rateCheck = evaluateRateLimit(
+      existingAttempts,
+      nowMs,
+      HOUSE_JOIN_FAIL_WINDOW_MS,
+      HOUSE_JOIN_FAIL_MAX_ATTEMPTS
+    );
+    tx.set(ref, {
+      attempts: [...rateCheck.prunedAttempts, nowMs],
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+  });
+}
+
+async function isHouseDistantJoinLocked(houseId: string): Promise<boolean> {
+  const ref = db.collection('rateLimits').doc(`house_join_fail_${houseId}`);
+  const snap = await ref.get();
+  const existingAttempts: number[] = Array.isArray(snap.data()?.attempts)
+    ? snap.data()?.attempts
+    : [];
+  const rateCheck = evaluateRateLimit(
+    existingAttempts,
+    Date.now(),
+    HOUSE_JOIN_FAIL_WINDOW_MS,
+    HOUSE_JOIN_FAIL_MAX_ATTEMPTS
+  );
+  return !rateCheck.allowed;
 }
 
 async function findClosestHouseBySixDigitCode(params: {
@@ -353,9 +403,10 @@ export const joinHouse = onCall(
   { enforceAppCheck: true, secrets: [HOUSE_CODE_PEPPER], region: 'us-central1' },
   async (request) => {
     const user = requireSignedIn(request.auth);
-    const { sixDigitCode: rawCode, lat, lng } = request.data ?? {};
+    const { sixDigitCode: rawCode, lat, lng, accuracyMeters } = request.data ?? {};
     const coords = requireValidCoordinates(lat, lng);
     const code = normalizeSixDigitCode(typeof rawCode === 'string' ? rawCode : '');
+    const effectiveRadius = effectiveHouseRadiusMeters(accuracyMeters);
 
     if (!isValidSixDigitCode(code)) {
       throw new HttpsError(
@@ -364,7 +415,46 @@ export const joinHouse = onCall(
       );
     }
 
-    const { rateRef, recordFailedAttempt } = await enforceActionRateLimit(
+    // Check existing membership BEFORE any global code lookup so already-connected
+    // accounts cannot probe whether another house's code exists or bypass the rate limit.
+    const existingMembership = await db
+      .collection('users')
+      .doc(user.uid)
+      .collection('houseMemberships')
+      .limit(1)
+      .get();
+    if (!existingMembership.empty) {
+      const existingHouseId = existingMembership.docs[0].id;
+      const existingSecretSnap = await db.collection('houseSecrets').doc(existingHouseId).get();
+      if (existingSecretSnap.exists) {
+        const existingSecret = existingSecretSnap.data()!;
+        const codeMatches = verifyHouseCode(
+          code,
+          String(existingSecret.codeSalt),
+          String(existingSecret.codeHash)
+        );
+        const existingDistance = haversineDistanceMeters(
+          Number(existingSecret.anchorLat),
+          Number(existingSecret.anchorLng),
+          coords.lat,
+          coords.lng
+        );
+        if (codeMatches && existingDistance <= effectiveRadius) {
+          const existingHouseSnap = await db.collection('houses').doc(existingHouseId).get();
+          return {
+            houseId: existingHouseId,
+            nickname: String(existingHouseSnap.data()?.nickname ?? 'Family House'),
+            distanceMeters: Math.round(existingDistance),
+          };
+        }
+      }
+      throw new HttpsError(
+        'already-exists',
+        'Your account is already connected to a family house.'
+      );
+    }
+
+    const { rateRef } = await consumeActionRateLimit(
       `join_${user.uid}`,
       user.uid,
       'JOIN_RATE_LIMITED',
@@ -375,42 +465,31 @@ export const joinHouse = onCall(
     const pepper = getPepperValue();
     const matched = await findClosestHouseBySixDigitCode({ code, pepper, coords });
 
-    // Record attempt immediately if code is invalid OR too far away to slow down guessing.
+    // Return the exact same generic message for invalid code, too-far, and locked house
+    // so guessers can never confirm a valid code or triangulate a house's location.
     if (!matched) {
       logger.warn('JOIN_INVALID_CODE', { uid: user.uid });
-      await recordFailedAttempt();
-      throw new HttpsError(
-        'permission-denied',
-        'We did not find a house matching that six-digit code. Please double-check the numbers with your family.'
-      );
+      throw new HttpsError('permission-denied', GENERIC_JOIN_DENIED_MSG);
     }
 
     const matchedHouseId = matched.houseId;
     const matchedDistance = matched.distance;
 
-    const existingMembership = await db
-      .collection('users')
-      .doc(user.uid)
-      .collection('houseMemberships')
-      .limit(1)
-      .get();
-    if (!existingMembership.empty && existingMembership.docs[0].id !== matchedHouseId) {
-      throw new HttpsError(
-        'already-exists',
-        'Your account is already connected to a family house.'
-      );
-    }
-
-    if (matchedDistance > DEFAULT_MAX_HOUSE_RADIUS_METERS) {
+    if (matchedDistance > effectiveRadius) {
       logger.warn('JOIN_OUTSIDE_BOUNDARY', {
         uid: user.uid,
         distanceMeters: Math.round(matchedDistance),
       });
-      await recordFailedAttempt();
-      throw new HttpsError(
-        'permission-denied',
-        `You must be inside or right next to this house (within 150 meters) to join it. Your phone appears to be about ${Math.round(matchedDistance)} meters away.`
-      );
+      await recordHouseDistantJoinFailure(matchedHouseId);
+      throw new HttpsError('permission-denied', GENERIC_JOIN_DENIED_MSG);
+    }
+
+    if (await isHouseDistantJoinLocked(matchedHouseId)) {
+      logger.warn('JOIN_HOUSE_DISTANT_LOCKED', {
+        uid: user.uid,
+        houseId: matchedHouseId,
+      });
+      throw new HttpsError('permission-denied', GENERIC_JOIN_DENIED_MSG);
     }
 
     const houseRef = db.collection('houses').doc(matchedHouseId);
@@ -449,7 +528,7 @@ export const joinHouse = onCall(
       { merge: true }
     );
 
-    // Clear rate-limit counter after a successful join.
+    // Clear per-user rate-limit counter after a successful join.
     batch.delete(rateRef);
     await batch.commit();
 
@@ -469,8 +548,9 @@ export const verifyScanProximity = onCall(
   { enforceAppCheck: true, region: 'us-central1' },
   async (request) => {
     const user = requireSignedIn(request.auth);
-    const { houseId, lat, lng } = request.data ?? {};
+    const { houseId, lat, lng, accuracyMeters } = request.data ?? {};
     const coords = requireValidCoordinates(lat, lng);
+    const effectiveRadius = effectiveHouseRadiusMeters(accuracyMeters);
 
     const { distance } = await loadMemberHouseDistance({
       houseId,
@@ -480,7 +560,7 @@ export const verifyScanProximity = onCall(
       notMemberMessage: 'You must join this house with the six-digit family code first.',
     });
 
-    const allowed = distance <= DEFAULT_MAX_HOUSE_RADIUS_METERS;
+    const allowed = distance <= effectiveRadius;
     if (!allowed) {
       logger.warn('SCAN_PROXIMITY_BLOCKED', {
         uid: user.uid,
@@ -505,8 +585,9 @@ export const submitOrMergeTreasure = onCall(
   { enforceAppCheck: true, region: 'us-central1' },
   async (request) => {
     const user = requireSignedIn(request.auth);
-    const { houseId, lat, lng, treasure } = request.data ?? {};
+    const { houseId, lat, lng, accuracyMeters, treasure } = request.data ?? {};
     const coords = requireValidCoordinates(lat, lng);
+    const effectiveRadius = effectiveHouseRadiusMeters(accuracyMeters);
 
     if (typeof houseId !== 'string' || !treasure || typeof treasure !== 'object') {
       throw new HttpsError('invalid-argument', 'Missing treasure details.');
@@ -520,7 +601,7 @@ export const submitOrMergeTreasure = onCall(
       notMemberMessage: 'Only family members of this house can save treasures here.',
     });
 
-    if (distance > DEFAULT_MAX_HOUSE_RADIUS_METERS) {
+    if (distance > effectiveRadius) {
       logger.warn('SUBMIT_OUTSIDE_BOUNDARY', {
         uid: user.uid,
         houseId,
@@ -541,6 +622,18 @@ export const submitOrMergeTreasure = onCall(
       },
       treasure.coolnessScore
     );
+    const safeGroundingSources = sanitizeGroundingSources(treasure.groundingSources, 10);
+
+    const allowEmulator = process.env.FUNCTIONS_EMULATOR === 'true';
+    const expectedBucket = allowEmulator ? undefined : getDefaultBucket().name;
+    const assertHousePhotoUrl = (url: string) => {
+      if (!extractHouseTreasureStoragePath(url, houseId, { expectedBucket, allowEmulator })) {
+        throw new HttpsError(
+          'invalid-argument',
+          'One of the pictures does not belong to this family house.'
+        );
+      }
+    };
 
     const incomingPhotos: PooledPhoto[] = [];
     if (Array.isArray(treasure.photos)) {
@@ -548,6 +641,7 @@ export const submitOrMergeTreasure = onCall(
         if (!item || typeof item !== 'object') continue;
         const url = typeof item.url === 'string' ? item.url.trim() : '';
         if (!url) continue;
+        assertHousePhotoUrl(url);
         const sharpness = Math.max(0, Math.min(100, Number(item.sharpness) || 0));
         incomingPhotos.push({
           url,
@@ -557,8 +651,10 @@ export const submitOrMergeTreasure = onCall(
         });
       }
     } else if (typeof treasure.heroPhotoUrl === 'string' && treasure.heroPhotoUrl.trim().length > 0) {
+      const heroUrl = treasure.heroPhotoUrl.trim();
+      assertHousePhotoUrl(heroUrl);
       incomingPhotos.push({
-        url: treasure.heroPhotoUrl.trim(),
+        url: heroUrl,
         sharpness: Math.max(0, Math.min(100, Number(treasure.heroPhotoSharpness) || 0)),
         takenByName: user.displayName,
       });
@@ -641,8 +737,8 @@ export const submitOrMergeTreasure = onCall(
           updatedFields.coolnessScore = coolnessScore;
           updatedFields.historicalStory = String(treasure.historicalStory ?? existing.historicalStory).slice(0, 3000);
           updatedFields.groundingSources = Array.isArray(treasure.groundingSources)
-            ? treasure.groundingSources.slice(0, 5)
-            : existing.groundingSources;
+            ? safeGroundingSources
+            : sanitizeGroundingSources(existing.groundingSources, 10);
         }
 
         tx.update(existingRef, updatedFields);
@@ -696,9 +792,7 @@ export const submitOrMergeTreasure = onCall(
           note: 'First discovered this treasure',
         },
       ],
-      groundingSources: Array.isArray(treasure.groundingSources)
-        ? treasure.groundingSources.slice(0, 5)
-        : [],
+      groundingSources: safeGroundingSources,
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     });
@@ -810,8 +904,9 @@ export const getHouseInviteCode = onCall(
   { enforceAppCheck: true, secrets: [HOUSE_CODE_PEPPER], region: 'us-central1' },
   async (request) => {
     const user = requireSignedIn(request.auth);
-    const { houseId, lat, lng } = request.data ?? {};
+    const { houseId, lat, lng, accuracyMeters } = request.data ?? {};
     const coords = requireValidCoordinates(lat, lng);
+    const effectiveRadius = effectiveHouseRadiusMeters(accuracyMeters);
 
     const { secretRef, secret, distance } = await loadMemberHouseDistance({
       houseId,
@@ -820,7 +915,7 @@ export const getHouseInviteCode = onCall(
       invalidIdMessage: 'Missing family house.',
       notMemberMessage: 'Only members of this family house can view the six-digit code.',
     });
-    if (distance > DEFAULT_MAX_HOUSE_RADIUS_METERS) {
+    if (distance > effectiveRadius) {
       throw new HttpsError(
         'permission-denied',
         'For family privacy, the six-digit house code can only be viewed while you are at the house (within 150 meters).'
@@ -855,8 +950,9 @@ export const mergeFamilyHouses = onCall(
   { enforceAppCheck: true, secrets: [HOUSE_CODE_PEPPER], region: 'us-central1' },
   async (request) => {
     const user = requireSignedIn(request.auth);
-    const { currentHouseId, currentHouseCode, otherHouseCode, lat, lng } = request.data ?? {};
+    const { currentHouseId, currentHouseCode, otherHouseCode, lat, lng, accuracyMeters } = request.data ?? {};
     const coords = requireValidCoordinates(lat, lng);
+    const effectiveRadius = effectiveHouseRadiusMeters(accuracyMeters);
 
     if (typeof currentHouseId !== 'string' || currentHouseId.length < 4) {
       throw new HttpsError('invalid-argument', 'Missing current family house.');
@@ -871,7 +967,7 @@ export const mergeFamilyHouses = onCall(
       );
     }
 
-    const { rateRef, recordFailedAttempt: recordAttempt } = await enforceActionRateLimit(
+    const { rateRef } = await consumeActionRateLimit(
       `merge_${user.uid}`,
       user.uid,
       'MERGE_RATE_LIMITED',
@@ -887,14 +983,13 @@ export const mergeFamilyHouses = onCall(
       missingSecretMessage: 'Current house location record not found.',
     });
     if (!verifyHouseCode(codeA, String(currentSecret.codeSalt), String(currentSecret.codeHash))) {
-      await recordAttempt();
       throw new HttpsError(
         'permission-denied',
         'The six-digit code for your current house did not match. Both passcodes are required to combine houses.'
       );
     }
 
-    if (currentDistance > DEFAULT_MAX_HOUSE_RADIUS_METERS) {
+    if (currentDistance > effectiveRadius) {
       throw new HttpsError(
         'permission-denied',
         'You must be at the house (within 150 meters) to combine two houses.'
@@ -910,21 +1005,18 @@ export const mergeFamilyHouses = onCall(
     });
 
     if (!otherMatch) {
-      await recordAttempt();
-      throw new HttpsError(
-        'permission-denied',
-        'We could not find another family house matching that second six-digit code.'
-      );
+      throw new HttpsError('permission-denied', GENERIC_MERGE_SECOND_DENIED_MSG);
     }
 
     const { houseId: otherHouseId, distance: otherDistance, secret: otherSecret } = otherMatch;
 
-    if (otherDistance > DEFAULT_MAX_HOUSE_RADIUS_METERS) {
-      await recordAttempt();
-      throw new HttpsError(
-        'permission-denied',
-        'Both houses must be right here at the same location (within 150 meters) to combine them.'
-      );
+    if (otherDistance > effectiveRadius) {
+      await recordHouseDistantJoinFailure(otherHouseId);
+      throw new HttpsError('permission-denied', GENERIC_MERGE_SECOND_DENIED_MSG);
+    }
+
+    if (await isHouseDistantJoinLocked(otherHouseId)) {
+      throw new HttpsError('permission-denied', GENERIC_MERGE_SECOND_DENIED_MSG);
     }
 
     const [

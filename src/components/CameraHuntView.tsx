@@ -1106,7 +1106,6 @@ export function CameraHuntView({
             preliminarySummary: candidate.preliminarySummary || existingSaved.visualSummary,
             matchedExistingTreasureId: existingSaved.id,
             initialPhoto: { dataUrl: photoUrl, sharpness: photoSharpness, isDetail: false },
-            cachedCoords: verifiedCoordsRef.current,
           });
           boxPillLabel = `${existingSaved.title} — Sharper Photo Added`;
           heading = `Updating Photo: ${existingSaved.title}`;
@@ -1129,7 +1128,6 @@ export function CameraHuntView({
             candidate.preliminarySummary || candidate.visualSummary || candidate.label,
           matchedExistingTreasureId: null,
           initialPhoto: { dataUrl: photoUrl, sharpness: photoSharpness, isDetail: false },
-          cachedCoords: verifiedCoordsRef.current,
         });
       }
 
@@ -1645,7 +1643,6 @@ export function CameraHuntView({
                       tag.candidate.label,
                     matchedExistingTreasureId: tag.matchedSavedId,
                     initialPhoto: detailPhoto,
-                    cachedCoords: verifiedCoordsRef.current,
                   });
                 }
 

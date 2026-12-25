@@ -116,3 +116,48 @@ export function filterSharpPhotoSet<T extends { sharpness: number; isDetail?: bo
   }
   return { kept, dropped };
 }
+
+export interface GroundingSourceRule {
+  title: string;
+  url: string;
+}
+
+export function sanitizeGroundingSources(
+  raw: unknown,
+  maxItems: number = 10
+): GroundingSourceRule[] {
+  if (!Array.isArray(raw) || maxItems <= 0) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const result: GroundingSourceRule[] = [];
+
+  for (const item of raw) {
+    if (result.length >= maxItems) break;
+    if (!item || typeof item !== 'object') continue;
+    const rawUrl = typeof (item as { url?: unknown }).url === 'string'
+      ? (item as { url: string }).url.trim()
+      : '';
+    if (!rawUrl || rawUrl.length > 500) continue;
+
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      continue;
+    }
+    if (parsed.protocol !== 'https:') continue;
+    const canonical = parsed.toString();
+    if (canonical.length > 500 || seen.has(canonical)) continue;
+    seen.add(canonical);
+
+    const rawTitle = typeof (item as { title?: unknown }).title === 'string'
+      ? (item as { title: string }).title.trim()
+      : '';
+    const title = (rawTitle || parsed.hostname).slice(0, 200);
+    result.push({ title, url: canonical });
+  }
+
+  return result;
+}
+

@@ -12,14 +12,21 @@ service firebase.storage {
     }
 
     // Treasure photos are readable strictly by verified members of that house
-    // (including after driving home). Writes are limited to verified members,
-    // image MIME types, and files <= 10 MB.
+    // (including after driving home). New uploads are uid-scoped, create-only
+    // (no overwriting another member's photo), and deletable only by the uploader
+    // for failed-save cleanup.
     match /houses/{houseId}/treasures/{allPaths=**} {
       allow read: if isHouseMember(houseId);
-      allow write: if isHouseMember(houseId)
+    }
+
+    match /houses/{houseId}/treasures/{uploaderUid}/{fileName} {
+      allow create: if isHouseMember(houseId)
+        && request.auth.uid == uploaderUid
         && request.resource != null
         && request.resource.size <= 10 * 1024 * 1024
         && request.resource.contentType.matches('image/.*');
+      allow delete: if isHouseMember(houseId)
+        && request.auth.uid == uploaderUid;
     }
 
     // Deny everything else by default.

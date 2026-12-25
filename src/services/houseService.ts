@@ -29,10 +29,17 @@ import {
 } from './treasureMerge';
 import { logClientError, logClientWarn } from './clientLogger';
 
+function createCodedGeoError(code: string, message: string): Error {
+  const err = new Error(message) as Error & { code: string };
+  err.code = code;
+  return err;
+}
+
 export function requestBrowserCoordinates(): Promise<Coordinates> {
   return new Promise((resolve, reject) => {
     if (!('geolocation' in navigator)) {
-      const err = new Error(
+      const err = createCodedGeoError(
+        'geo/unavailable-api',
         'Your phone browser cannot share location. Please try Safari on iPhone or Chrome on Android.'
       );
       logClientError('geolocation_unavailable', err);
@@ -42,17 +49,31 @@ export function requestBrowserCoordinates(): Promise<Coordinates> {
 
     const fail = (err: GeolocationPositionError) => {
       logClientError('geolocation_failed', err, { code: err.code, message: err.message });
-      reject(
-        new Error(
-          'We need your phone location to make sure you are inside the family house. Please allow Location access and try again.'
-        )
-      );
+      const coded =
+        err.code === 1
+          ? createCodedGeoError(
+              'geo/permission-denied',
+              'We need your phone location to make sure you are inside the family house. Please allow Location access and try again.'
+            )
+          : err.code === 3
+            ? createCodedGeoError(
+                'geo/timeout',
+                'Getting your location took too long. Moving closer to a window can help indoors.'
+              )
+            : createCodedGeoError(
+                'geo/position-unavailable',
+                'We could not read your phone location right now. Moving closer to a window can help indoors.'
+              );
+      reject(coded);
     };
 
     const succeed = (pos: GeolocationPosition) => {
       resolve({
         lat: pos.coords.latitude,
         lng: pos.coords.longitude,
+        ...(Number.isFinite(pos.coords.accuracy)
+          ? { accuracyMeters: Math.round(pos.coords.accuracy) }
+          : {}),
       });
     };
 
@@ -69,13 +90,13 @@ export function requestBrowserCoordinates(): Promise<Coordinates> {
           navigator.geolocation.getCurrentPosition(succeed, fail, {
             enableHighAccuracy: false,
             timeout: 10000,
-            maximumAge: 30000,
+            maximumAge: 60000,
           });
           return;
         }
         fail(err);
       },
-      { enableHighAccuracy: true, timeout: 6000, maximumAge: 15000 }
+      { enableHighAccuracy: true, timeout: 6000, maximumAge: 30000 }
     );
   });
 }
@@ -291,9 +312,14 @@ export async function joinFamilyHouse(
   coords: Coordinates
 ): Promise<HouseMembership> {
   const data = await callCloudFunction<
-    { sixDigitCode: string; lat: number; lng: number },
+    { sixDigitCode: string; lat: number; lng: number; accuracyMeters?: number },
     { houseId: string; nickname: string; distanceMeters: number }
-  >('joinHouse', { sixDigitCode, lat: coords.lat, lng: coords.lng });
+  >('joinHouse', {
+    sixDigitCode,
+    lat: coords.lat,
+    lng: coords.lng,
+    ...(coords.accuracyMeters !== undefined ? { accuracyMeters: coords.accuracyMeters } : {}),
+  });
   return {
     houseId: data.houseId,
     nickname: data.nickname,
@@ -311,9 +337,14 @@ export async function checkScanProximity(
   coords: Coordinates
 ): Promise<{ allowed: boolean; distanceMeters: number }> {
   return callCloudFunction<
-    { houseId: string; lat: number; lng: number },
+    { houseId: string; lat: number; lng: number; accuracyMeters?: number },
     { allowed: boolean; distanceMeters: number }
-  >('verifyScanProximity', { houseId: house.houseId, lat: coords.lat, lng: coords.lng });
+  >('verifyScanProximity', {
+    houseId: house.houseId,
+    lat: coords.lat,
+    lng: coords.lng,
+    ...(coords.accuracyMeters !== undefined ? { accuracyMeters: coords.accuracyMeters } : {}),
+  });
 }
 
 /**
@@ -325,9 +356,14 @@ export async function fetchHouseInviteCode(
   coords: Coordinates
 ): Promise<string> {
   const data = await callCloudFunction<
-    { houseId: string; lat: number; lng: number },
+    { houseId: string; lat: number; lng: number; accuracyMeters?: number },
     { sixDigitCode: string }
-  >('getHouseInviteCode', { houseId, lat: coords.lat, lng: coords.lng });
+  >('getHouseInviteCode', {
+    houseId,
+    lat: coords.lat,
+    lng: coords.lng,
+    ...(coords.accuracyMeters !== undefined ? { accuracyMeters: coords.accuracyMeters } : {}),
+  });
   return data.sixDigitCode;
 }
 
@@ -348,6 +384,7 @@ export async function mergeTwoFamilyHouses(params: {
       otherHouseCode: string;
       lat: number;
       lng: number;
+      accuracyMeters?: number;
     },
     {
       houseId: string;
@@ -362,6 +399,9 @@ export async function mergeTwoFamilyHouses(params: {
     otherHouseCode: params.otherHouseCode,
     lat: params.coords.lat,
     lng: params.coords.lng,
+    ...(params.coords.accuracyMeters !== undefined
+      ? { accuracyMeters: params.coords.accuracyMeters }
+      : {}),
   });
   return {
     houseId: data.houseId,
@@ -423,7 +463,7 @@ export async function saveOrMergeHouseTreasure(params: {
     if (!photo.dataUrl) continue;
     const storageRef = ref(
       services.storage,
-      `houses/${params.house.houseId}/treasures/${photoId}_${idx}.jpg`
+      `houses/${params.house.houseId}/treasures/${params.user.uid}/${photoId}_${idx}.jpg`
     );
     await uploadString(storageRef, photo.dataUrl, 'data_url');
     const url = await getDownloadURL(storageRef);
@@ -441,6 +481,9 @@ export async function saveOrMergeHouseTreasure(params: {
     houseId: params.house.houseId,
     lat: params.coords.lat,
     lng: params.coords.lng,
+    ...(params.coords.accuracyMeters !== undefined
+      ? { accuracyMeters: params.coords.accuracyMeters }
+      : {}),
     treasure: {
       matchedExistingTreasureId: params.matchedExistingTreasureId,
       title: params.research.title,

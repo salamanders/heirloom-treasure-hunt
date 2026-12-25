@@ -1,10 +1,25 @@
 import crypto from 'node:crypto';
 
 export const DEFAULT_MAX_HOUSE_RADIUS_METERS = 150;
+export const MAX_GPS_ACCURACY_TOLERANCE_METERS = 50;
 export const DEFAULT_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 export const DEFAULT_MAX_JOIN_ATTEMPTS = 5;
+export const HOUSE_JOIN_FAIL_WINDOW_MS = 60 * 60 * 1000;
+export const HOUSE_JOIN_FAIL_MAX_ATTEMPTS = 20;
 
 const EARTH_RADIUS_METERS = 6_371_000;
+
+export function effectiveHouseRadiusMeters(
+  accuracyMeters?: unknown,
+  baseMeters: number = DEFAULT_MAX_HOUSE_RADIUS_METERS
+): number {
+  const num = typeof accuracyMeters === 'number' ? accuracyMeters : Number(accuracyMeters);
+  if (!Number.isFinite(num) || num <= 0) {
+    return baseMeters;
+  }
+  const tolerance = Math.max(0, Math.min(MAX_GPS_ACCURACY_TOLERANCE_METERS, num));
+  return baseMeters + tolerance;
+}
 
 function toRadians(degrees: number): number {
   return (degrees * Math.PI) / 180;
@@ -182,7 +197,11 @@ export function decryptHouseCode(encrypted: string, pepper: string): string | nu
  */
 export function extractHouseTreasureStoragePath(
   downloadUrl: string,
-  expectedHouseId: string
+  expectedHouseId: string,
+  options?: {
+    expectedBucket?: string;
+    allowEmulator?: boolean;
+  }
 ): string | null {
   if (!downloadUrl || !expectedHouseId || expectedHouseId.includes('/')) {
     return null;
@@ -193,28 +212,56 @@ export function extractHouseTreasureStoragePath(
   } catch {
     return null;
   }
-  if (
-    parsed.protocol !== 'https:' ||
-    (parsed.hostname !== 'firebasestorage.googleapis.com' &&
-      parsed.hostname !== 'storage.googleapis.com')
-  ) {
-    return null;
-  }
 
-  const marker = '/o/';
-  const idx = parsed.pathname.indexOf(marker);
-  if (idx < 0) {
-    return null;
-  }
-  const encodedPath = parsed.pathname.slice(idx + marker.length);
-  if (!encodedPath) {
+  const isEmulatorHost =
+    options?.allowEmulator === true &&
+    parsed.protocol === 'http:' &&
+    (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
+
+  const isStandardStorageHost =
+    parsed.protocol === 'https:' &&
+    (parsed.hostname === 'firebasestorage.googleapis.com' ||
+      parsed.hostname === 'storage.googleapis.com');
+
+  if (!isStandardStorageHost && !isEmulatorHost) {
     return null;
   }
 
   let decoded: string;
-  try {
-    decoded = decodeURIComponent(encodedPath);
-  } catch {
+  const marker = '/o/';
+  const idx = parsed.pathname.indexOf(marker);
+  if (idx >= 0) {
+    if (options?.expectedBucket) {
+      const expectedPrefixEncoded = `/v0/b/${encodeURIComponent(options.expectedBucket)}/o/`;
+      const expectedPrefixRaw = `/v0/b/${options.expectedBucket}/o/`;
+      if (
+        !parsed.pathname.startsWith(expectedPrefixEncoded) &&
+        !parsed.pathname.startsWith(expectedPrefixRaw)
+      ) {
+        return null;
+      }
+    }
+    const encodedPath = parsed.pathname.slice(idx + marker.length);
+    if (!encodedPath) {
+      return null;
+    }
+    try {
+      decoded = decodeURIComponent(encodedPath);
+    } catch {
+      return null;
+    }
+  } else if (
+    parsed.hostname === 'storage.googleapis.com' &&
+    options?.expectedBucket &&
+    parsed.pathname.startsWith(`/${options.expectedBucket}/`)
+  ) {
+    const rawPath = parsed.pathname.slice(options.expectedBucket.length + 2);
+    try {
+      decoded = decodeURIComponent(rawPath);
+    } catch {
+      return null;
+    }
+  } else {
     return null;
   }
 

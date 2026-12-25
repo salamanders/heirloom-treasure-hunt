@@ -98,6 +98,7 @@ describe('BackgroundResearchQueue and 20-direction close-up enum', () => {
     const queue = new BackgroundResearchQueue({
       maxConcurrency: 2,
       getLatestTreasures: () => list,
+      getCoordsFn: async () => ({ lat: 37.4, lng: -122.1 }),
       researchFn,
       saveFn,
       onTreasureSaved: onSaved,
@@ -111,7 +112,6 @@ describe('BackgroundResearchQueue and 20-direction close-up enum', () => {
       preliminarySummary: 'Carved oak mantel clock',
       matchedExistingTreasureId: null,
       initialPhoto: { dataUrl: 'data:image/jpeg;base64,overview', sharpness: 56, isDetail: false },
-      cachedCoords: { lat: 37.4, lng: -122.1 },
     });
 
     expect(queue.isInFlightJobId(jobId)).toBe(true);
@@ -173,6 +173,7 @@ describe('BackgroundResearchQueue and 20-direction close-up enum', () => {
 
     const queue = new BackgroundResearchQueue({
       getLatestTreasures: () => list,
+      getCoordsFn: async () => ({ lat: 37.4, lng: -122.1 }),
       researchFn: async () => makeResearchResult('Bavarian Stein', 82),
       saveFn,
     });
@@ -185,7 +186,6 @@ describe('BackgroundResearchQueue and 20-direction close-up enum', () => {
       preliminarySummary: 'Stoneware stein with pewter lid',
       matchedExistingTreasureId: null,
       initialPhoto: { dataUrl: 'data:image/jpeg;base64,stein_front', sharpness: 54, isDetail: false },
-      cachedCoords: { lat: 37.4, lng: -122.1 },
     });
 
     await vi.waitFor(() => {
@@ -218,6 +218,7 @@ describe('BackgroundResearchQueue and 20-direction close-up enum', () => {
 
     const queue = new BackgroundResearchQueue({
       getLatestTreasures: () => list,
+      getCoordsFn: async () => ({ lat: 37.4, lng: -122.1 }),
       researchFn: () =>
         new Promise<HistorianResearchResult>((resolve) => {
           resolveResearch = resolve;
@@ -233,7 +234,6 @@ describe('BackgroundResearchQueue and 20-direction close-up enum', () => {
       preliminarySummary: 'Wall-to-wall carpet',
       matchedExistingTreasureId: null,
       initialPhoto: { dataUrl: 'data:image/jpeg;base64,carpet', sharpness: 40, isDetail: false },
-      cachedCoords: { lat: 37.4, lng: -122.1 },
     });
 
     expect(queue.getInFlightCatalog()).toHaveLength(1);
@@ -249,6 +249,7 @@ describe('BackgroundResearchQueue and 20-direction close-up enum', () => {
     // Also evicts a completed job matched by savedTreasureId.
     const savedQueue = new BackgroundResearchQueue({
       getLatestTreasures: () => list,
+      getCoordsFn: async () => ({ lat: 37.4, lng: -122.1 }),
       researchFn: async () => makeResearchResult('Carpet Mistake', 15),
       saveFn,
     });
@@ -261,7 +262,6 @@ describe('BackgroundResearchQueue and 20-direction close-up enum', () => {
       preliminarySummary: 'Carpet under shoes',
       matchedExistingTreasureId: null,
       initialPhoto: { dataUrl: 'data:image/jpeg;base64,carpet2', sharpness: 42, isDetail: false },
-      cachedCoords: { lat: 37.4, lng: -122.1 },
     });
 
     await vi.waitFor(() => {
