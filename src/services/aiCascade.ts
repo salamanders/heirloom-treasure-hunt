@@ -1,9 +1,9 @@
 import { getGenerativeModel, Schema, ThinkingLevel } from 'firebase/ai';
 import type {
   BoundingBox2D,
-  CloserLookGuidance,
   GroundingSource,
   HistorianResearchResult,
+  InFlightTreasureSummary,
   ScoutResult,
   TreasureRecord,
 } from '../types/treasure';
@@ -35,6 +35,16 @@ function safeBox(raw: unknown): BoundingBox2D {
     }
   }
   return [220, 220, 780, 780];
+}
+
+function optionalSafeBox(raw: unknown): BoundingBox2D | null {
+  if (Array.isArray(raw) && raw.length === 4) {
+    const nums = raw.map((v) => Math.max(0, Math.min(1000, Math.round(Number(v) || 0))));
+    if (nums[2] > nums[0] + 10 && nums[3] > nums[1] + 10) {
+      return [nums[0], nums[1], nums[2], nums[3]];
+    }
+  }
+  return null;
 }
 
 function extractJsonObject(rawText: string, stageName: string): Record<string, unknown> | null {
@@ -96,14 +106,65 @@ function parseStageJson(
   return parsed;
 }
 
+export const CLOSER_DIRECTIONS = [
+  'none',
+  'closer',
+  'super_close',
+  'avoid_glare',
+  'underside',
+  'back',
+  'inside_lid_or_door',
+  'under_rim_or_lip',
+  'dial_or_face',
+  'handle_or_stem',
+  'base_or_foot',
+  'lower_right',
+  'lower_left',
+  'upper_left',
+  'upper_right',
+  'center_plaque_or_crest',
+  'joinery_or_hardware',
+  'weave_or_stitching',
+  'blade_or_neck_stamp',
+  'hold_steadier',
+] as const;
+
+export type CloserDirectionCode = (typeof CLOSER_DIRECTIONS)[number];
+
+export const CLOSER_DIRECTION_HINTS: Record<Exclude<CloserDirectionCode, 'none'>, string> = {
+  closer: 'Lean a little closer for a clearer detail shot, or keep looking around.',
+  super_close: 'Move very close to capture the fine surface details, or keep looking around.',
+  avoid_glare: 'Tilt slightly to avoid glare on the glass or shiny surface, or keep looking around.',
+  underside: 'Check the bottom or underside for a maker stamp if easy to lift, or keep looking around.',
+  back: 'Check the back for a label, stamp, or maker mark if reachable, or keep looking around.',
+  inside_lid_or_door: 'Check inside the lid or door for a maker label or mark, or keep looking around.',
+  under_rim_or_lip: 'Look under the rim or lip for tiny stamped marks, or keep looking around.',
+  dial_or_face: 'Lean closer to the lettering on the dial or front face, or keep looking around.',
+  handle_or_stem: 'Lean closer to the handle or stem to check for tiny hallmarks, or keep looking around.',
+  base_or_foot: 'Look closely around the base edge for a stamped mark or signature, or keep looking around.',
+  lower_right: 'Lean closer to the lower-right corner to check for a signature, or keep looking around.',
+  lower_left: 'Lean closer to the lower-left corner to check for a signature, or keep looking around.',
+  upper_left: 'Lean closer to the upper-left area to check the mark or detail, or keep looking around.',
+  upper_right: 'Lean closer to the upper-right area to check the mark or detail, or keep looking around.',
+  center_plaque_or_crest: 'Lean closer to the center plaque, crest, or inscription, or keep looking around.',
+  joinery_or_hardware: 'Lean closer to a hinge, drawer joint, or metal fitting, or keep looking around.',
+  weave_or_stitching: 'Move close to the weave, backing, or stitching pattern, or keep looking around.',
+  blade_or_neck_stamp: 'Lean closer to the metal neck or blade base for a maker stamp, or keep looking around.',
+  hold_steadier: 'Hold steady a moment longer for an extra-sharp close-up, or keep looking around.',
+};
+
 /**
- * STAGE 1 — Room Scout (gemini-3.5-flash-lite, low-res frame)
- * Identifies 1–4 promising heirloom items with normalized [ymin, xmin, ymax, xmax] bounding boxes
- * and gentle, unambiguous plain-English directions (zero slang, zero dollar prices).
+ * LIVE SCOUT + CLOSE-UP COACH (gemini-helium with ThinkingLevel.MINIMAL, compact 512px frame)
+ * In one fast (~1.2–1.5s) pass:
+ * 1. Spots 1–4 promising heirloom items with normalized [ymin, xmin, ymax, xmax] bounding boxes.
+ * 2. Matches against already-saved or currently-researching house treasures to avoid duplicates.
+ * 3. Picks 1 of 20 bounded close-up directions (1 enum token) plus an optional visible detailBox2d
+ *    so the camera tags & starts background research immediately with zero blocking.
  */
 export async function scoutRoomWithGemini(
   frameDataUrl: string,
-  existingTreasures: TreasureRecord[]
+  existingTreasures: TreasureRecord[],
+  inFlightTreasures: InFlightTreasureSummary[] = []
 ): Promise<ScoutResult> {
   const { ai, models } = requireAiContext();
   const scoutSchema = Schema.object({
@@ -114,150 +175,136 @@ export async function scoutRoomWithGemini(
           properties: {
             label: Schema.string(),
             plainInstruction: Schema.string(),
-            interestReason: Schema.string(),
+            visualSummary: Schema.string(),
+            matchedExistingTreasureId: Schema.string({ nullable: true }),
+            closerDirection: Schema.enumString({ enum: [...CLOSER_DIRECTIONS] }),
             box2d: Schema.array({ items: Schema.number() }),
+            detailBox2d: Schema.array({ items: Schema.number(), nullable: true }),
           },
         }),
       }),
     },
   });
 
-  const model = getGenerativeModel(ai, {
-    model: models.stage1Scout,
-    generationConfig: {
-      responseMimeType: 'application/json',
-      responseSchema: scoutSchema,
-      thinkingConfig: {
-        thinkingLevel: ThinkingLevel.MINIMAL,
-      },
-    },
-    systemInstruction:
-      'You are a patient, warm museum guide helping grandparents and kids explore a family home for old heirloom treasures and story-rich keepsakes, including antique or vintage furniture, clocks, and rugs as well as smaller objects. Ignore modern electronics, light switches, and clutter. Use only plain, literal everyday English suitable for someone who grew up before computers. Never mention resale prices or money.',
-  });
+  const catalog = [
+    ...inFlightTreasures.map((t) => ({
+      id: t.id,
+      title: t.title,
+      visualSummary: t.visualSummary,
+    })),
+    ...existingTreasures.slice(0, 24).map((t) => ({
+      id: t.id,
+      title: t.title,
+      visualSummary: t.visualSummary,
+    })),
+  ];
+  const validKnownIds = new Set(catalog.map((c) => c.id));
 
-  const knownTitles = existingTreasures.map((t) => t.title).slice(0, 20).join('; ');
+  const systemInstruction =
+    'You are a patient, warm museum guide helping grandparents and kids explore a family home for old heirloom treasures and story-rich keepsakes, including antique or vintage furniture, clocks, and rugs as well as smaller objects. Ignore modern electronics, light switches, and clutter. Use only plain, literal everyday English suitable for someone who grew up before computers. Never mention resale prices or money.';
+
   const prompt = [
-    'Look at this room photograph and find 1 to 4 interesting heirloom objects, artwork, stained glass, old silverware, keepsakes, ceramics, steins, framed prints, textiles, vintage tools, clocks, woven rugs, or antique and vintage furniture (old chairs, tables, chests, cabinets, or desks) worth looking closer at.',
-    'Do not dismiss carved or old wooden furniture as mere room background.',
-    knownTitles ? `Already found in this house (still note them if they fill the camera): ${knownTitles}.` : '',
-    'For each item, return box2d as [ymin, xmin, ymax, xmax] normalized from 0 to 1000.',
-    'Keep plainInstruction short, calm, and literal (for example: "That framed picture looks interesting. Walk a little closer to it.").',
-  ]
-    .filter(Boolean)
-    .join('\n');
+    'Find 1 to 4 interesting heirloom objects, artwork, stained glass, old silverware, keepsakes, ceramics, steins, framed prints, textiles, vintage tools, clocks, woven rugs, or antique and vintage furniture worth looking at.',
+    'Do not dismiss carved or old wooden furniture as mere background.',
+    catalog.length > 0
+      ? `Known items in this house: ${JSON.stringify(catalog)}. If a spotted item is clearly the exact same physical object as a known item, set matchedExistingTreasureId to its exact id (and prioritize unfound items when both appear); otherwise set matchedExistingTreasureId to null.`
+      : 'Set matchedExistingTreasureId to null.',
+    'For each item return: label (short specific name), box2d ([ymin, xmin, ymax, xmax] 0..1000), plainInstruction (short calm step-closer direction if distant), and visualSummary (one brief factual sentence).',
+    'Pick closerDirection from the enum: use "none" if this view already shows everything needed, or pick the single best follow-up angle/spot (such as underside, back, dial_or_face, lower_right, handle_or_stem, avoid_glare, joinery_or_hardware, etc.) that would help confirm maker or age. Set detailBox2d ([ymin, xmin, ymax, xmax] 0..1000) ONLY when closerDirection points to a detail area currently visible on the front; otherwise null.',
+  ].join('\n');
 
-  const startedAt = Date.now();
-  const result = await model.generateContent([prompt, dataUrlToInlinePart(frameDataUrl)]);
-  warnIfSlow('stage1_scout', models.stage1Scout, startedAt);
+  const inlineFrame = dataUrlToInlinePart(frameDataUrl);
+  const runWithModel = async (modelName: string) => {
+    const model = getGenerativeModel(ai, {
+      model: modelName,
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseSchema: scoutSchema,
+        thinkingConfig: {
+          thinkingLevel: ThinkingLevel.MINIMAL,
+        },
+      },
+      systemInstruction,
+    });
+    const startedAt = Date.now();
+    const res = await model.generateContent([prompt, inlineFrame]);
+    warnIfSlow('live_scout_coach', modelName, startedAt);
+    return { text: res.response.text(), modelUsed: modelName };
+  };
+
+  let responsePayload: { text: string; modelUsed: string };
+  const primaryModel = models.stage2Coach || models.stage1Scout;
+  try {
+    responsePayload = await runWithModel(primaryModel);
+  } catch (err) {
+    if (models.stage1Scout && models.stage1Scout !== primaryModel) {
+      logClientWarn(
+        'scout_coach_model_fallback',
+        `Primary live model ${primaryModel} failed; falling back to ${models.stage1Scout}`,
+        { reason: err instanceof Error ? err.message : String(err) }
+      );
+      responsePayload = await runWithModel(models.stage1Scout);
+    } else {
+      throw err;
+    }
+  }
 
   const parsed = parseStageJson(
-    result.response.text(),
-    'stage1_scout',
+    responsePayload.text,
+    'live_scout_coach',
     'Could not read the room scan response.'
   ) as {
     roomSummary?: string;
     items?: Array<{
       label?: string;
       plainInstruction?: string;
-      interestReason?: string;
+      visualSummary?: string;
+      matchedExistingTreasureId?: string | null;
+      closerDirection?: string;
       box2d?: number[];
+      detailBox2d?: number[] | null;
     }>;
   };
 
-  const items = (parsed.items ?? []).slice(0, 4).map((item, idx) => ({
-    id: `scout_${Date.now()}_${idx}`,
-    label: String(item.label ?? 'Interesting old item'),
-    plainInstruction: String(
-      item.plainInstruction ?? 'Walk closer so we can see this item clearly.'
-    ),
-    interestReason: String(item.interestReason ?? 'Looks like it could have a fun family story.'),
-    box2d: safeBox(item.box2d),
-  }));
+  const validDirections = new Set<string>(CLOSER_DIRECTIONS);
+
+  const items = (parsed.items ?? []).slice(0, 4).map((item, idx) => {
+    const rawMatch =
+      typeof item.matchedExistingTreasureId === 'string'
+        ? item.matchedExistingTreasureId.trim()
+        : '';
+    const matchedExistingTreasureId =
+      rawMatch && rawMatch !== 'null' && validKnownIds.has(rawMatch) ? rawMatch : null;
+    const label = String(item.label ?? 'Interesting old item');
+    const visualSummary = String(item.visualSummary ?? label);
+    const rawDir = typeof item.closerDirection === 'string' ? item.closerDirection.trim() : 'none';
+    const dirCode: CloserDirectionCode = validDirections.has(rawDir)
+      ? (rawDir as CloserDirectionCode)
+      : 'none';
+    const needsCloserLook = dirCode !== 'none';
+    const closerHint = needsCloserLook ? CLOSER_DIRECTION_HINTS[dirCode] : undefined;
+
+    return {
+      id: `scout_${Date.now()}_${idx}`,
+      label,
+      plainInstruction: String(
+        item.plainInstruction ?? 'Walk closer so we can see this item clearly.'
+      ),
+      interestReason: visualSummary,
+      visualSummary,
+      preliminarySummary: visualSummary,
+      matchedExistingTreasureId,
+      needsCloserLook,
+      closerHint,
+      box2d: safeBox(item.box2d),
+      detailBox2d: needsCloserLook ? optionalSafeBox(item.detailBox2d) : null,
+    };
+  });
 
   return {
     items,
     roomSummary: String(parsed.roomSummary ?? 'Looking gently around the room.'),
-    modelUsed: models.stage1Scout,
-  };
-}
-
-/**
- * STAGE 2 — Closer-Look Guidance & Deduplicator (gemini-helium, sharp frame)
- * Inspects the chosen item, checks if it matches a treasure already found in this house,
- * and returns custom plain-English guidance + target box if moving closer would help.
- */
-export async function inspectCloserWithGemini(
-  photoDataUrl: string,
-  targetLabel: string,
-  existingTreasures: TreasureRecord[]
-): Promise<CloserLookGuidance> {
-  const { ai, models } = requireAiContext();
-  const guidanceSchema = Schema.object({
-    properties: {
-      matchedExistingTreasureId: Schema.string({ nullable: true }),
-      workingTitle: Schema.string(),
-      visualSummary: Schema.string(),
-      preliminarySummary: Schema.string(),
-      needsCloserLook: Schema.boolean(),
-      guidanceText: Schema.string(),
-      targetBox2d: Schema.array({ items: Schema.number(), nullable: true }),
-    },
-  });
-
-  const model = getGenerativeModel(ai, {
-    model: models.stage2Coach,
-    generationConfig: {
-      responseMimeType: 'application/json',
-      responseSchema: guidanceSchema,
-      thinkingConfig: {
-        thinkingLevel: ThinkingLevel.MINIMAL,
-      },
-    },
-    systemInstruction:
-      'You are a careful, patient heirloom guide helping a family check details like signatures, potter stamps, silverware hallmarks, labels, or dates. Never mention resale prices or market value. Use crystal-clear, literal everyday English.',
-  });
-
-  const catalog = existingTreasures.map((t) => ({
-    id: t.id,
-    title: t.title,
-    visualSummary: t.visualSummary,
-  }));
-
-  const prompt = [
-    `The family is looking closely at: ${targetLabel}.`,
-    `Compare against already found treasures in this house: ${JSON.stringify(catalog)}. If this is clearly the exact same physical object, set matchedExistingTreasureId to that treasure's id; otherwise null.`,
-    'Tell the user if guiding them to point closer at one specific detail (like a lower-right signature, a stamp underneath, a hallmark on a handle, or a label) would help confirm who made it or when.',
-    'If moving closer helps, return needsCloserLook=true, a plain-English guidanceText telling them gently where to point, and targetBox2d as [ymin, xmin, ymax, xmax] normalized 0..1000.',
-  ].join('\n');
-
-  const startedAt = Date.now();
-  const result = await model.generateContent([prompt, dataUrlToInlinePart(photoDataUrl)]);
-  warnIfSlow('stage2_coach', models.stage2Coach, startedAt);
-
-  const parsed = parseStageJson(
-    result.response.text(),
-    'stage2_coach',
-    'Could not read the closer-look guidance response.'
-  );
-
-  return {
-    matchedExistingTreasureId:
-      typeof parsed.matchedExistingTreasureId === 'string' &&
-      parsed.matchedExistingTreasureId.trim().length > 0 &&
-      parsed.matchedExistingTreasureId !== 'null'
-        ? parsed.matchedExistingTreasureId.trim()
-        : null,
-    workingTitle: String(parsed.workingTitle ?? targetLabel),
-    visualSummary: String(parsed.visualSummary ?? targetLabel),
-    preliminarySummary: String(
-      parsed.preliminarySummary ?? 'This piece has interesting handmade details.'
-    ),
-    needsCloserLook: Boolean(parsed.needsCloserLook),
-    guidanceText: String(
-      parsed.guidanceText ??
-        'Move a little closer to look for a signature, date, or stamped mark.'
-    ),
-    targetBox2d: parsed.needsCloserLook ? safeBox(parsed.targetBox2d) : null,
+    modelUsed: responsePayload.modelUsed,
   };
 }
 

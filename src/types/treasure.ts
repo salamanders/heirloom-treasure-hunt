@@ -11,22 +11,24 @@ export interface ScoutCandidate {
   interestReason: string;
   box2d: BoundingBox2D; // Normalized 0..1000 coordinates from Gemini
   cropDataUrl?: string;
+  matchedExistingTreasureId?: string | null;
+  visualSummary?: string;
+  preliminarySummary?: string;
+  needsCloserLook?: boolean;
+  closerHint?: string;
+  detailBox2d?: BoundingBox2D | null;
+}
+
+export interface InFlightTreasureSummary {
+  id: string;
+  title: string;
+  visualSummary: string;
 }
 
 export interface ScoutResult {
   items: ScoutCandidate[];
   roomSummary: string;
   modelUsed: string;
-}
-
-export interface CloserLookGuidance {
-  matchedExistingTreasureId: string | null;
-  workingTitle: string;
-  visualSummary: string;
-  preliminarySummary: string;
-  needsCloserLook: boolean;
-  guidanceText: string;
-  targetBox2d: BoundingBox2D | null;
 }
 
 export interface GroundingSource {
@@ -110,9 +112,6 @@ export type HuntStage =
   | 'idle-resting'
   | 'scouting'
   | 'guide-closer'
+  | 'tagged-live'
   | 'crop-picker'
-  | 'inspecting'
-  | 'guiding-closer'
-  | 'researching'
-  | 'story-card'
   | 'outside-house-blocked';

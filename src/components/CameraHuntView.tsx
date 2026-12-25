@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   BoundingBox2D,
-  CloserLookGuidance,
+  Coordinates,
   HouseMembership,
   HuntStage,
   ScoutCandidate,
@@ -36,20 +36,16 @@ import {
   MultiPatchTracker,
   OnDeviceSceneEmbedder,
   RollingGrayBreadcrumbBuffer,
+  type TrackStartItem,
   computeVisualDetailScore,
 } from '../vision/onDeviceVision';
-import {
-  inspectCloserWithGemini,
-  researchStoryWithGemini,
-  scoutRoomWithGemini,
-} from '../services/aiCascade';
+import { scoutRoomWithGemini } from '../services/aiCascade';
+import type { BackgroundResearchQueue } from '../services/backgroundResearch';
 import {
   checkScanProximity,
   requestBrowserCoordinates,
-  saveOrMergeHouseTreasure,
 } from '../services/houseService';
 import { getActiveModelNames } from '../services/firebase';
-import { filterSharpPhotoSet } from '../services/treasureMerge';
 import { logClientError, logClientWarn } from '../services/clientLogger';
 import {
   isCameraStartReady,
@@ -58,27 +54,29 @@ import {
 } from '../vision/cameraStartup';
 import { BottomActionBar } from './BottomActionBar';
 import { MultiItemCropPicker } from './MultiItemCropPicker';
-import { TreasureStoryCard } from './TreasureStoryCard';
 
-const MIN_GUIDANCE_DWELL_MS = 8_000;
-const MIN_GUIDE_BOX_LOCK_MS = 900;
-const SCOUT_COOLDOWN_MS = 2_000;
-const EMPTY_SCOUT_RETRY_MS = 6_500;
-const CLOSER_READ_HEADSTART_MS = 5_000;
-const CLOSER_AUTO_RESEARCH_MS = 16_000;
+const MIN_GUIDANCE_DWELL_MS = 6_000;
+const MIN_GUIDE_BOX_LOCK_MS = 750;
+const MIN_LEAN_IN_AFTER_TAG_MS = 1_100;
+const SCOUT_COOLDOWN_MS = 1_500;
+const EMPTY_SCOUT_RETRY_MS = 6_000;
+const SAMPLE_INTERVAL_MS = 360;
 const TRACKER_GRID_SIZE = 64;
 const TRACKER_WHIP_PAN_DELTA = 32;
 const MIN_SCOUT_SHARPNESS = 20;
-const MIN_CLOSEUP_SHARPNESS = 42;
+const MIN_CLOSEUP_SHARPNESS = 40;
 const INITIAL_GUIDE_HEADING = 'Looking Around the Room';
 const INITIAL_GUIDE_TEXT =
-  'Point your camera steadily at a wall, shelf, or piece of furniture to look for interesting old items.';
+  'Point your camera steadily at a wall, shelf, or piece of furniture to tag interesting old items while you explore.';
 
 interface CameraHuntViewProps {
   user: UserProfile;
   house: HouseMembership;
   treasures: TreasureRecord[];
-  onTreasuresUpdated: (nextList: TreasureRecord[]) => void;
+  researchQueue: BackgroundResearchQueue;
+  latestCompletedFind: TreasureRecord | null;
+  backgroundError: string | null;
+  onClearBackgroundError: () => void;
   onViewLeaderboard: () => void;
   onOpenInvite: () => void;
 }
@@ -87,6 +85,17 @@ interface OverlayBox {
   box: BoundingBox2D;
   label: string;
   color: string;
+  variant?: 'guide' | 'tagged' | 'detail';
+}
+
+interface ActiveTagSession {
+  jobId: string | null;
+  matchedSavedId: string | null;
+  candidate: ScoutCandidate;
+  taggedAtMs: number;
+  baselineHash: string;
+  baselineEmbedding: Float32Array | null;
+  closeUpAdded: boolean;
 }
 
 function drawRoundedRect(
@@ -181,6 +190,14 @@ function drawOverlays(
     const h = ((ymax - ymin) / 1000) * height;
 
     ctx.save();
+    if (entry.variant === 'tagged') {
+      // Steady, calm warm-green halo around tagged items (zero flashing or pulsing).
+      ctx.strokeStyle = 'rgba(46, 158, 95, 0.38)';
+      ctx.lineWidth = 22;
+      drawRoundedRect(ctx, x, y, w, h, 16);
+      ctx.stroke();
+    }
+
     ctx.strokeStyle = '#FFFDF8';
     ctx.lineWidth = 9;
     drawRoundedRect(ctx, x, y, w, h, 14);
@@ -197,7 +214,7 @@ function drawOverlays(
     const pillX = Math.max(20, Math.min(width - textWidth - 20, x));
     const pillY = y >= 52 ? y - 42 : Math.min(height - 48, Math.max(16, y + h + 8));
 
-    ctx.fillStyle = '#231B15';
+    ctx.fillStyle = entry.variant === 'tagged' ? '#16442B' : '#231B15';
     drawRoundedRect(ctx, pillX, pillY, textWidth, 34, 8);
     ctx.fill();
     ctx.strokeStyle = '#FFFDF8';
@@ -209,7 +226,9 @@ function drawOverlays(
     ctx.fillText(entry.label, pillX + 12, pillY + 17, textWidth - 24);
     ctx.restore();
 
-    if (showArrowToPrimary && idx === 0) {
+    const shouldConsiderArrow =
+      entry.variant === 'detail' || (showArrowToPrimary && idx === 0 && entry.variant !== 'tagged');
+    if (shouldConsiderArrow) {
       const endpoints = computePointerArrowEndpoints(entry.box, width, height);
       if (endpoints) {
         drawPointerArrow(
@@ -229,7 +248,10 @@ export function CameraHuntView({
   user,
   house,
   treasures,
-  onTreasuresUpdated,
+  researchQueue,
+  latestCompletedFind,
+  backgroundError,
+  onClearBackgroundError,
   onViewLeaderboard,
   onOpenInvite,
 }: CameraHuntViewProps) {
@@ -255,17 +277,12 @@ export function CameraHuntView({
   const liveOverlayBoxesRef = useRef<OverlayBox[]>([]);
   const trackedCandidateRef = useRef<ScoutCandidate | null>(null);
   const trackedCandidatesByIdRef = useRef<Map<string, ScoutCandidate>>(new Map());
+  const activeTagRef = useRef<ActiveTagSession | null>(null);
+  const verifiedCoordsRef = useRef<Coordinates | null>(null);
+  const lastAnnouncedFindIdRef = useRef<string | null>(null);
 
   const lastAccelMagRef = useRef<number | null>(null);
   const latestAccelDeltaRef = useRef<number>(0);
-
-  const capturedPhotosRef = useRef<
-    Array<{ dataUrl: string; sharpness: number; isDetail?: boolean }>
-  >([]);
-  const guidingCloserStartedAtRef = useRef<number>(0);
-  const closerBaselineCapturedRef = useRef<boolean>(false);
-  const closerBaselineHashRef = useRef<string>('');
-  const closerBaselineEmbeddingRef = useRef<Float32Array | null>(null);
 
   const flowTokenRef = useRef<number>(0);
   const watchdogRef = useRef<{
@@ -301,18 +318,10 @@ export function CameraHuntView({
   const [guidanceHeading, setGuidanceHeading] = useState(INITIAL_GUIDE_HEADING);
   const [guidanceText, setGuidanceText] = useState(INITIAL_GUIDE_TEXT);
   const [scoutCandidates, setScoutCandidates] = useState<ScoutCandidate[]>([]);
-  const [chosenCandidate, setChosenCandidate] = useState<ScoutCandidate | null>(null);
-  const [closerGuidance, setCloserGuidance] = useState<CloserLookGuidance | null>(null);
-  const [frozenPhotoUrl, setFrozenPhotoUrl] = useState<string | null>(null);
-  const [savedStory, setSavedStory] = useState<TreasureRecord | null>(null);
-  const [proximityDistance, setProximityDistance] = useState<number | null>(null);
   const [proximityStatus, setProximityStatus] = useState<ProximityGateStatus>('checking');
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
-  const isSheetStage =
-    stage === 'outside-house-blocked' ||
-    stage === 'crop-picker' ||
-    (stage === 'story-card' && Boolean(savedStory));
+  const isSheetStage = stage === 'outside-house-blocked' || stage === 'crop-picker';
 
   const resetWatchdog = useCallback(() => {
     watchdogRef.current = {
@@ -365,6 +374,21 @@ export function CameraHuntView({
     };
   }, []);
 
+  // Gently mention newly finished background finds in the bottom guidance panel when camera is idle.
+  useEffect(() => {
+    if (!latestCompletedFind) return;
+    if (lastAnnouncedFindIdRef.current === latestCompletedFind.id) return;
+    lastAnnouncedFindIdRef.current = latestCompletedFind.id;
+
+    if (stageRef.current === 'scouting' && Date.now() >= guidanceLockedUntilRef.current) {
+      setGuidanceHeading(`Added to List: ${latestCompletedFind.title}`);
+      setGuidanceText(
+        `Scored ${latestCompletedFind.coolnessScore} Coolness Points. Open Our Family's Treasure List anytime to read its story, or keep looking around.`
+      );
+      guidanceLockedUntilRef.current = Date.now() + 4_500;
+    }
+  }, [latestCompletedFind]);
+
   // Paints ONLY the transparent overlay canvas aligned to the visible object-fit: cover viewport.
   const paintOverlayCanvas = useCallback((boxes: OverlayBox[], showArrow: boolean) => {
     const canvas = canvasRef.current;
@@ -402,12 +426,13 @@ export function CameraHuntView({
     liveOverlayBoxesRef.current = [];
     trackedCandidateRef.current = null;
     trackedCandidatesByIdRef.current.clear();
+    activeTagRef.current = null;
     paintOverlayCanvas([], false);
   }, [paintOverlayCanvas]);
 
-  // Clear overlays whenever we leave the live-guidance or steady-inspection stages.
+  // Clear overlays whenever we leave the live-box stages.
   useEffect(() => {
-    if (stage !== 'guide-closer' && stage !== 'guiding-closer' && stage !== 'inspecting') {
+    if (stage !== 'guide-closer' && stage !== 'tagged-live') {
       paintOverlayCanvas([], false);
     }
   }, [paintOverlayCanvas, stage]);
@@ -452,8 +477,8 @@ export function CameraHuntView({
       const { video, crop, viewW, viewH } = visible;
       const scale = maxDim / Math.max(viewW, viewH, 1);
       const tempCanvas = document.createElement('canvas');
-      tempCanvas.width = Math.max(240, Math.round(viewW * scale));
-      tempCanvas.height = Math.max(240, Math.round(viewH * scale));
+      tempCanvas.width = Math.max(200, Math.round(viewW * scale));
+      tempCanvas.height = Math.max(200, Math.round(viewH * scale));
       const ctx = tempCanvas.getContext('2d');
       if (!ctx) return null;
 
@@ -473,7 +498,7 @@ export function CameraHuntView({
     [getVisibleVideoCrop]
   );
 
-  // Captures a crisp JPEG matching the exact visible viewport aspect ratio (max 960px longest side).
+  // Captures a crisp 960px JPEG for saving & historian research.
   const captureCleanFrame = useCallback((): {
     dataUrl: string;
     sharpness: number;
@@ -502,7 +527,6 @@ export function CameraHuntView({
   const recoverToScoutingOnError = useCallback(
     (heading: string, err: unknown, fallbackMsg: string, resetStage: boolean = true) => {
       const msg = err instanceof Error ? err.message : fallbackMsg;
-      setFrozenPhotoUrl(null);
       setErrorBanner(msg);
       setGuidanceHeading(heading);
       setGuidanceText(msg);
@@ -524,9 +548,9 @@ export function CameraHuntView({
     (async () => {
       try {
         const coords = await requestBrowserCoordinates();
+        verifiedCoordsRef.current = coords;
         const check = await checkScanProximity({ houseId: house.houseId }, coords);
         if (!active) return;
-        setProximityDistance(check.distanceMeters);
         if (!check.allowed) {
           setProximityStatus('blocked');
           clearOverlayAndTracker();
@@ -575,7 +599,8 @@ export function CameraHuntView({
     const currentStage = stageRef.current;
     if (
       currentStage === 'idle-resting' ||
-      currentStage === 'guide-closer'
+      currentStage === 'guide-closer' ||
+      currentStage === 'tagged-live'
     ) {
       flowTokenRef.current += 1;
       scoutInFlightRef.current = false;
@@ -596,7 +621,6 @@ export function CameraHuntView({
   }, [clearOverlayAndTracker, clearScoutSceneMemory, resetWatchdog]);
 
   // Manage live rear camera stream ONCE proximity is verified and the tab is foregrounded.
-  // Releases on screen lock/background and cleanly restarts on unlock or track interruption.
   useEffect(() => {
     if (proximityStatus !== 'allowed') {
       ensureCameraHealthyRef.current = null;
@@ -811,6 +835,7 @@ export function CameraHuntView({
         })
         .catch((err) => {
           if (disposed || myToken !== cameraRequestTokenRef.current) return;
+
           if (allowTransientRetry && isTransientCameraStartError(err)) {
             retryTimer = window.setTimeout(() => {
               retryTimer = undefined;
@@ -896,7 +921,8 @@ export function CameraHuntView({
       lastTrackerGrayRef.current = null;
       if (
         stageRef.current === 'scouting' ||
-        stageRef.current === 'guide-closer'
+        stageRef.current === 'guide-closer' ||
+        stageRef.current === 'tagged-live'
       ) {
         clearOverlayAndTracker();
         flowTokenRef.current += 1;
@@ -931,17 +957,9 @@ export function CameraHuntView({
       }
     };
 
-    const onPageHide = () => {
-      handlePageHidden();
-    };
-
-    const onPageShow = () => {
-      handlePageVisible('pageshow');
-    };
-
-    const onResume = () => {
-      handlePageVisible('resume');
-    };
+    const onPageHide = () => handlePageHidden();
+    const onPageShow = () => handlePageVisible('pageshow');
+    const onResume = () => handlePageVisible('resume');
 
     const onWindowFocus = () => {
       if (wasBackgroundedRef.current) {
@@ -992,254 +1010,234 @@ export function CameraHuntView({
     };
   }, [clearOverlayAndTracker, proximityStatus, wakeAndResetScanStateAfterSleep]);
 
-  // Stage 3: Research while keeping the sharpest captured photo visible inside the viewfinder.
-  const runResearchAndSave = useCallback(
-    async (
-      targetTitle: string,
-      preliminarySummary: string,
-      photos: Array<{ dataUrl: string; sharpness: number; isDetail?: boolean }>,
-      matchedId: string | null,
-      tokenOverride?: number
-    ) => {
-      const myToken = tokenOverride ?? ++flowTokenRef.current;
-      clearOverlayAndTracker();
-      const crispPhotos = filterSharpPhotoSet(photos.filter((p) => Boolean(p.dataUrl))).kept;
-      const previewPhoto = crispPhotos[0]?.dataUrl || null;
-      setFrozenPhotoUrl(previewPhoto);
-      setStage('researching');
-      setGuidanceHeading('Looking Up Historical Facts');
-      setGuidanceText(
-        `Checking history and maker records for ${targetTitle}. Keep holding relaxed — the details will open when ready.`
-      );
-
-      try {
-        const research = await researchStoryWithGemini({
-          photoDataUrls: crispPhotos.map((p) => p.dataUrl),
-          workingTitle: targetTitle,
-          preliminarySummary,
-        });
-
-        if (flowTokenRef.current !== myToken) return;
-
-        const coords = await requestBrowserCoordinates();
-        if (flowTokenRef.current !== myToken) return;
-
-        const saved = await saveOrMergeHouseTreasure({
-          user,
-          house,
-          coords,
-          existingTreasures: treasures,
-          matchedExistingTreasureId: matchedId,
-          research,
-          photos: crispPhotos,
-        });
-
-        if (flowTokenRef.current !== myToken) return;
-
-        setFrozenPhotoUrl(null);
-        onTreasuresUpdated(saved.updatedList);
-        setSavedStory(saved.savedTreasure);
-        setStage('story-card');
-      } catch (err) {
-        if (flowTokenRef.current !== myToken) return;
-        logClientError('runResearchAndSave', err, {
-          stage: 'researching',
-          houseId: house.houseId,
-          model: getActiveModelNames().stage3Historian,
-          photoCount: crispPhotos.length,
-        });
-        recoverToScoutingOnError(
-          'Could Not Finish Research',
-          err,
-          'We had trouble finishing the research. Please try again.'
-        );
-      }
-    },
-    [clearOverlayAndTracker, house, onTreasuresUpdated, recoverToScoutingOnError, treasures, user]
-  );
-
-  // Stage 2: Closer-Look Guidance & Deduplicator.
-  const beginInspectionForCandidate = useCallback(
-    async (
+  /**
+   * Non-blocking live tag + background research launcher.
+   * Draws a steady glowing green bounding box around the item, starts Stage 3 deep research
+   * immediately in the background, and displays any fast close-up hint while keeping the camera live.
+   */
+  const tagCandidateAndKeepHunting = useCallback(
+    (
       candidate: ScoutCandidate,
-      tokenOverride?: number,
-      initialFrame?: {
+      frame?: {
         dataUrl: string;
         sharpness: number;
         capturedAtMs?: number;
+        smallGray?: Uint8Array;
         gray64?: Uint8Array;
-        overlays?: OverlayBox[];
+        embedding?: Float32Array | null;
       }
     ) => {
-      const myToken = tokenOverride ?? ++flowTokenRef.current;
-      multiTrackerRef.current.clear();
-      lastTrackerGrayRef.current = null;
-      trackedCandidateRef.current = null;
-      trackedCandidatesByIdRef.current.clear();
       setErrorBanner(null);
-      setChosenCandidate(candidate);
+      onClearBackgroundError();
 
-      let firstUrl = initialFrame?.dataUrl || '';
-      let firstSharpness = initialFrame?.sharpness ?? 0;
-      let firstCapturedAtMs = initialFrame?.capturedAtMs ?? Date.now();
-      let firstGray64: Uint8Array | null = initialFrame?.gray64 ?? null;
+      const now = Date.now();
+      let photoUrl = frame?.dataUrl || '';
+      let photoSharpness = frame?.sharpness ?? 0;
+      let photoCapturedAtMs = frame?.capturedAtMs ?? now;
+      let smallGray = frame?.smallGray;
+      let refGray64 = frame?.gray64 ?? null;
 
-      if (!firstUrl) {
-        const now = Date.now();
+      if (!photoUrl) {
         const recentBuffered = burstBufferRef.current.getSharpest();
-        const isFreshBuffer = Boolean(
+        const isFresh = Boolean(
           recentBuffered &&
             recentBuffered.dataUrl &&
-            now - recentBuffered.capturedAtMs <= 3_000
+            now - recentBuffered.capturedAtMs <= 2_500
         );
         const liveGray = sampleGray64FromVideo();
         const clean = captureCleanFrame();
-        if (isFreshBuffer && recentBuffered && recentBuffered.sharpnessScore >= clean.sharpness) {
-          firstUrl = recentBuffered.dataUrl;
-          firstSharpness = recentBuffered.sharpnessScore;
-          firstCapturedAtMs = recentBuffered.capturedAtMs;
-          firstGray64 = recentBuffered.gray64 ?? liveGray;
+        if (isFresh && recentBuffered && recentBuffered.sharpnessScore >= clean.sharpness) {
+          photoUrl = recentBuffered.dataUrl;
+          photoSharpness = recentBuffered.sharpnessScore;
+          photoCapturedAtMs = recentBuffered.capturedAtMs;
+          smallGray = recentBuffered.smallGray;
+          refGray64 = recentBuffered.gray64 ?? liveGray;
         } else if (clean.dataUrl) {
-          firstUrl = clean.dataUrl;
-          firstSharpness = clean.sharpness;
-          firstCapturedAtMs = now;
-          firstGray64 = liveGray;
+          photoUrl = clean.dataUrl;
+          photoSharpness = clean.sharpness;
+          photoCapturedAtMs = now;
+          smallGray = clean.smallGray;
+          refGray64 = liveGray;
         } else if (candidate.cropDataUrl) {
-          firstUrl = candidate.cropDataUrl;
-          firstSharpness = 50;
-          firstCapturedAtMs = now;
-          firstGray64 = liveGray;
+          photoUrl = candidate.cropDataUrl;
+          photoSharpness = 50;
+          photoCapturedAtMs = now;
+          refGray64 = liveGray;
         }
       }
 
-      const inspectOverlays = initialFrame?.overlays ?? [];
-      liveOverlayBoxesRef.current = inspectOverlays;
-      paintOverlayCanvas(inspectOverlays, false);
+      const baselineCanvas = captureViewportCanvas(256);
+      const baselineHash =
+        smallGray && smallGray.length > 0
+          ? computeScenePerceptualHash(smallGray)
+          : baselineCanvas
+            ? computeScenePerceptualHash(extractSmallGrayscale(baselineCanvas))
+            : '';
+      const baselineEmbedding =
+        frame?.embedding !== undefined
+          ? frame.embedding
+          : baselineCanvas
+            ? embedderRef.current?.embedCanvas(baselineCanvas) ?? null
+            : null;
 
-      setFrozenPhotoUrl(firstUrl || null);
-      setStage('inspecting');
-      setGuidanceHeading('Looking Closely at This Item');
-      setGuidanceText(`Checking details on the ${candidate.label}...`);
+      const matchedId = candidate.matchedExistingTreasureId ?? null;
+      const isAlreadyInFlight = researchQueue.isInFlightJobId(matchedId);
+      const existingSaved = matchedId ? treasures.find((t) => t.id === matchedId) ?? null : null;
 
-      const initialPhotos = firstUrl
-        ? [{ dataUrl: firstUrl, sharpness: firstSharpness, isDetail: false }]
-        : [];
-      capturedPhotosRef.current = initialPhotos;
+      let jobId: string | null = null;
+      let matchedSavedId: string | null = null;
+      let boxPillLabel = `${candidate.label} — Research Started`;
+      let heading = `${candidate.label} — Research Started`;
+      let text =
+        candidate.needsCloserLook && candidate.closerHint
+          ? `${candidate.closerHint} Researching its history in the background.`
+          : 'Researching its history in the background. Point at another item whenever you are ready.';
 
-      try {
-        const guidance = await inspectCloserWithGemini(firstUrl, candidate.label, treasures);
-        if (flowTokenRef.current !== myToken) return;
-
-        setCloserGuidance(guidance);
-
-        if (guidance.needsCloserLook && guidance.targetBox2d) {
-          setFrozenPhotoUrl(null);
-          guidingCloserStartedAtRef.current = Date.now();
-          closerBaselineCapturedRef.current = false;
-          closerBaselineHashRef.current = '';
-          closerBaselineEmbeddingRef.current = null;
-          guidanceLockedUntilRef.current = Date.now() + MIN_GUIDANCE_DWELL_MS;
-          burstBufferRef.current.clear();
-
-          const liveGray = sampleGray64FromVideo();
-          const targetItem = {
-            id: 'closer_target',
-            label: guidance.workingTitle,
-            color: '#1B4D89',
-            box: guidance.targetBox2d,
-            isPrimary: true,
-          };
-
-          if (firstGray64) {
-            const crumbs = breadcrumbsRef.current.getSince(firstCapturedAtMs);
-            if (liveGray) {
-              crumbs.push(liveGray);
-            }
-            const caughtUp = multiTrackerRef.current.startAndCatchUp(
-              firstGray64,
-              [targetItem],
-              crumbs
-            );
-            if (!caughtUp.lostAll && caughtUp.boxes.length > 0) {
-              const liveBox: OverlayBox = {
-                box: caughtUp.boxes[0].box,
-                label: guidance.workingTitle,
-                color: '#1B4D89',
-              };
-              lastTrackerGrayRef.current = liveGray;
-              liveOverlayBoxesRef.current = [liveBox];
-              paintOverlayCanvas([liveBox], true);
-            } else {
-              clearOverlayAndTracker();
-            }
-          } else if (liveGray) {
-            const overlay: OverlayBox = {
-              box: guidance.targetBox2d,
-              label: guidance.workingTitle,
-              color: '#1B4D89',
-            };
-            multiTrackerRef.current.startAll(liveGray, [targetItem]);
-            lastTrackerGrayRef.current = liveGray;
-            liveOverlayBoxesRef.current = [overlay];
-            paintOverlayCanvas([overlay], true);
-          } else {
-            clearOverlayAndTracker();
-          }
-
-          setStage('guiding-closer');
-          setGuidanceHeading('Look a Little Closer');
-          setGuidanceText(guidance.guidanceText);
+      if (isAlreadyInFlight && matchedId) {
+        jobId = matchedId;
+      } else if (existingSaved) {
+        matchedSavedId = existingSaved.id;
+        if (photoUrl && photoSharpness > existingSaved.heroPhotoSharpness + 4) {
+          jobId = researchQueue.enqueue({
+            user,
+            house,
+            workingTitle: existingSaved.title,
+            visualSummary: candidate.visualSummary || existingSaved.visualSummary,
+            preliminarySummary: candidate.preliminarySummary || existingSaved.visualSummary,
+            matchedExistingTreasureId: existingSaved.id,
+            initialPhoto: { dataUrl: photoUrl, sharpness: photoSharpness, isDetail: false },
+            cachedCoords: verifiedCoordsRef.current,
+          });
+          boxPillLabel = `${existingSaved.title} — Sharper Photo Added`;
+          heading = `Updating Photo: ${existingSaved.title}`;
+          text = 'Found a clearer picture for your family list. Keep looking around.';
         } else {
-          await runResearchAndSave(
-            guidance.workingTitle,
-            guidance.preliminarySummary,
-            initialPhotos,
-            guidance.matchedExistingTreasureId,
-            myToken
-          );
+          boxPillLabel = `${existingSaved.title} — In Family List`;
+          heading = `Already Found: ${existingSaved.title}`;
+          text =
+            candidate.needsCloserLook && candidate.closerHint
+              ? `Already in your list (${existingSaved.coolnessScore} Coolness Points). ${candidate.closerHint}`
+              : `Already in your list (${existingSaved.coolnessScore} Coolness Points). Point at another item to keep exploring.`;
         }
-      } catch (err) {
-        if (flowTokenRef.current !== myToken) return;
-        logClientError('beginInspectionForCandidate', err, {
-          stage: 'inspecting',
-          houseId: house.houseId,
-          model: getActiveModelNames().stage2Coach,
+      } else if (photoUrl) {
+        jobId = researchQueue.enqueue({
+          user,
+          house,
+          workingTitle: candidate.label,
+          visualSummary: candidate.visualSummary || candidate.label,
+          preliminarySummary:
+            candidate.preliminarySummary || candidate.visualSummary || candidate.label,
+          matchedExistingTreasureId: null,
+          initialPhoto: { dataUrl: photoUrl, sharpness: photoSharpness, isDetail: false },
+          cachedCoords: verifiedCoordsRef.current,
         });
-        recoverToScoutingOnError(
-          'Could Not Look Closer',
-          err,
-          'Could not look closer right now. Please keep the phone steady and try again.'
-        );
       }
+
+      activeTagRef.current = {
+        jobId,
+        matchedSavedId,
+        candidate,
+        taggedAtMs: now,
+        baselineHash,
+        baselineEmbedding,
+        closeUpAdded: false,
+      };
+      burstBufferRef.current.clear();
+
+      // Anchor live glowing bounding box (+ optional detail target box) and catch up to current live frame.
+      const liveGray = sampleGray64FromVideo();
+      const trackItems: TrackStartItem[] = [
+        {
+          id: 'tagged_primary',
+          label: boxPillLabel,
+          color: '#1E5638',
+          box: candidate.box2d,
+          isPrimary: true,
+        },
+      ];
+      if (candidate.needsCloserLook && candidate.detailBox2d) {
+        trackItems.push({
+          id: 'tagged_detail',
+          label: 'Closer Detail Spot',
+          color: '#1B4D89',
+          box: candidate.detailBox2d,
+          isPrimary: false,
+        });
+      }
+
+      let overlays: OverlayBox[] = [];
+      if (refGray64) {
+        const crumbs = breadcrumbsRef.current.getSince(photoCapturedAtMs);
+        if (liveGray) {
+          crumbs.push(liveGray);
+        }
+        const caughtUp = multiTrackerRef.current.startAndCatchUp(refGray64, trackItems, crumbs);
+        if (!caughtUp.lostAll && caughtUp.boxes.length > 0) {
+          overlays = caughtUp.boxes.map((b) => ({
+            box: b.box,
+            label: b.label,
+            color: b.color,
+            variant: b.id === 'tagged_detail' ? 'detail' : 'tagged',
+          }));
+          lastTrackerGrayRef.current = liveGray;
+        } else {
+          multiTrackerRef.current.clear();
+        }
+      } else if (liveGray) {
+        multiTrackerRef.current.startAll(liveGray, trackItems);
+        lastTrackerGrayRef.current = liveGray;
+        overlays = trackItems.map((b) => ({
+          box: b.box,
+          label: b.label,
+          color: b.color,
+          variant: b.id === 'tagged_detail' ? 'detail' : 'tagged',
+        }));
+      }
+
+      liveOverlayBoxesRef.current = overlays;
+      paintOverlayCanvas(overlays, false);
+      guidanceLockedUntilRef.current = now + MIN_GUIDANCE_DWELL_MS;
+      pendingGuideResetRef.current = false;
+      setStage('tagged-live');
+      setGuidanceHeading(heading);
+      setGuidanceText(text);
     },
     [
       captureCleanFrame,
-      clearOverlayAndTracker,
-      house.houseId,
+      captureViewportCanvas,
+      house,
+      onClearBackgroundError,
       paintOverlayCanvas,
-      recoverToScoutingOnError,
-      runResearchAndSave,
+      researchQueue,
       sampleGray64FromVideo,
       treasures,
+      user,
     ]
   );
 
-  // Stage 1: Room Scout (no filler "Checking This View..." overwrite).
+  // Unified ~1.2–1.5s Live Scout + Close-Up Coach pass (compact 512px upload + crisp 960px local photo).
   const runScoutPass = useCallback(
-    async (
-      frameUrl: string,
-      frameSharpness: number,
-      frameCapturedAtMs: number,
-      cropSnapshot: HTMLCanvasElement | null,
-      refGray64: Uint8Array
-    ) => {
+    async (params: {
+      scoutFrameUrl: string;
+      fullFrameUrl: string;
+      frameSharpness: number;
+      frameCapturedAtMs: number;
+      smallGray: Uint8Array;
+      refGray64: Uint8Array;
+      embedding: Float32Array | null;
+      cropSnapshot: HTMLCanvasElement | null;
+    }) => {
       const myToken = ++flowTokenRef.current;
       scoutInFlightRef.current = true;
       resetWatchdog();
       setErrorBanner(null);
 
       try {
-        const result = await scoutRoomWithGemini(frameUrl, treasures);
+        const result = await scoutRoomWithGemini(
+          params.scoutFrameUrl,
+          treasures,
+          researchQueue.getInFlightCatalog()
+        );
         if (flowTokenRef.current !== myToken) {
           clearScoutSceneMemory();
           return;
@@ -1260,9 +1258,9 @@ export function CameraHuntView({
 
         const withCrops = result.items.map((item) => {
           let cropDataUrl = '';
-          if (cropSnapshot) {
+          if (params.cropSnapshot) {
             try {
-              cropDataUrl = cropNormalizedBoxToDataUrl(cropSnapshot, item.box2d, 0.14);
+              cropDataUrl = cropNormalizedBoxToDataUrl(params.cropSnapshot, item.box2d, 0.14);
             } catch {
               cropDataUrl = '';
             }
@@ -1274,19 +1272,13 @@ export function CameraHuntView({
 
         const decision = classifyCandidateSelection(withCrops);
         if (decision.mode === 'auto-lock' && decision.primary) {
-          const lockOverlay: OverlayBox = {
-            box: decision.primary.box2d,
-            label: decision.primary.label,
-            color: '#1E5638',
-          };
-          // Start Stage 2 immediately (0ms delay, non-abortable by slight hand sway) while keeping
-          // the steady bounding box painted directly on the crisp scout snapshot during inspection.
-          await beginInspectionForCandidate(decision.primary, myToken, {
-            dataUrl: frameUrl,
-            sharpness: frameSharpness,
-            capturedAtMs: frameCapturedAtMs,
-            gray64: refGray64,
-            overlays: [lockOverlay],
+          tagCandidateAndKeepHunting(decision.primary, {
+            dataUrl: params.fullFrameUrl,
+            sharpness: params.frameSharpness,
+            capturedAtMs: params.frameCapturedAtMs,
+            smallGray: params.smallGray,
+            gray64: params.refGray64,
+            embedding: params.embedding,
           });
           return;
         }
@@ -1306,13 +1298,13 @@ export function CameraHuntView({
             ...withCrops.filter((c) => c.id !== primaryId),
           ];
           const liveGray = sampleGray64FromVideo();
-          const crumbs = breadcrumbsRef.current.getSince(frameCapturedAtMs);
+          const crumbs = breadcrumbsRef.current.getSince(params.frameCapturedAtMs);
           if (liveGray) {
             crumbs.push(liveGray);
           }
 
           const caughtUp = multiTrackerRef.current.startAndCatchUp(
-            refGray64,
+            params.refGray64,
             ordered.map((c, idx) => ({
               id: c.id,
               label: c.label,
@@ -1324,8 +1316,6 @@ export function CameraHuntView({
           );
 
           if (caughtUp.lostAll || caughtUp.boxes.length === 0) {
-            // Camera panned away while Stage 1 was in flight; skip painting a stale box
-            // and clear scene dedupe so the new view scouts right away.
             clearOverlayAndTracker();
             clearScoutSceneMemory();
             setStage('scouting');
@@ -1353,6 +1343,7 @@ export function CameraHuntView({
             box: entry.box,
             label: entry.label,
             color: '#8C3B20',
+            variant: 'guide',
           }));
           lastTrackerGrayRef.current = liveGray;
           liveOverlayBoxesRef.current = overlays;
@@ -1378,7 +1369,7 @@ export function CameraHuntView({
         logClientError('runScoutPass', err, {
           stage,
           houseId: house.houseId,
-          model: getActiveModelNames().stage1Scout,
+          model: getActiveModelNames().stage2Coach,
         });
         recoverToScoutingOnError(
           'Could Not Check View',
@@ -1393,37 +1384,36 @@ export function CameraHuntView({
       }
     },
     [
-      beginInspectionForCandidate,
       clearOverlayAndTracker,
       clearScoutSceneMemory,
       house.houseId,
       paintOverlayCanvas,
       recoverToScoutingOnError,
+      researchQueue,
       resetWatchdog,
       sampleGray64FromVideo,
       stage,
+      tagCandidateAndKeepHunting,
       treasures,
     ]
   );
 
-  // Real-time 140ms on-device 2D box tracker loop during guide-closer / guiding-closer.
-  // Keeps all spotted boxes stuck to targets as you move and clears immediately if you turn away.
+  // Real-time 140ms on-device 2D box tracker loop during guide-closer and tagged-live.
+  // Keeps glowing tagged boxes and distant guide boxes stuck to targets and clears when turning away.
   useEffect(() => {
-    if (stage !== 'guide-closer' && stage !== 'guiding-closer') {
+    if (stage !== 'guide-closer' && stage !== 'tagged-live') {
       return;
     }
 
-    const handleGuideTrackLost = () => {
+    const handleLiveTrackLost = () => {
       clearOverlayAndTracker();
-      if (stage === 'guide-closer') {
-        clearScoutSceneMemory();
-        pendingGuideResetRef.current = true;
-        setStage('scouting');
-        if (Date.now() >= guidanceLockedUntilRef.current) {
-          setGuidanceHeading(INITIAL_GUIDE_HEADING);
-          setGuidanceText(INITIAL_GUIDE_TEXT);
-          pendingGuideResetRef.current = false;
-        }
+      clearScoutSceneMemory();
+      pendingGuideResetRef.current = true;
+      setStage('scouting');
+      if (Date.now() >= guidanceLockedUntilRef.current) {
+        setGuidanceHeading(INITIAL_GUIDE_HEADING);
+        setGuidanceText(INITIAL_GUIDE_TEXT);
+        pendingGuideResetRef.current = false;
       }
     };
 
@@ -1437,7 +1427,7 @@ export function CameraHuntView({
       lastTrackerGrayRef.current = gray64;
 
       if (trackerDelta >= TRACKER_WHIP_PAN_DELTA) {
-        handleGuideTrackLost();
+        handleLiveTrackLost();
         return;
       }
 
@@ -1447,7 +1437,27 @@ export function CameraHuntView({
 
       const trackResult = multiTrackerRef.current.updateAll(gray64);
       if (trackResult.lostAll || trackResult.boxes.length === 0) {
-        handleGuideTrackLost();
+        handleLiveTrackLost();
+        return;
+      }
+
+      if (stage === 'tagged-live') {
+        const activeTag = activeTagRef.current;
+        const primaryLabel = activeTag?.closeUpAdded
+          ? `${activeTag.candidate.label} — Close-Up Added`
+          : undefined;
+        const filteredBoxes = activeTag?.closeUpAdded
+          ? trackResult.boxes.filter((b) => b.id !== 'tagged_detail')
+          : trackResult.boxes;
+
+        const nextOverlays: OverlayBox[] = filteredBoxes.map((entry) => ({
+          box: entry.box,
+          label: entry.id === 'tagged_primary' && primaryLabel ? primaryLabel : entry.label,
+          color: entry.color,
+          variant: entry.id === 'tagged_detail' ? 'detail' : 'tagged',
+        }));
+        liveOverlayBoxesRef.current = nextOverlays;
+        paintOverlayCanvas(nextOverlays, false);
         return;
       }
 
@@ -1460,8 +1470,7 @@ export function CameraHuntView({
       if (primaryIdx > 0) {
         const [primaryItem] = orderedTracked.splice(primaryIdx, 1);
         orderedTracked.unshift(primaryItem);
-      } else if (primaryIdx === -1 && stage === 'guide-closer') {
-        // Original primary left the frame; promote the largest remaining tracked item.
+      } else if (primaryIdx === -1) {
         orderedTracked.sort((a, b) => getBoxAreaRatio(b.box) - getBoxAreaRatio(a.box));
         const promoted = trackedCandidatesByIdRef.current.get(orderedTracked[0].id);
         if (promoted) {
@@ -1472,77 +1481,43 @@ export function CameraHuntView({
       const nextOverlays: OverlayBox[] = orderedTracked.map((entry) => ({
         box: entry.box,
         label: entry.label,
-        color: stage === 'guiding-closer' ? '#1B4D89' : entry.color,
+        color: entry.color,
+        variant: 'guide',
       }));
-      const showArrow = stage === 'guide-closer' || stage === 'guiding-closer';
       liveOverlayBoxesRef.current = nextOverlays;
-      paintOverlayCanvas(nextOverlays, showArrow);
+      paintOverlayCanvas(nextOverlays, true);
 
-      // Local auto-lock when the user walks closer until the primary tracked item fills >= 28% of the frame.
+      // Instant local tag + background research as soon as the user walks closer to >= 28% frame area.
       const primaryTracked = orderedTracked[0];
       if (
-        stage === 'guide-closer' &&
         trackedCandidateRef.current &&
         primaryTracked &&
         primaryTracked.confidence >= 0.58 &&
         getBoxAreaRatio(primaryTracked.box) >= 0.28 &&
         Date.now() - guideCloserStartedAtRef.current >= MIN_GUIDE_BOX_LOCK_MS
       ) {
-        const target = trackedCandidateRef.current;
-        const now = Date.now();
-        const buffered = burstBufferRef.current.getSharpest();
-        const clean = captureCleanFrame();
-        const useBuffered = Boolean(
-          buffered &&
-            buffered.dataUrl &&
-            now - buffered.capturedAtMs <= 1_500 &&
-            buffered.sharpnessScore >= clean.sharpness
-        );
-        const chosenUrl = useBuffered ? buffered!.dataUrl : clean.dataUrl;
-        const chosenSharpness = useBuffered ? buffered!.sharpnessScore : clean.sharpness;
-        const chosenAt = useBuffered ? buffered!.capturedAtMs : now;
-        const chosenGray = useBuffered ? buffered!.gray64 ?? gray64 : gray64;
-        const lockOverlay: OverlayBox = {
-          box: primaryTracked.box,
-          label: target.label,
-          color: '#1E5638',
+        const target: ScoutCandidate = {
+          ...trackedCandidateRef.current,
+          box2d: primaryTracked.box,
         };
-        void beginInspectionForCandidate(
-          target,
-          undefined,
-          chosenUrl
-            ? {
-                dataUrl: chosenUrl,
-                sharpness: chosenSharpness,
-                capturedAtMs: chosenAt,
-                gray64: chosenGray,
-                overlays: [lockOverlay],
-              }
-            : undefined
-        );
+        tagCandidateAndKeepHunting(target);
       }
     }, 140);
 
     return () => window.clearInterval(trackerTimer);
   }, [
-    beginInspectionForCandidate,
-    captureCleanFrame,
     clearOverlayAndTracker,
     clearScoutSceneMemory,
     paintOverlayCanvas,
     sampleGray64FromVideo,
     stage,
+    tagCandidateAndKeepHunting,
   ]);
 
-  // Stage 0 sampling loop (450ms): detail gate, MediaPipe semantic dedupe, breadcrumb recording,
-  // 5s close-up reading head start, 90s resting-phone sleep, and 15s stall watchdog.
+  // Stage 0 sampling loop (360ms): detail gate, MediaPipe semantic dedupe, breadcrumb recording,
+  // automatic lean-in close-up attachment during tagged-live, 90s resting-phone sleep, and watchdog.
   useEffect(() => {
-    if (
-      stage === 'outside-house-blocked' ||
-      stage === 'crop-picker' ||
-      stage === 'researching' ||
-      stage === 'story-card'
-    ) {
+    if (stage === 'outside-house-blocked' || stage === 'crop-picker') {
       return;
     }
 
@@ -1574,11 +1549,6 @@ export function CameraHuntView({
       }
       consecutiveNullFramesRef.current = 0;
       breadcrumbsRef.current.push(tickNow, gray64);
-
-      if (stage === 'inspecting') {
-        lastGrayRef.current = gray64;
-        return;
-      }
 
       const delta = lastGrayRef.current ? computeFrameDelta(lastGrayRef.current, gray64) : 12;
       lastGrayRef.current = gray64;
@@ -1616,93 +1586,114 @@ export function CameraHuntView({
         setGuidanceText(INITIAL_GUIDE_TEXT);
       }
 
-      // Hands-free Stage 2 closer-look capture with 5s read head-start and 8s minimum dwell.
-      if (stage === 'guiding-closer' && closerGuidance) {
-        const elapsed = now - guidingCloserStartedAtRef.current;
+      // Non-blocking lean-in close-up capture while an item is tagged on the live camera.
+      if (stage === 'tagged-live' && activeTagRef.current) {
+        const tag = activeTagRef.current;
+        const elapsed = now - tag.taggedAtMs;
 
-        // First 5 seconds: let the user read the instruction undisturbed.
-        if (elapsed < CLOSER_READ_HEADSTART_MS) {
-          return;
-        }
-
-        // Snapshot baseline view after the user has had 5 seconds to read.
-        if (!closerBaselineCapturedRef.current) {
-          const baseCanvas = captureViewportCanvas(256);
-          if (baseCanvas) {
-            closerBaselineCapturedRef.current = true;
-            closerBaselineHashRef.current = computeScenePerceptualHash(
-              extractSmallGrayscale(baseCanvas)
-            );
-            closerBaselineEmbeddingRef.current =
-              embedderRef.current?.embedCanvas(baseCanvas) ?? null;
+        if (!tag.closeUpAdded && elapsed >= MIN_LEAN_IN_AFTER_TAG_MS) {
+          if (delta < 20) {
+            const clean = captureCleanFrame();
+            if (clean.dataUrl && clean.sharpness >= MIN_CLOSEUP_SHARPNESS) {
+              burstBufferRef.current.push({
+                dataUrl: clean.dataUrl,
+                sharpnessScore: clean.sharpness,
+                capturedAtMs: now,
+                smallGray: clean.smallGray,
+                gray64,
+              });
+            }
+          } else if (delta >= 28) {
             burstBufferRef.current.clear();
           }
-          return;
-        }
 
-        if (delta < 22) {
-          const clean = captureCleanFrame();
-          if (clean.dataUrl && clean.sharpness >= MIN_CLOSEUP_SHARPNESS) {
-            burstBufferRef.current.push({
-              dataUrl: clean.dataUrl,
-              sharpnessScore: clean.sharpness,
-              capturedAtMs: now,
-              smallGray: clean.smallGray,
-              gray64,
-            });
-          }
-        } else if (delta >= 28) {
-          burstBufferRef.current.clear();
-        }
+          if (burstBufferRef.current.size >= 2) {
+            const best = burstBufferRef.current.getSharpest();
+            if (best) {
+              const hash = computeScenePerceptualHash(best.smallGray);
+              const hashDist = sceneHashDistance(hash, tag.baselineHash);
+              const currentCanvas = captureViewportCanvas(256);
+              const currentEmb = currentCanvas
+                ? embedderRef.current?.embedCanvas(currentCanvas) ?? null
+                : null;
+              const hasBothEmbeddings = Boolean(currentEmb) && Boolean(tag.baselineEmbedding);
+              const movedCloser = hasBothEmbeddings
+                ? (embedderRef.current?.cosineSimilarity(currentEmb, tag.baselineEmbedding) ?? 1) <
+                  0.93
+                : hashDist >= 5;
 
-        if (elapsed >= MIN_GUIDANCE_DWELL_MS && burstBufferRef.current.size >= 2) {
-          const best = burstBufferRef.current.getSharpest();
-          if (best) {
-            const hash = computeScenePerceptualHash(best.smallGray);
-            const hashDist = sceneHashDistance(hash, closerBaselineHashRef.current);
-            const currentCanvas = captureViewportCanvas(256);
-            const currentEmb = currentCanvas
-              ? embedderRef.current?.embedCanvas(currentCanvas) ?? null
-              : null;
-            const hasBothEmbeddings =
-              Boolean(currentEmb) && Boolean(closerBaselineEmbeddingRef.current);
-            const movedCloser = hasBothEmbeddings
-              ? (embedderRef.current?.cosineSimilarity(
-                  currentEmb,
-                  closerBaselineEmbeddingRef.current
-                ) ?? 1) < 0.92
-              : hashDist >= 6;
+              if (movedCloser) {
+                tag.closeUpAdded = true;
+                burstBufferRef.current.clear();
 
-            if (movedCloser) {
-              const myToken = ++flowTokenRef.current;
-              const nextPhotos = [
-                ...capturedPhotosRef.current,
-                { dataUrl: best.dataUrl, sharpness: best.sharpnessScore, isDetail: true },
-              ];
-              capturedPhotosRef.current = nextPhotos;
-              burstBufferRef.current.clear();
-              void runResearchAndSave(
-                closerGuidance.workingTitle || chosenCandidate?.label || 'Family Heirloom',
-                closerGuidance.preliminarySummary || '',
-                nextPhotos,
-                closerGuidance.matchedExistingTreasureId ?? null,
-                myToken
-              );
-              return;
+                const detailPhoto = {
+                  dataUrl: best.dataUrl,
+                  sharpness: best.sharpnessScore,
+                  isDetail: true,
+                };
+                if (tag.jobId) {
+                  researchQueue.attachCloseUpPhoto(tag.jobId, detailPhoto);
+                } else if (tag.matchedSavedId) {
+                  tag.jobId = researchQueue.enqueue({
+                    user,
+                    house,
+                    workingTitle: tag.candidate.label,
+                    visualSummary: tag.candidate.visualSummary || tag.candidate.label,
+                    preliminarySummary:
+                      tag.candidate.preliminarySummary ||
+                      tag.candidate.visualSummary ||
+                      tag.candidate.label,
+                    matchedExistingTreasureId: tag.matchedSavedId,
+                    initialPhoto: detailPhoto,
+                    cachedCoords: verifiedCoordsRef.current,
+                  });
+                }
+
+                // Update box pill immediately and drop any secondary detail pointer box.
+                const updatedOverlays = liveOverlayBoxesRef.current
+                  .filter((b) => b.variant !== 'detail')
+                  .map((b) => ({
+                    ...b,
+                    label: `${tag.candidate.label} — Close-Up Added`,
+                  }));
+                liveOverlayBoxesRef.current = updatedOverlays;
+                paintOverlayCanvas(updatedOverlays, false);
+
+                guidanceLockedUntilRef.current = now + 4_500;
+                setGuidanceHeading(`Close-Up Added: ${tag.candidate.label}`);
+                setGuidanceText(
+                  'Got that closer detail picture. Point your camera at the next item whenever you are ready.'
+                );
+              }
             }
           }
         }
 
-        if (elapsed >= CLOSER_AUTO_RESEARCH_MS) {
-          const myToken = ++flowTokenRef.current;
-          burstBufferRef.current.clear();
-          void runResearchAndSave(
-            closerGuidance.workingTitle || chosenCandidate?.label || 'Family Heirloom',
-            closerGuidance.preliminarySummary || '',
-            capturedPhotosRef.current,
-            closerGuidance.matchedExistingTreasureId ?? null,
-            myToken
-          );
+        // If the user slides smoothly onto a distinctly different scene after close-up (or after 4s without leaning in),
+        // release the tag back to live scouting so adjacent items on the same shelf get spotted seamlessly.
+        if (
+          delta < 20 &&
+          ((tag.closeUpAdded && now - tag.taggedAtMs >= 2_500) ||
+            (!tag.candidate.needsCloserLook && now - tag.taggedAtMs >= 3_200) ||
+            now - tag.taggedAtMs >= 9_000)
+        ) {
+          const checkCanvas = captureViewportCanvas(256);
+          const checkEmb = checkCanvas
+            ? embedderRef.current?.embedCanvas(checkCanvas) ?? null
+            : null;
+          const checkHash = checkCanvas
+            ? computeScenePerceptualHash(extractSmallGrayscale(checkCanvas))
+            : '';
+          const pannedToDifferentObject =
+            checkEmb && tag.baselineEmbedding
+              ? (embedderRef.current?.cosineSimilarity(checkEmb, tag.baselineEmbedding) ?? 1) < 0.80
+              : Boolean(checkHash && tag.baselineHash && sceneHashDistance(checkHash, tag.baselineHash) >= 12);
+
+          if (pannedToDifferentObject) {
+            clearOverlayAndTracker();
+            clearScoutSceneMemory();
+            setStage('scouting');
+          }
         }
         return;
       }
@@ -1755,7 +1746,7 @@ export function CameraHuntView({
         !scoutInFlightRef.current &&
         burstBufferRef.current.size >= 2 &&
         now - lastScoutAtRef.current > SCOUT_COOLDOWN_MS &&
-        (stage !== 'guide-closer' || now - guideCloserStartedAtRef.current >= 1_800)
+        (stage !== 'guide-closer' || now - guideCloserStartedAtRef.current >= 1_600)
       ) {
         const best = burstBufferRef.current.getSharpest();
         if (!best) return;
@@ -1786,7 +1777,6 @@ export function CameraHuntView({
           isNewScene = sceneHashDistance(hash, lastScoutHashRef.current) >= hashThreshold;
         }
 
-        // Allow at most one calm retry if an initial scout returned 0 items while holding on a detailed object.
         const shouldRetryEmptyScout =
           stage === 'scouting' &&
           !isNewScene &&
@@ -1799,68 +1789,51 @@ export function CameraHuntView({
         }
 
         if (isNewScene || shouldRetryEmptyScout) {
+          // Upload a compact 512px JPEG (~30 KB) for the ~1.2–1.5s Helium live pass
+          // while preserving best.dataUrl (960px) locally for background research & saving.
+          const scoutCanvas = captureViewportCanvas(512);
+          const scoutFrameUrl = scoutCanvas
+            ? scoutCanvas.toDataURL('image/jpeg', 0.76)
+            : best.dataUrl;
           const cropSnapshot = captureViewportCanvas(960);
+
           lastScoutHashRef.current = hash;
           lastScoutEmbeddingRef.current = embedding;
           lastScoutAtRef.current = now;
           burstBufferRef.current.clear();
-          void runScoutPass(
-            best.dataUrl,
-            best.sharpnessScore,
-            best.capturedAtMs,
+
+          void runScoutPass({
+            scoutFrameUrl,
+            fullFrameUrl: best.dataUrl,
+            frameSharpness: best.sharpnessScore,
+            frameCapturedAtMs: best.capturedAtMs,
+            smallGray: best.smallGray,
+            refGray64: refGray,
+            embedding,
             cropSnapshot,
-            refGray
-          );
+          });
         }
       }
-    }, 450);
+    }, SAMPLE_INTERVAL_MS);
 
     return () => window.clearInterval(timer);
   }, [
     captureCleanFrame,
     captureViewportCanvas,
-    chosenCandidate?.label,
     clearOverlayAndTracker,
     clearScoutSceneMemory,
-    closerGuidance,
+    house,
+    paintOverlayCanvas,
+    researchQueue,
     resetWatchdog,
-    runResearchAndSave,
     runScoutPass,
     sampleGray64FromVideo,
     stage,
+    user,
     wakeAndResetScanStateAfterSleep,
   ]);
 
-  function resetToLookAgain() {
-    flowTokenRef.current += 1;
-    scoutInFlightRef.current = false;
-    consecutiveEmptyScoutsRef.current = 0;
-    capturedPhotosRef.current = [];
-    closerBaselineCapturedRef.current = false;
-    closerBaselineHashRef.current = '';
-    closerBaselineEmbeddingRef.current = null;
-    guidanceLockedUntilRef.current = 0;
-    guideCloserStartedAtRef.current = 0;
-    pendingGuideResetRef.current = false;
-    breadcrumbsRef.current.clear();
-    burstBufferRef.current.clear();
-    clearScoutSceneMemory();
-    clearOverlayAndTracker();
-    setFrozenPhotoUrl(null);
-    setSavedStory(null);
-    setCloserGuidance(null);
-    setChosenCandidate(null);
-    setScoutCandidates([]);
-    setErrorBanner(null);
-    resetWatchdog();
-    setStage(
-      proximityDistance !== null && proximityDistance > 150
-        ? 'outside-house-blocked'
-        : 'scouting'
-    );
-    setGuidanceHeading(INITIAL_GUIDE_HEADING);
-    setGuidanceText(INITIAL_GUIDE_TEXT);
-  }
+  const activeError = errorBanner || backgroundError;
 
   return (
     <>
@@ -1868,13 +1841,13 @@ export function CameraHuntView({
       <div className="camera-fullscreen-shell" hidden={isSheetStage}>
         <h1 className="visually-hidden">Look Around for Treasures</h1>
 
-        {errorBanner && (
+        {activeError && (
           <div
             role="alert"
             className="status-banner status-error"
             style={{ margin: 'max(0.6rem, env(safe-area-inset-top, 0px)) 0.75rem 0' }}
           >
-            {errorBanner}
+            {activeError}
           </div>
         )}
 
@@ -1901,15 +1874,11 @@ export function CameraHuntView({
                 v.play().catch(() => {});
               }
               if (liveOverlayBoxesRef.current.length > 0) {
-                const showArrow =
-                  stageRef.current === 'guide-closer' || stageRef.current === 'guiding-closer';
+                const showArrow = stageRef.current === 'guide-closer';
                 paintOverlayCanvas(liveOverlayBoxesRef.current, showArrow);
               }
             }}
           />
-          {frozenPhotoUrl && (stage === 'inspecting' || stage === 'researching') && (
-            <img className="camera-frozen-photo" src={frozenPhotoUrl} alt="" />
-          )}
           <canvas
             ref={canvasRef}
             className="camera-overlay-canvas"
@@ -1947,21 +1916,13 @@ export function CameraHuntView({
 
       {isSheetStage && (
         <div className="hunt-padded-sheet stack-md">
-          {errorBanner && (
+          {activeError && (
             <div role="alert" className="status-banner status-error">
-              {errorBanner}
+              {activeError}
             </div>
           )}
 
-          {stage === 'story-card' && savedStory ? (
-            <TreasureStoryCard
-              treasure={savedStory}
-              primaryBottomActionLabel="Look for Another Treasure"
-              onPrimaryBottomAction={resetToLookAgain}
-              secondaryBottomActionLabel="Our Family's Treasure List"
-              onSecondaryBottomAction={onViewLeaderboard}
-            />
-          ) : stage === 'outside-house-blocked' ? (
+          {stage === 'outside-house-blocked' ? (
             <>
               <section>
                 <h1>You Are Outside the 150-Meter House Boundary</h1>
@@ -1985,7 +1946,14 @@ export function CameraHuntView({
           ) : stage === 'crop-picker' ? (
             <MultiItemCropPicker
               candidates={scoutCandidates}
-              onSelectCandidate={(candidate) => void beginInspectionForCandidate(candidate)}
+              onSelectCandidate={(candidate) => {
+                tagCandidateAndKeepHunting(
+                  candidate,
+                  candidate.cropDataUrl
+                    ? { dataUrl: candidate.cropDataUrl, sharpness: 56 }
+                    : undefined
+                );
+              }}
               onSkipAndKeepLooking={() => {
                 flowTokenRef.current += 1;
                 setScoutCandidates([]);

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   AppScreen,
   HouseMembership,
@@ -17,6 +17,7 @@ import {
   subscribeToAuth,
   subscribeToHouseTreasures,
 } from './services/houseService';
+import { BackgroundResearchQueue } from './services/backgroundResearch';
 import { WelcomeAuthScreen } from './components/WelcomeAuthScreen';
 import { HouseGateScreen } from './components/HouseGateScreen';
 import { InviteFamilyDialog } from './components/InviteFamilyDialog';
@@ -37,9 +38,31 @@ export function App() {
   const [activeHouse, setActiveHouse] = useState<HouseMembership | null>(null);
   const [checkingHouse, setCheckingHouse] = useState(false);
   const [treasures, setTreasures] = useState<TreasureRecord[]>([]);
+  const [latestCompletedFind, setLatestCompletedFind] = useState<TreasureRecord | null>(null);
+  const [backgroundError, setBackgroundError] = useState<string | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [busy, setBusy] = useState(() => hasPendingAuthRedirect());
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const treasuresRef = useRef<TreasureRecord[]>(treasures);
+  treasuresRef.current = treasures;
+
+  const researchQueueRef = useRef<BackgroundResearchQueue | null>(null);
+  if (!researchQueueRef.current) {
+    researchQueueRef.current = new BackgroundResearchQueue({
+      maxConcurrency: 2,
+      getLatestTreasures: () => treasuresRef.current,
+      onTreasureSaved: ({ savedTreasure, updatedList }) => {
+        setTreasures(updatedList);
+        setLatestCompletedFind(savedTreasure);
+      },
+      onJobError: ({ workingTitle, error }) => {
+        const detail =
+          error instanceof Error ? error.message : 'Please try pointing at it again.';
+        setBackgroundError(`Could not finish researching ${workingTitle}: ${detail}`);
+      },
+    });
+  }
 
   useEffect(() => {
     document.title = SCREEN_TITLES[screen];
@@ -219,7 +242,10 @@ export function App() {
             user={user}
             house={activeHouse}
             treasures={treasures}
-            onTreasuresUpdated={setTreasures}
+            researchQueue={researchQueueRef.current!}
+            latestCompletedFind={latestCompletedFind}
+            backgroundError={backgroundError}
+            onClearBackgroundError={() => setBackgroundError(null)}
             onViewLeaderboard={() => setScreen('leaderboard')}
             onOpenInvite={() => setInviteOpen(true)}
           />

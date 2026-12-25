@@ -1,0 +1,208 @@
+import { describe, expect, it, vi } from 'vitest';
+import { BackgroundResearchQueue } from '../services/backgroundResearch';
+import { CLOSER_DIRECTIONS, CLOSER_DIRECTION_HINTS } from '../services/aiCascade';
+import type {
+  HistorianResearchResult,
+  HouseMembership,
+  TreasureRecord,
+  UserProfile,
+} from '../types/treasure';
+
+const testUser: UserProfile = {
+  uid: 'u1',
+  displayName: 'Grandma Rose',
+  email: 'rose@example.com',
+};
+
+const testHouse: HouseMembership = {
+  houseId: 'house_1',
+  nickname: 'Rose Cottage',
+  role: 'creator',
+  joinedAtIso: '2026-12-24T00:00:00.000Z',
+};
+
+function makeResearchResult(title: string, score = 84): HistorianResearchResult {
+  return {
+    title,
+    eraGuess: 'Early 1900s',
+    visualSummary: `${title} summary`,
+    authenticityStatus: 'Likely Authentic Original',
+    ageAndAuthenticityScore: 40,
+    conversationSparkScore: 28,
+    historicalStoryScore: 16,
+    coolnessScore: score,
+    historicalStory: 'Verifiable historical facts about the maker and construction.',
+    groundingSources: [],
+  };
+}
+
+function makeTreasureRecord(id: string, title: string, photoUrls: string[]): TreasureRecord {
+  return {
+    id,
+    title,
+    eraGuess: 'Early 1900s',
+    visualSummary: `${title} summary`,
+    authenticityStatus: 'Likely Authentic Original',
+    coolnessScore: 84,
+    heroPhotoUrl: photoUrls[0] ?? 'overview.jpg',
+    heroPhotoSharpness: 58,
+    additionalPhotos: photoUrls.slice(1).map((url) => ({
+      url,
+      sharpness: 64,
+      takenByName: 'Grandma Rose',
+      isDetail: true,
+    })),
+    historicalStory: 'Verifiable historical facts.',
+    discoveredByUid: 'u1',
+    discoveredByName: 'Grandma Rose',
+    discoveredAtIso: '2026-12-24T12:00:00.000Z',
+    contributors: [],
+    groundingSources: [],
+  };
+}
+
+describe('BackgroundResearchQueue and 20-direction close-up enum', () => {
+  it('maps every non-none direction code to plain everyday English without price terms', () => {
+    expect(CLOSER_DIRECTIONS.length).toBe(20);
+    for (const code of CLOSER_DIRECTIONS) {
+      if (code === 'none') continue;
+      const hint = CLOSER_DIRECTION_HINTS[code];
+      expect(hint.length).toBeGreaterThan(20);
+      expect(hint.toLowerCase()).not.toMatch(/\$|dollar|price|worth|resale|value/);
+    }
+  });
+
+  it('supersedes an in-flight single-photo research job when the user leans in for a close-up, saving only once', async () => {
+    let list: TreasureRecord[] = [];
+    const resolvers: Array<(res: HistorianResearchResult) => void> = [];
+    const researchCalls: string[][] = [];
+
+    const researchFn = vi.fn((params: { photoDataUrls: string[]; workingTitle: string }) => {
+      researchCalls.push(params.photoDataUrls);
+      return new Promise<HistorianResearchResult>((resolve) => {
+        resolvers.push(resolve);
+      });
+    });
+
+    const saveFn = vi.fn(async (params: { photos: Array<{ dataUrl: string }> }) => {
+      const saved = makeTreasureRecord(
+        'clock_1',
+        'Seth Thomas Mantel Clock',
+        params.photos.map((p) => p.dataUrl)
+      );
+      list = [saved];
+      return { savedTreasure: saved, updatedList: list, merged: false };
+    });
+
+    const onSaved = vi.fn();
+    const queue = new BackgroundResearchQueue({
+      maxConcurrency: 2,
+      getLatestTreasures: () => list,
+      researchFn,
+      saveFn,
+      onTreasureSaved: onSaved,
+    });
+
+    const jobId = queue.enqueue({
+      user: testUser,
+      house: testHouse,
+      workingTitle: 'Mantel Clock',
+      visualSummary: 'Carved oak mantel clock',
+      preliminarySummary: 'Carved oak mantel clock',
+      matchedExistingTreasureId: null,
+      initialPhoto: { dataUrl: 'data:image/jpeg;base64,overview', sharpness: 56, isDetail: false },
+      cachedCoords: { lat: 37.4, lng: -122.1 },
+    });
+
+    expect(queue.isInFlightJobId(jobId)).toBe(true);
+    expect(queue.getInFlightCatalog()).toEqual([
+      { id: jobId, title: 'Mantel Clock', visualSummary: 'Carved oak mantel clock' },
+    ]);
+    expect(researchCalls).toEqual([['data:image/jpeg;base64,overview']]);
+
+    // User leans in 3s later while revision 1 is still running in Neon!
+    const attached = queue.attachCloseUpPhoto(jobId, {
+      dataUrl: 'data:image/jpeg;base64,dial_closeup',
+      sharpness: 68,
+      isDetail: true,
+    });
+    expect(attached).toBe(true);
+    expect(researchCalls).toHaveLength(2);
+    expect(researchCalls[1]).toEqual([
+      'data:image/jpeg;base64,overview',
+      'data:image/jpeg;base64,dial_closeup',
+    ]);
+
+    // Revision 1 finishes first -> MUST NOT save incomplete 1-photo result!
+    resolvers[0](makeResearchResult('Mantel Clock (1 photo)', 70));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(saveFn).not.toHaveBeenCalled();
+
+    // Revision 2 finishes with both overview + close-up -> saves ONCE!
+    resolvers[1](makeResearchResult('Seth Thomas Mantel Clock', 88));
+    await vi.waitFor(() => {
+      expect(saveFn).toHaveBeenCalledTimes(1);
+    });
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(list).toHaveLength(1);
+    expect(list[0].additionalPhotos).toHaveLength(1);
+  });
+
+  it('merges into the existing savedTreasureId if a close-up is attached after initial research already finished', async () => {
+    let list: TreasureRecord[] = [];
+    const saveFn = vi.fn(
+      async (params: {
+        matchedExistingTreasureId: string | null;
+        photos: Array<{ dataUrl: string }>;
+      }) => {
+        const id = params.matchedExistingTreasureId ?? 'stein_saved_1';
+        const saved = makeTreasureRecord(
+          id,
+          'Bavarian Stein',
+          params.photos.map((p) => p.dataUrl)
+        );
+        list = [saved];
+        return {
+          savedTreasure: saved,
+          updatedList: list,
+          merged: Boolean(params.matchedExistingTreasureId),
+        };
+      }
+    );
+
+    const queue = new BackgroundResearchQueue({
+      getLatestTreasures: () => list,
+      researchFn: async () => makeResearchResult('Bavarian Stein', 82),
+      saveFn,
+    });
+
+    const jobId = queue.enqueue({
+      user: testUser,
+      house: testHouse,
+      workingTitle: 'Ceramic Stein',
+      visualSummary: 'Stoneware stein with pewter lid',
+      preliminarySummary: 'Stoneware stein with pewter lid',
+      matchedExistingTreasureId: null,
+      initialPhoto: { dataUrl: 'data:image/jpeg;base64,stein_front', sharpness: 54, isDetail: false },
+      cachedCoords: { lat: 37.4, lng: -122.1 },
+    });
+
+    await vi.waitFor(() => {
+      expect(saveFn).toHaveBeenCalledTimes(1);
+    });
+    expect(saveFn.mock.calls[0][0].matchedExistingTreasureId).toBeNull();
+
+    // Now attach bottom stamp close-up after initial save finished -> must merge into 'stein_saved_1'!
+    queue.attachCloseUpPhoto(jobId, {
+      dataUrl: 'data:image/jpeg;base64,stein_bottom_stamp',
+      sharpness: 61,
+      isDetail: true,
+    });
+
+    await vi.waitFor(() => {
+      expect(saveFn).toHaveBeenCalledTimes(2);
+    });
+    expect(saveFn.mock.calls[1][0].matchedExistingTreasureId).toBe('stein_saved_1');
+  });
+});
