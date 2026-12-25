@@ -137,6 +137,130 @@ export function computeFrameDelta(
 }
 
 /**
+ * Determines whether the whole camera view panned or tilted away from a steady anchor frame,
+ * while ignoring localized foreground movement (such as a person moving their head or hand
+ * in front of a still camera) and tolerating gentle ±1-cell (~1.5%) handheld reading sway.
+ */
+export function didCameraPanFromAnchor(
+  anchorGray: Uint8Array,
+  currGray: Uint8Array,
+  gridSize: number = 64
+): boolean {
+  const expected = gridSize * gridSize;
+  if (gridSize < 16 || anchorGray.length < expected || currGray.length < expected) {
+    return false;
+  }
+
+  const tileSpan = Math.max(4, Math.floor(gridSize / 8));
+  const tilesPerAxis = Math.floor(gridSize / tileSpan);
+  const totalTiles = tilesPerAxis * tilesPerAxis;
+  const gradPairs = tileSpan * (tileSpan - 1);
+
+  let cornerCount = 0;
+  let stationaryCornerCount = 0;
+  let changedTilesCount = 0;
+
+  for (let ty = 0; ty < tilesPerAxis; ty++) {
+    const y0 = ty * tileSpan;
+    for (let tx = 0; tx < tilesPerAxis; tx++) {
+      const x0 = tx * tileSpan;
+      let aMin = 255;
+      let aMax = 0;
+      let gxSum = 0;
+      let gySum = 0;
+
+      for (let py = y0; py < y0 + tileSpan; py++) {
+        const row = py * gridSize;
+        for (let px = x0; px < x0 + tileSpan; px++) {
+          const v = anchorGray[row + px];
+          if (v < aMin) aMin = v;
+          if (v > aMax) aMax = v;
+          if (px + 1 < x0 + tileSpan) {
+            gxSum += Math.abs(anchorGray[row + px + 1] - v);
+          }
+          if (py + 1 < y0 + tileSpan) {
+            gySum += Math.abs(anchorGray[(py + 1) * gridSize + px] - v);
+          }
+        }
+      }
+
+      let bestRmsDiff = 255;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          let sqDiffSum = 0;
+          let count = 0;
+          for (let py = y0; py < y0 + tileSpan; py++) {
+            const cy = py + dy;
+            if (cy < 0 || cy >= gridSize) continue;
+            const aRow = py * gridSize;
+            const cRow = cy * gridSize;
+            for (let px = x0; px < x0 + tileSpan; px++) {
+              const cx = px + dx;
+              if (cx < 0 || cx >= gridSize) continue;
+              const d = anchorGray[aRow + px] - currGray[cRow + cx];
+              sqDiffSum += d * d;
+              count++;
+            }
+          }
+          if (count > 0) {
+            const rms = Math.sqrt(sqDiffSum / count);
+            if (rms < bestRmsDiff) {
+              bestRmsDiff = rms;
+            }
+          }
+        }
+      }
+
+      if (bestRmsDiff >= 12) {
+        changedTilesCount++;
+      }
+
+      // Require both horizontal and vertical gradients (2D corner/texture) so 1D shelf/shoulder
+      // lines cannot slide invisibly along their own axis during a camera pan (aperture problem).
+      const gxMean = gradPairs > 0 ? gxSum / gradPairs : 0;
+      const gyMean = gradPairs > 0 ? gySum / gradPairs : 0;
+      if (aMax - aMin >= 18 && gxMean >= 3.2 && gyMean >= 3.2) {
+        cornerCount++;
+        if (bestRmsDiff < 10.5) {
+          stationaryCornerCount++;
+        }
+      }
+    }
+  }
+
+  if (cornerCount >= 1) {
+    if (
+      (cornerCount === 1 &&
+        stationaryCornerCount === 1 &&
+        changedTilesCount < totalTiles * 0.5) ||
+      (stationaryCornerCount >= 2 && changedTilesCount < totalTiles * 0.65) ||
+      (stationaryCornerCount >= 3 && stationaryCornerCount / cornerCount >= 0.18)
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  return changedTilesCount >= Math.ceil(totalTiles * 0.35);
+}
+
+export function computeBoxIoU(a: BoundingBox2D, b: BoundingBox2D): number {
+  const interYMin = Math.max(a[0], b[0]);
+  const interXMin = Math.max(a[1], b[1]);
+  const interYMax = Math.min(a[2], b[2]);
+  const interXMax = Math.min(a[3], b[3]);
+  const interH = Math.max(0, interYMax - interYMin);
+  const interW = Math.max(0, interXMax - interXMin);
+  const interArea = interW * interH;
+  if (interArea <= 0) return 0;
+
+  const areaA = Math.max(0, a[2] - a[0]) * Math.max(0, a[3] - a[1]);
+  const areaB = Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
+  const union = areaA + areaB - interArea;
+  return union > 0 ? interArea / union : 0;
+}
+
+/**
  * Compact 64-bit average perceptual hash represented as a 16-char hex string.
  * Prevents re-sending an unchanged room view to Gemini.
  */

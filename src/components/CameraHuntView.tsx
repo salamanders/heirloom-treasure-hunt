@@ -152,30 +152,32 @@ export function CameraHuntView({
           />
           <canvas
             ref={canvasRef}
-            className="camera-overlay-canvas"
+            className={`camera-overlay-canvas${scanner.overlaysVisible ? '' : ' is-faded'}`}
             width={960}
             height={720}
             aria-hidden="true"
           />
 
-          {positionedTags.length > 0 && (
-            <div className="world-tags-layer">
-              {positionedTags.map(({ tag, leftPct, topPct }) => (
-                <button
-                  key={tag.id}
-                  type="button"
-                  className={`world-tag-pill world-tag-${tag.status}`}
-                  style={{ left: `${leftPct}%`, top: `${topPct}%` }}
-                  onClick={() => scanner.handleSelectFloatingTag(tag)}
-                >
-                  <span className="world-tag-title">{tag.label}</span>
-                  {tag.sublabel && (
-                    <span className="world-tag-sublabel">{tag.sublabel}</span>
-                  )}
-                </button>
-              ))}
-            </div>
-          )}
+          <div
+            className={`world-tags-layer${scanner.overlaysVisible && positionedTags.length > 0 ? '' : ' is-faded'}`}
+            aria-hidden={!scanner.overlaysVisible || positionedTags.length === 0}
+          >
+            {positionedTags.map(({ tag, leftPct, topPct }) => (
+              <button
+                key={tag.id}
+                type="button"
+                tabIndex={scanner.overlaysVisible ? 0 : -1}
+                className={`world-tag-pill world-tag-${tag.status}`}
+                style={{ left: `${leftPct}%`, top: `${topPct}%` }}
+                onClick={() => scanner.handleSelectFloatingTag(tag)}
+              >
+                <span className="world-tag-title">{tag.label}</span>
+                {tag.sublabel && (
+                  <span className="world-tag-sublabel">{tag.sublabel}</span>
+                )}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="camera-guidance-panel">

@@ -468,6 +468,12 @@ p, li {
   block-size: 100%;
   max-inline-size: none;
   pointer-events: none;
+  opacity: 1;
+  transition: opacity 220ms var(--ease-calm);
+}
+
+.camera-overlay-canvas.is-faded {
+  opacity: 0;
 }
 
 /* Floating Live World Callouts ("Magic Glasses" Exploring & Focusing Tags) */
@@ -476,6 +482,12 @@ p, li {
   inset: 0;
   pointer-events: none;
   overflow: hidden;
+  opacity: 1;
+  transition: opacity 220ms var(--ease-calm);
+}
+
+.world-tags-layer.is-faded {
+  opacity: 0;
 }
 
 .world-tag-pill {
@@ -498,12 +510,17 @@ p, li {
   text-align: start;
   cursor: pointer;
   overflow-wrap: break-word;
-  transition: left 130ms linear, top 130ms linear, background-color 240ms var(--ease-calm);
+  transition: background-color 240ms var(--ease-calm);
+}
+
+.world-tags-layer.is-faded .world-tag-pill {
+  pointer-events: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .world-tag-pill {
-    transition: none;
+  .camera-overlay-canvas,
+  .world-tags-layer {
+    transition: opacity 110ms linear;
   }
 }
 

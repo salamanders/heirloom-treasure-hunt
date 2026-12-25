@@ -3,8 +3,10 @@ import {
   RestingPhoneDetector,
   RollingSharpFrameBuffer,
   classifyCandidateSelection,
+  computeBoxIoU,
   computeLaplacianSharpness,
   computeScenePerceptualHash,
+  didCameraPanFromAnchor,
   sceneHashDistance,
 } from '../vision/frameAnalyzer';
 import {
@@ -152,6 +154,46 @@ describe('Stage 0 vision engine', () => {
     const b = new Uint8Array(1024).map((_, i) => (Math.floor(i / 32) < 16 ? 20 : 230));
     expect(sceneHashDistance(computeScenePerceptualHash(a), computeScenePerceptualHash(a))).toBe(0);
     expect(sceneHashDistance(computeScenePerceptualHash(a), computeScenePerceptualHash(b))).toBeGreaterThan(10);
+  });
+
+  it('keeps tags pinned when a person moves in front of a still camera or during 1-cell sway, and fades on real camera pan', () => {
+    const G = 64;
+    const drawRoomWithWallFrameAndPerson = (personCenterX: number, cameraShiftX: number): Uint8Array => {
+      const img = new Uint8Array(G * G).fill(182); // Smooth painted drywall
+      const putRect = (x0: number, y0: number, x1: number, y1: number, lum: number) => {
+        for (let y = Math.max(0, y0); y < Math.min(G, y1); y++) {
+          for (let x = Math.max(0, x0); x < Math.min(G, x1); x++) {
+            img[y * G + x] = lum;
+          }
+        }
+      };
+
+      // Small framed picture on the background wall (around x=10..20, y=10..20)
+      putRect(10 - cameraShiftX, 10, 21 - cameraShiftX, 21, 55);
+      putRect(12 - cameraShiftX, 12, 19 - cameraShiftX, 19, 232);
+
+      // Foreground person head & shoulders (large region)
+      putRect(personCenterX - 10 - cameraShiftX, 20, personCenterX + 10 - cameraShiftX, 44, 95);
+      putRect(personCenterX - 16 - cameraShiftX, 44, personCenterX + 16 - cameraShiftX, 64, 38);
+      return img;
+    };
+
+    const anchor = drawRoomWithWallFrameAndPerson(38, 0);
+
+    // 1. Stationary laptop camera, user leans head/shoulders way over to the right: wall frame did NOT move -> no pan!
+    const headMoved = drawRoomWithWallFrameAndPerson(50, 0);
+    expect(didCameraPanFromAnchor(anchor, headMoved, G)).toBe(false);
+
+    // 2. Gentle 1-cell (~1.5%) handheld reading tremor -> no pan!
+    const gentleTremor = drawRoomWithWallFrameAndPerson(38, 1);
+    expect(didCameraPanFromAnchor(anchor, gentleTremor, G)).toBe(false);
+
+    // 3. Real camera pan (5 cells = ~8% shift across the room) -> panned!
+    const pannedRoom = drawRoomWithWallFrameAndPerson(38, 5);
+    expect(didCameraPanFromAnchor(anchor, pannedRoom, G)).toBe(true);
+
+    expect(computeBoxIoU([100, 100, 400, 400], [110, 110, 410, 410])).toBeGreaterThan(0.8);
+    expect(computeBoxIoU([100, 100, 300, 300], [600, 600, 800, 800])).toBe(0);
   });
 });
 
