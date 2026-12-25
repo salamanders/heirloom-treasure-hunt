@@ -7,11 +7,8 @@ import type {
   UserProfile,
 } from './types/treasure';
 import {
-  clearPendingAuthRedirect,
-  completePendingGoogleRedirect,
   createFamilyHouse,
   getUserHouse,
-  hasPendingAuthRedirect,
   joinFamilyHouse,
   removeHouseTreasure,
   requestBrowserCoordinates,
@@ -45,6 +42,7 @@ const SCREEN_TITLES: Record<AppScreen, string> = {
 };
 
 export function App() {
+  const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [screen, setScreen] = useState<AppScreen>('welcome');
   const [activeHouse, setActiveHouse] = useState<HouseMembership | null>(null);
@@ -54,7 +52,7 @@ export function App() {
   const [latestCompletedFind, setLatestCompletedFind] = useState<CompletedFindSummary | null>(null);
   const [backgroundError, setBackgroundError] = useState<string | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false);
-  const [busy, setBusy] = useState(() => hasPendingAuthRedirect());
+  const [busy, setBusy] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const researchQueueRef = useRef<BackgroundResearchQueue | null>(null);
@@ -77,7 +75,7 @@ export function App() {
     document.title = SCREEN_TITLES[screen];
   }, [screen]);
 
-  // Listen to live Firebase Auth (including same-tab mobile redirect completion) and load the user's single family house.
+  // Listen to live Firebase Auth and load the user's single family house.
   useEffect(() => {
     let active = true;
     let houseRetryTimer: number | undefined;
@@ -119,21 +117,12 @@ export function App() {
         });
     };
 
-    completePendingGoogleRedirect()
-      .catch((err) => {
-        logClientError('google_redirect_result', err);
-        if (!active) return;
-        setErrorMessage(toPlainEnglishError(err, 'Sign-in could not finish.'));
-      })
-      .finally(() => {
-        if (active) setBusy(false);
-      });
-
     const unsub = subscribeToAuth((fbUser) => {
       if (!active) return;
       clearHouseRetry();
       if (!fbUser) {
         currentRetryUser = null;
+        setAuthReady(true);
         setUser(null);
         setActiveHouse(null);
         setHouseLoadError(null);
@@ -142,6 +131,7 @@ export function App() {
         return;
       }
 
+      setAuthReady(true);
       setBusy(false);
       setUser(fbUser);
       loadHouseForUser(fbUser);
@@ -153,19 +143,11 @@ export function App() {
       }
     };
 
-    const handlePageShow = (event: PageTransitionEvent) => {
-      if (event.persisted && active) {
-        clearPendingAuthRedirect();
-        setBusy(false);
-      }
-    };
-    window.addEventListener('pageshow', handlePageShow);
     window.addEventListener('online', handleOnline);
 
     return () => {
       active = false;
       clearHouseRetry();
-      window.removeEventListener('pageshow', handlePageShow);
       window.removeEventListener('online', handleOnline);
       unsub();
     };
@@ -183,19 +165,20 @@ export function App() {
   async function handleGoogleSignIn() {
     setBusy(true);
     setErrorMessage(null);
-    let redirecting = false;
     try {
-      const signedInProfile = await signInWithGoogle();
-      if (!signedInProfile) {
-        redirecting = true;
-      }
+      await signInWithGoogle();
     } catch (err) {
-      logClientError('google_sign_in', err);
-      setErrorMessage(toPlainEnglishError(err, 'Sign-in could not finish.'));
-    } finally {
-      if (!redirecting) {
-        setBusy(false);
+      const code =
+        err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+      if (
+        code !== 'auth/popup-closed-by-user' &&
+        code !== 'auth/cancelled-popup-request'
+      ) {
+        logClientError('google_sign_in', err);
+        setErrorMessage(toPlainEnglishError(err, 'Sign-in could not finish.'));
       }
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -252,7 +235,7 @@ export function App() {
         id="main-content"
         className={isHuntScreen ? 'main-content main-content-hunt' : 'main-content'}
       >
-        {checkingHouse && (screen === 'welcome' || screen === 'house-gate') && (
+        {(!authReady || checkingHouse) && (screen === 'welcome' || screen === 'house-gate') && (
           <section>
             <p role="status" style={{ margin: 0 }}>
               {houseLoadError || 'Loading your family house...'}
@@ -260,7 +243,7 @@ export function App() {
           </section>
         )}
 
-        {!checkingHouse && screen === 'welcome' && (
+        {authReady && !checkingHouse && screen === 'welcome' && (
           <WelcomeAuthScreen
             busy={busy}
             errorMessage={errorMessage}
@@ -268,7 +251,7 @@ export function App() {
           />
         )}
 
-        {!checkingHouse && screen === 'house-gate' && user && (
+        {authReady && !checkingHouse && screen === 'house-gate' && user && (
           <HouseGateScreen
             user={user}
             busy={busy}

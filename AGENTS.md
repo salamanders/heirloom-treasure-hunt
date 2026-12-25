@@ -12,6 +12,13 @@ Before adding anything new:
 
 See [docs/mvp-scope.md](docs/mvp-scope.md) for the list of 25 extras that were audited and removed so none of them are reintroduced.
 
+## Rule 2: Standard Defaults Only — No Custom Plumbing Without a Strong Reason (Hard Rule)
+
+**Always use standard, out-of-the-box library and platform APIs with their default configuration.** There has to be a heck of a good, verified reason before writing anything custom.
+
+- Do **not** invent custom wrappers, user-agent sniffing, runtime config overrides, custom `sessionStorage`/`localStorage` state machines, or non-standard workarounds when a standard SDK or browser primitive exists.
+- If you believe a custom workaround is genuinely unavoidable, **stop first**, explain in plain English why the standard approach fails, and get explicit user approval before writing custom code.
+
 ## Core Product Constraints (Only What Was Requested)
 
 - **Zero icons and zero ambiguous slang.** Use plain, literal everyday English readable by someone under 90 who predates computers and email (e.g., "Take a Picture," not "Post").

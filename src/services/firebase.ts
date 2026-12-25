@@ -64,45 +64,12 @@ export function isLiveFirebaseConfigured(): boolean {
 export interface LiveFirebaseServices {
   app: FirebaseApp;
   auth: Auth;
-  authDomain: string;
   googleProvider: GoogleAuthProvider;
   db: Firestore;
   storage: FirebaseStorage;
   functions: Functions;
   remoteConfig: RemoteConfig;
   appCheckInitialized: boolean;
-}
-
-/**
- * When served from Firebase Hosting (`<projectId>.web.app`, `<projectId>.firebaseapp.com`,
- * or the configured custom `authDomain`), use the current hostname as `authDomain` so
- * `/__/auth/handler` and `/__/auth/iframe` run 100% same-origin (required by iOS Safari ITP
- * and Chrome 115+ for same-tab `signInWithRedirect`). Falls back to `configuredAuthDomain`
- * on `localhost` dev servers.
- */
-export function resolveFirebaseAuthDomain(
-  configuredAuthDomain: string,
-  projectId: string,
-  currentHostname?: string
-): string {
-  const configured = configuredAuthDomain.trim();
-  const host = (
-    currentHostname ?? (typeof window !== 'undefined' ? window.location.hostname : '')
-  )
-    .trim()
-    .toLowerCase();
-  const pid = projectId.trim().toLowerCase();
-
-  if (
-    host &&
-    pid &&
-    (host === `${pid}.web.app` ||
-      host === `${pid}.firebaseapp.com` ||
-      host === configured.toLowerCase())
-  ) {
-    return host;
-  }
-  return configured;
 }
 
 let cachedServices: LiveFirebaseServices | null = null;
@@ -117,14 +84,9 @@ export function getLiveFirebaseServices(): LiveFirebaseServices | null {
     return cachedServices;
   }
 
-  const resolvedAuthDomain = resolveFirebaseAuthDomain(
-    firebaseConfig.authDomain!,
-    firebaseConfig.projectId!
-  );
-
   const app = initializeApp({
     apiKey: firebaseConfig.apiKey!,
-    authDomain: resolvedAuthDomain,
+    authDomain: firebaseConfig.authDomain!,
     projectId: firebaseConfig.projectId!,
     storageBucket: firebaseConfig.storageBucket,
     messagingSenderId: firebaseConfig.messagingSenderId,
@@ -164,7 +126,6 @@ export function getLiveFirebaseServices(): LiveFirebaseServices | null {
   cachedServices = {
     app,
     auth,
-    authDomain: resolvedAuthDomain,
     googleProvider,
     db,
     storage,
