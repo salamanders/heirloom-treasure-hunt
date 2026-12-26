@@ -508,13 +508,20 @@ export function useTreasureScanner({
     }
   }, [latestCompletedFind]);
 
-  // Clear overlays when view becomes inactive.
+  // Clear overlays and reset scene memory when view becomes inactive (e.g., reading History List)
+  // so returning to the camera re-boxes the current room view immediately instead of going blank.
   useEffect(() => {
     if (!isActive) {
+      flowTokenRef.current += 1;
+      scoutInFlightRef.current = false;
+      clearScoutSceneMemory();
       clearAllTrackingAndFocus();
       burstBufferRef.current.clear();
+      if (stageRef.current !== 'outside-house-blocked') {
+        setStage('scouting');
+      }
     }
-  }, [clearAllTrackingAndFocus, isActive]);
+  }, [clearAllTrackingAndFocus, clearScoutSceneMemory, isActive]);
 
   useEffect(() => {
     return () => {
@@ -658,10 +665,46 @@ export function useTreasureScanner({
         gray64?: Uint8Array;
       }
     ) => {
+      const now = Date.now();
+      const existingFocus = activeFocusRef.current;
+      if (existingFocus && !frame) {
+        const incomingMatchedId = candidate.matchedExistingTreasureId ?? null;
+        const isSameAlreadyFocused =
+          candidate.id === existingFocus.candidate.id ||
+          (Boolean(incomingMatchedId) &&
+            (incomingMatchedId === existingFocus.jobId ||
+              incomingMatchedId === existingFocus.matchedSavedId)) ||
+          (now - existingFocus.startedAtMs < 3_000 &&
+            candidate.label.trim().toLowerCase() ===
+              existingFocus.candidate.label.trim().toLowerCase() &&
+            computeBoxIoU(candidate.box2d, existingFocus.candidate.box2d) >= 0.5);
+        if (isSameAlreadyFocused) {
+          return;
+        }
+      }
+
+      // Cancel any older pre-tap AI request still in flight so a late response never hijacks the user's choice.
+      flowTokenRef.current += 1;
+      scoutInFlightRef.current = false;
+      clearScoutSceneMemory();
+
+      const siblingCandidates: ScoutCandidate[] = overlaysVisibleRef.current
+        ? floatingTagsRef.current
+            .filter(
+              (t) =>
+                Boolean(t.candidate) &&
+                t.id !== candidate.id &&
+                computeBoxIoU(t.box2d, candidate.box2d) < 0.65
+            )
+            .map((t) => ({
+              ...t.candidate!,
+              box2d: t.box2d,
+            }))
+        : [];
+
       setErrorBanner(null);
       onClearBgErrorRef.current();
 
-      const now = Date.now();
       const boxArea = getBoxAreaRatio(candidate.box2d);
       const preferCropForSmallDistantTap =
         boxArea < 0.20 && Boolean(candidate.cropDataUrl);
@@ -800,7 +843,7 @@ export function useTreasureScanner({
         matchedExistingTreasureId: jobId ?? matchedSavedId ?? candidate.matchedExistingTreasureId,
       };
       pinSteadyCandidates(
-        [syncedCandidate],
+        [syncedCandidate, ...siblingCandidates],
         refGray64,
         false,
         candidate.needsCloserLook && candidate.detailBox2d
@@ -815,7 +858,7 @@ export function useTreasureScanner({
       setGuidanceHeading(heading);
       setGuidanceText(text);
     },
-    [pinSteadyCandidates, releaseActiveFocus, resolveSavedTreasureForId]
+    [clearScoutSceneMemory, pinSteadyCandidates, releaseActiveFocus, resolveSavedTreasureForId]
   );
 
   const appendFollowUpPhotoToActiveFocus = useCallback(

@@ -401,4 +401,570 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
     expect(tagsLayer.classList.contains('is-faded')).toBe(false);
     expect(container.querySelector('.world-tag-pill')?.textContent).toContain('Carved Mantel Clock');
   });
+
+  it('ignores stale pre-tap AI responses that arrive 2.4s late and does not duplicate jobs on an impatient double-tap', async () => {
+    const enqueuedTitles: string[] = [];
+    const queue = new BackgroundResearchQueue({
+      closerWaitMs: 0,
+      getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
+      researchFn: async ({ workingTitle }) => {
+        enqueuedTitles.push(workingTitle);
+        await new Promise((r) => setTimeout(r, 9_000));
+        return {
+          title: workingTitle,
+          eraGuess: '1920s',
+          visualSummary: workingTitle,
+          authenticityStatus: 'Likely Authentic Original',
+          ageAndAuthenticityScore: 30,
+          conversationSparkScore: 25,
+          historicalStoryScore: 15,
+          coolnessScore: 70,
+          historicalStory: 'Story.',
+          groundingSources: [],
+        };
+      },
+      saveFn: async ({ research }) => ({
+        treasureId: `tr_${research.title}`,
+        title: research.title,
+        coolnessScore: 70,
+        merged: false,
+        skippedDeleted: false,
+        uploadedUrlByDataUrl: {},
+      }),
+    });
+
+    const delayedScout = (delayMs: number, result: ScoutResult) => () =>
+      new Promise<ScoutResult>((resolve) => setTimeout(() => resolve(result), delayMs));
+
+    // Call 1 (2.4s realistic delay): shelf with Brass Lamp and Silver Teapot.
+    // Call 2 (2.4s realistic delay, triggered BEFORE user taps Brass Lamp): returns Silver Teapot big enough to auto-lock!
+    scoutMock
+      .mockImplementationOnce(
+        delayedScout(2_400, {
+          items: [
+            {
+              id: 'lamp_1',
+              label: 'Brass Table Lamp',
+              plainInstruction: 'Touch or move closer',
+              interestReason: 'Lamp',
+              box2d: [220, 120, 560, 400],
+            },
+            {
+              id: 'teapot_1',
+              label: 'Silver Teapot',
+              plainInstruction: 'Touch or move closer',
+              interestReason: 'Teapot',
+              box2d: [240, 550, 560, 840],
+            },
+          ],
+          roomSummary: 'Shelf with lamp and teapot',
+          modelUsed: 'gemini-helium',
+        })
+      )
+      .mockImplementationOnce(
+        delayedScout(2_400, {
+          items: [
+            {
+              id: 'teapot_big',
+              label: 'Silver Teapot',
+              plainInstruction: 'Hold steady',
+              interestReason: 'Teapot',
+              box2d: [120, 160, 860, 840], // ~50% area -> would auto-lock if not stale!
+            },
+          ],
+          roomSummary: 'Teapot close view',
+          modelUsed: 'gemini-helium',
+        })
+      )
+      .mockImplementation(
+        delayedScout(2_400, {
+          items: [
+            {
+              id: 'lamp_still',
+              label: 'Brass Table Lamp',
+              plainInstruction: 'Hold steady',
+              interestReason: 'Lamp',
+              box2d: [220, 120, 560, 400],
+            },
+          ],
+          roomSummary: 'Lamp',
+          activeFocusRelation: 'same_item_unchanged',
+          modelUsed: 'gemini-helium',
+        })
+      );
+
+    await act(async () => {
+      root.render(
+        <CameraHuntView
+          user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
+          house={{
+            houseId: 'h1',
+            nickname: 'Starter House',
+            role: 'creator',
+            joinedAtIso: '2026-12-25T00:00:00Z',
+          }}
+          treasures={[]}
+          researchQueue={queue}
+          latestCompletedFind={null}
+          backgroundError={null}
+          isActive={true}
+          onClearBackgroundError={() => {}}
+          onViewLeaderboard={() => {}}
+          onOpenInvite={() => {}}
+        />
+      );
+    });
+
+    // Wait for Stage 0 burst (~0.8s) + 2.4s realistic Gemini API latency.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_500);
+    });
+    expect(scoutMock).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('Brass Table Lamp');
+    expect(container.textContent).toContain('Silver Teapot');
+
+    // Wait past 2.8s exploring cooldown and nudge smallGray so background Scout #2 (2.4s latency) starts in flight.
+    simCamera.smallGray = new Uint8Array(32 * 32).map((_, i) => (i % 4 === 0 ? 240 : 15));
+    simCamera.frameId = 2;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_200);
+    });
+    expect(scoutMock).toHaveBeenCalledTimes(2); // Scout #2 is now mid-flight (2.4s remaining)!
+
+    // 500ms into Scout #2's network wait, user impatiently DOUBLE-CLICKS Brass Table Lamp rapidly!
+    const lampHitbox = container.querySelector(
+      '.world-tag-hitbox[aria-label="Brass Table Lamp"]'
+    ) as HTMLButtonElement;
+    expect(lampHitbox).toBeTruthy();
+
+    await act(async () => {
+      lampHitbox.click();
+      lampHitbox.click();
+      await vi.advanceTimersByTimeAsync(120);
+    });
+
+    // Impatient double-tap must NOT enqueue Brass Table Lamp twice!
+    expect(enqueuedTitles).toEqual(['Brass Table Lamp']);
+    expect(container.querySelector('.camera-guidance-heading')?.textContent).toContain(
+      'Brass Table Lamp'
+    );
+
+    // Now let the remaining ~2.0s elapse so the stale pre-tap Scout #2 (which wanted to auto-lock Silver Teapot!) resolves.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_300);
+    });
+
+    // Stale pre-tap response must NOT hijack focus onto Silver Teapot!
+    expect(enqueuedTitles).toEqual(['Brass Table Lamp']);
+    expect(container.querySelector('.camera-guidance-heading')?.textContent).toContain(
+      'Brass Table Lamp'
+    );
+  });
+
+  it('lets the user change their mind and tap a second object on the same shelf without panning away first', async () => {
+    const enqueuedTitles: string[] = [];
+    const queue = new BackgroundResearchQueue({
+      closerWaitMs: 0,
+      getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
+      researchFn: async ({ workingTitle }) => {
+        enqueuedTitles.push(workingTitle);
+        await new Promise((r) => setTimeout(r, 9_000));
+        return {
+          title: workingTitle,
+          eraGuess: '1910s',
+          visualSummary: workingTitle,
+          authenticityStatus: 'Likely Authentic Original',
+          ageAndAuthenticityScore: 32,
+          conversationSparkScore: 26,
+          historicalStoryScore: 16,
+          coolnessScore: 74,
+          historicalStory: 'Story.',
+          groundingSources: [],
+        };
+      },
+      saveFn: async ({ research }) => ({
+        treasureId: `tr_${research.title}`,
+        title: research.title,
+        coolnessScore: 74,
+        merged: false,
+        skippedDeleted: false,
+        uploadedUrlByDataUrl: {},
+      }),
+    });
+
+    scoutMock.mockImplementation(
+      () =>
+        new Promise<ScoutResult>((resolve) =>
+          setTimeout(
+            () =>
+              resolve({
+                items: [
+                  {
+                    id: 'lamp_1',
+                    label: 'Brass Table Lamp',
+                    plainInstruction: 'Touch or move closer',
+                    interestReason: 'Lamp',
+                    box2d: [220, 100, 560, 380],
+                  },
+                  {
+                    id: 'clock_1',
+                    label: 'Carved Mantel Clock',
+                    plainInstruction: 'Touch or move closer',
+                    interestReason: 'Clock',
+                    box2d: [220, 560, 560, 860],
+                  },
+                ],
+                roomSummary: 'Shelf with lamp and clock',
+                modelUsed: 'gemini-helium',
+              }),
+            2_200
+          )
+        )
+    );
+
+    await act(async () => {
+      root.render(
+        <CameraHuntView
+          user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
+          house={{
+            houseId: 'h1',
+            nickname: 'Starter House',
+            role: 'creator',
+            joinedAtIso: '2026-12-25T00:00:00Z',
+          }}
+          treasures={[]}
+          researchQueue={queue}
+          latestCompletedFind={null}
+          backgroundError={null}
+          isActive={true}
+          onClearBackgroundError={() => {}}
+          onViewLeaderboard={() => {}}
+          onOpenInvite={() => {}}
+        />
+      );
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_200);
+    });
+
+    // Both items are visible on the shelf.
+    const lampBox = container.querySelector(
+      '.world-tag-hitbox[aria-label="Brass Table Lamp"]'
+    ) as HTMLButtonElement;
+    expect(lampBox).toBeTruthy();
+
+    // User taps Brass Table Lamp first.
+    await act(async () => {
+      lampBox.click();
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(enqueuedTitles).toEqual(['Brass Table Lamp']);
+
+    // 1.2s later (before any new 2.2s AI call finishes!), user changes their mind and looks for Carved Mantel Clock right next to it!
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_200);
+    });
+    const clockBoxStillOnShelf = container.querySelector(
+      '.world-tag-hitbox[aria-label="Carved Mantel Clock"]'
+    ) as HTMLButtonElement | null;
+    expect(clockBoxStillOnShelf).toBeTruthy();
+
+    await act(async () => {
+      clockBoxStillOnShelf!.click();
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    // Immediate switch to Carved Mantel Clock while Brass Table Lamp continues researching in the background!
+    expect(enqueuedTitles).toEqual(['Brass Table Lamp', 'Carved Mantel Clock']);
+    expect(container.querySelector('.camera-guidance-heading')?.textContent).toContain(
+      'Carved Mantel Clock'
+    );
+  });
+
+  it('recovers briskly when panning away mid-2.4s-API-call (not clicking in time) and updates guidance immediately when pulling back to explore', async () => {
+    const queue = new BackgroundResearchQueue({
+      closerWaitMs: 0,
+      getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
+      researchFn: async ({ workingTitle }) => {
+        await new Promise((r) => setTimeout(r, 9_000));
+        return {
+          title: workingTitle,
+          eraGuess: '1930s',
+          visualSummary: workingTitle,
+          authenticityStatus: 'Likely Authentic Original',
+          ageAndAuthenticityScore: 28,
+          conversationSparkScore: 22,
+          historicalStoryScore: 15,
+          coolnessScore: 65,
+          historicalStory: 'Story.',
+          groundingSources: [],
+        };
+      },
+      saveFn: async ({ research }) => ({
+        treasureId: `tr_${research.title}`,
+        title: research.title,
+        coolnessScore: 65,
+        merged: false,
+        skippedDeleted: false,
+        uploadedUrlByDataUrl: {},
+      }),
+    });
+
+    const delayedScout = (delayMs: number, result: ScoutResult) => () =>
+      new Promise<ScoutResult>((resolve) => setTimeout(() => resolve(result), delayMs));
+
+    // Call 1 (2.4s): started on Lamp, finishes AFTER user already panned to Clock!
+    // Call 2 (2.2s): scouts the new Clock view!
+    // Call 3 (2.2s): user tapped Clock, then 2s later changed mind and pulled back wide ('pulled_back_exploring')!
+    scoutMock
+      .mockImplementationOnce(
+        delayedScout(2_400, {
+          items: [
+            {
+              id: 'lamp_old',
+              label: 'Old Wall Lamp',
+              plainInstruction: 'Move closer',
+              interestReason: 'Lamp',
+              box2d: [220, 260, 560, 520],
+            },
+          ],
+          roomSummary: 'Old lamp wall',
+          modelUsed: 'gemini-helium',
+        })
+      )
+      .mockImplementationOnce(
+        delayedScout(2_200, {
+          items: [
+            {
+              id: 'clock_new',
+              label: 'Porcelain Vase',
+              plainInstruction: 'Move closer to the Porcelain Vase, or touch its label.',
+              interestReason: 'Vase',
+              box2d: [240, 320, 580, 620],
+            },
+          ],
+          roomSummary: 'New table with vase',
+          modelUsed: 'gemini-helium',
+        })
+      )
+      .mockImplementation(
+        delayedScout(2_200, {
+          items: [
+            {
+              id: 'drawer_1',
+              label: 'Silver Thimble',
+              plainInstruction: 'Move closer to the Silver Thimble, or touch its label.',
+              interestReason: 'Thimble',
+              box2d: [300, 200, 520, 420],
+            },
+            {
+              id: 'drawer_2',
+              label: 'Pocket Compass',
+              plainInstruction: 'Move closer to the Pocket Compass, or touch its label.',
+              interestReason: 'Compass',
+              box2d: [300, 560, 520, 780],
+            },
+          ],
+          roomSummary: 'Wide drawer view',
+          activeFocusRelation: 'pulled_back_exploring',
+          modelUsed: 'gemini-helium',
+        })
+      );
+
+    await act(async () => {
+      root.render(
+        <CameraHuntView
+          user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
+          house={{
+            houseId: 'h1',
+            nickname: 'Starter House',
+            role: 'creator',
+            joinedAtIso: '2026-12-25T00:00:00Z',
+          }}
+          treasures={[]}
+          researchQueue={queue}
+          latestCompletedFind={null}
+          backgroundError={null}
+          isActive={true}
+          onClearBackgroundError={() => {}}
+          onViewLeaderboard={() => {}}
+          onOpenInvite={() => {}}
+        />
+      );
+    });
+
+    // Advance 1.1s: Call 1 (Old Wall Lamp) is now mid-flight (1.3s left on the 2.4s network call).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_100);
+    });
+    expect(scoutMock).toHaveBeenCalledTimes(1);
+
+    // User doesn't wait — pans camera right away to a new table (Porcelain Vase) while Call 1 is still in flight!
+    simCamera.gray64 = makeLampSceneGray(15, 0, true);
+    simCamera.smallGray = new Uint8Array(32 * 32).map((_, i) => (i > 480 ? 225 : 30));
+    simCamera.frameId = 20;
+
+    // Advance 1.6s so Call 1 arrives late on the wrong view (must be discarded!).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_600);
+    });
+    expect(container.textContent).not.toContain('Old Wall Lamp');
+
+    // Within ~3.2s (burst + 2.2s Call 2 latency), Porcelain Vase appears without getting stuck!
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_400);
+    });
+    expect(container.textContent).toContain('Porcelain Vase');
+
+    // User taps Porcelain Vase -> "Captured: Porcelain Vase"
+    const vaseBox = container.querySelector(
+      '.world-tag-hitbox[aria-label="Porcelain Vase"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      vaseBox.click();
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(container.querySelector('.camera-guidance-heading')?.textContent).toContain(
+      'Captured: Porcelain Vase'
+    );
+
+    // 1.5s later (well within the 7.5s guidance dwell lock!), user changes mind and pans to an open drawer!
+    simCamera.gray64 = makeLampSceneGray(-14, 10, false);
+    simCamera.smallGray = new Uint8Array(32 * 32).map((_, i) => (i % 9 < 4 ? 245 : 20));
+    simCamera.frameId = 30;
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4_000);
+    });
+
+    // Captured thumbnail #1 for Porcelain Vase cleared, drawer items shown, and heading is NOT stuck on "Captured: Porcelain Vase"!
+    expect(container.querySelector('.captured-still-number')).toBeNull();
+    expect(container.textContent).toContain('Silver Thimble');
+    expect(container.querySelector('.camera-guidance-heading')?.textContent).not.toContain(
+      'Porcelain Vase'
+    );
+  });
+
+  it('re-boxes the exact same lamp after bumping away before clicking, and never deadlocks if History List is opened mid-API-call', async () => {
+    const queue = new BackgroundResearchQueue({
+      closerWaitMs: 0,
+      getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
+      researchFn: async ({ workingTitle }) => ({
+        title: workingTitle,
+        eraGuess: '1920s',
+        visualSummary: workingTitle,
+        authenticityStatus: 'Likely Authentic Original',
+        ageAndAuthenticityScore: 30,
+        conversationSparkScore: 20,
+        historicalStoryScore: 15,
+        coolnessScore: 65,
+        historicalStory: 'Story.',
+        groundingSources: [],
+      }),
+      saveFn: async ({ research }) => ({
+        treasureId: `tr_${research.title}`,
+        title: research.title,
+        coolnessScore: 65,
+        merged: false,
+        skippedDeleted: false,
+        uploadedUrlByDataUrl: {},
+      }),
+    });
+
+    const initialSmallGray = new Uint8Array(32 * 32).map((_, i) => (i % 7 < 3 ? 40 : 210));
+    simCamera.gray64 = makeLampSceneGray(0, 0);
+    simCamera.smallGray = initialSmallGray;
+
+    scoutMock.mockImplementation(
+      () =>
+        new Promise<ScoutResult>((resolve) =>
+          setTimeout(
+            () =>
+              resolve({
+                items: [
+                  {
+                    id: 'lamp_same',
+                    label: 'Brass Table Lamp',
+                    plainInstruction: 'Touch or move closer',
+                    interestReason: 'Lamp',
+                    box2d: [220, 300, 560, 540],
+                  },
+                ],
+                roomSummary: 'Lamp desk',
+                modelUsed: 'gemini-helium',
+              }),
+            2_300
+          )
+        )
+    );
+
+    const renderView = (isActive: boolean) =>
+      root.render(
+        <CameraHuntView
+          user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
+          house={{
+            houseId: 'h1',
+            nickname: 'Starter House',
+            role: 'creator',
+            joinedAtIso: '2026-12-25T00:00:00Z',
+          }}
+          treasures={[]}
+          researchQueue={queue}
+          latestCompletedFind={null}
+          backgroundError={null}
+          isActive={isActive}
+          onClearBackgroundError={() => {}}
+          onViewLeaderboard={() => {}}
+          onOpenInvite={() => {}}
+        />
+      );
+
+    await act(async () => {
+      renderView(true);
+    });
+
+    // 1. Lamp appears after 2.3s realistic API delay.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_300);
+    });
+    const tagsLayer = container.querySelector('.world-tags-layer')!;
+    expect(tagsLayer.classList.contains('is-faded')).toBe(false);
+    expect(container.textContent).toContain('Brass Table Lamp');
+
+    // 2. User doesn't click in time — accidentally bumps camera onto a blank wall!
+    simCamera.gray64 = new Uint8Array(G * G).fill(180);
+    simCamera.smallGray = new Uint8Array(32 * 32).fill(180);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(tagsLayer.classList.contains('is-faded')).toBe(true);
+
+    // 3. User points RIGHT BACK at the exact same Brass Table Lamp (exact same pixels & hash!).
+    simCamera.gray64 = makeLampSceneGray(0, 0);
+    simCamera.smallGray = initialSmallGray;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_600);
+    });
+    expect(tagsLayer.classList.contains('is-faded')).toBe(false);
+    expect(container.textContent).toContain('Brass Table Lamp');
+
+    // 4. While Brass Table Lamp is boxed, user opens History List, reads for 5 seconds, and comes back to the same lamp!
+    await act(async () => {
+      renderView(false); // Open History List!
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    await act(async () => {
+      renderView(true); // Return to camera aimed at the exact same lamp!
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_600);
+    });
+
+    // Lamp box must re-appear cleanly when returning from History List!
+    expect(tagsLayer.classList.contains('is-faded')).toBe(false);
+    expect(container.textContent).toContain('Brass Table Lamp');
+  });
 });
