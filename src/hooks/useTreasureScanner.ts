@@ -1030,6 +1030,23 @@ export function useTreasureScanner({
               { model: result.modelUsed, roomSummary: result.roomSummary }
             );
           }
+
+          // Never erase already-pinned tags if a background re-check comes back empty while the camera is still aimed at the same view!
+          const stillAimedAtPinnedView =
+            overlaysVisibleRef.current &&
+            floatingTagsRef.current.length > 0 &&
+            Boolean(
+              pinnedAnchorGrayRef.current &&
+                !didCameraPanFromAnchor(
+                  pinnedAnchorGrayRef.current,
+                  params.refGray64,
+                  TRACKER_GRID_SIZE
+                )
+            );
+          if (stillAimedAtPinnedView) {
+            return;
+          }
+
           // Keep activeFocusRef intact on empty frames (e.g., setting phone on table to use two hands to flip a heavy bowl!).
           fadeOutLiveBoxesOnly();
           if (!activeFocusRef.current) {
@@ -1075,14 +1092,27 @@ export function useTreasureScanner({
           return;
         }
 
-        // 4. Exploring ("Free Guy Glasses") — multiple potential finds, known items with Coolness Points, or a distant item ahead.
-        if (
-          liveFocus &&
-          (relation === 'pulled_back_exploring' ||
+        // 4. Exploring ("Free Guy Glasses") — only release active focus when Gemini confirms the user
+        // pulled back wide / switched items, or panned to a view where the focused item is no longer present.
+        if (liveFocus) {
+          const focusLabelNorm = liveFocus.candidate.label.trim().toLowerCase();
+          const focusStillInCandidates = decision.candidates.some((c) => {
+            const mId = c.matchedExistingTreasureId ?? null;
+            return (
+              c.id === liveFocus.candidate.id ||
+              (Boolean(mId) && (mId === liveFocus.jobId || mId === liveFocus.matchedSavedId)) ||
+              c.label.trim().toLowerCase() === focusLabelNorm
+            );
+          });
+          if (
+            relation === 'pulled_back_exploring' ||
             relation === 'switched_to_new_item' ||
-            Date.now() - liveFocus.lastUpdatedAtMs >= 2_400)
-        ) {
-          releaseActiveFocus();
+            (!focusStillInCandidates &&
+              relation !== 'same_item_unchanged' &&
+              Date.now() - liveFocus.lastUpdatedAtMs >= MIN_GUIDANCE_DWELL_MS)
+          ) {
+            releaseActiveFocus();
+          }
         }
 
         // Quietly sharpen an already-saved item's cover photo if the user leaned closely into it alone.
@@ -1131,7 +1161,7 @@ export function useTreasureScanner({
 
         guideCloserStartedAtRef.current = Date.now();
         pendingGuideResetRef.current = false;
-        setStage('guide-closer');
+        setStage(activeFocusRef.current ? 'tagged-live' : 'guide-closer');
 
         if (!activeFocusRef.current) {
           const unfoundCount = decision.candidates.filter(
@@ -1178,7 +1208,8 @@ export function useTreasureScanner({
   );
 
   // Calm 180ms camera-pan watcher: keeps pinned tags completely still while the camera is steady
-  // (ignoring people moving in front of the lens) and fades tags out smoothly when the camera pans.
+  // (ignoring people moving in front of the lens and gentle handheld reach-to-tap sway)
+  // and fades tags out smoothly after sustained pan motion.
   useEffect(() => {
     if (
       !isActive ||
@@ -1187,6 +1218,8 @@ export function useTreasureScanner({
     ) {
       return;
     }
+
+    let consecutivePanTicks = 0;
 
     const handleCameraPanned = () => {
       // Fade out only 2D boxes; keep activeFocusRef so hand movement while flipping an object never loses focus!
@@ -1218,7 +1251,12 @@ export function useTreasureScanner({
         : stepDelta >= WHIP_PAN_STEP_DELTA;
 
       if (panned) {
-        handleCameraPanned();
+        consecutivePanTicks += 1;
+        if (stepDelta >= WHIP_PAN_STEP_DELTA || consecutivePanTicks >= 2) {
+          handleCameraPanned();
+        }
+      } else {
+        consecutivePanTicks = 0;
       }
     }, PAN_WATCH_INTERVAL_MS);
 
@@ -1303,11 +1341,14 @@ export function useTreasureScanner({
       }
 
       const hasFocus = Boolean(activeFocusRef.current);
+      const hasPinnedExploringTags =
+        !hasFocus && overlaysVisibleRef.current && stageRef.current === 'guide-closer';
+
       if (
         !scoutInFlightRef.current &&
         burstBufferRef.current.size >= 2 &&
         now - lastScoutAtRef.current > SCOUT_COOLDOWN_MS &&
-        (stageRef.current !== 'guide-closer' || now - guideCloserStartedAtRef.current >= 1_400) &&
+        (!hasPinnedExploringTags || now - guideCloserStartedAtRef.current >= 2_800) &&
         (!hasFocus || now - (activeFocusRef.current?.lastUpdatedAtMs ?? 0) >= 1_100)
       ) {
         const best = burstBufferRef.current.getSharpest();
@@ -1326,9 +1367,10 @@ export function useTreasureScanner({
           ? embedderRef.current?.embedCanvas(embedCanvas) ?? null
           : null;
 
-        // Slightly more sensitive scene-change check when Focusing so leaning closer or flipping triggers briskly.
-        const simThreshold = hasFocus ? 0.93 : stageRef.current === 'guide-closer' ? 0.92 : 0.90;
-        const hashThreshold = hasFocus ? 5 : stageRef.current === 'guide-closer' ? 5 : 6;
+        // While tags are already pinned in Exploring, only re-scout on a substantial change (e.g. leaning way in);
+        // while Focusing, stay sensitive so flipping an item over triggers briskly.
+        const simThreshold = hasFocus ? 0.93 : hasPinnedExploringTags ? 0.86 : 0.90;
+        const hashThreshold = hasFocus ? 5 : hasPinnedExploringTags ? 9 : 6;
 
         let isNewScene: boolean;
         if (embedding && lastScoutEmbeddingRef.current) {
@@ -1339,19 +1381,20 @@ export function useTreasureScanner({
           isNewScene = sceneHashDistance(hash, lastScoutHashRef.current) >= hashThreshold;
         }
 
-        const shouldRetryEmptyScout =
+        const retryWaitMs =
+          consecutiveEmptyScoutsRef.current <= 2 ? EMPTY_SCOUT_RETRY_MS : EMPTY_SCOUT_RETRY_MS * 2;
+        const shouldRetryUntaggedView =
           !hasFocus &&
+          !overlaysVisibleRef.current &&
           stageRef.current === 'scouting' &&
           !isNewScene &&
-          consecutiveEmptyScoutsRef.current === 1 &&
-          (delta >= 0.35 || accelDelta >= 0.08) &&
-          now - lastScoutAtRef.current >= EMPTY_SCOUT_RETRY_MS;
+          now - lastScoutAtRef.current >= retryWaitMs;
 
         if (isNewScene) {
           consecutiveEmptyScoutsRef.current = 0;
         }
 
-        if (isNewScene || shouldRetryEmptyScout) {
+        if (isNewScene || shouldRetryUntaggedView) {
           const fullFrameUrl = materializeFrameDataUrl(best);
           if (!fullFrameUrl) return;
           const { scoutFrameUrl: derivedScout, cropSnapshot } =

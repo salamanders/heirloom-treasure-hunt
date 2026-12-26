@@ -139,7 +139,8 @@ export function computeFrameDelta(
 /**
  * Determines whether the whole camera view panned or tilted away from a steady anchor frame,
  * while ignoring localized foreground movement (such as a person moving their head or hand
- * in front of a still camera) and tolerating gentle ±1-cell (~1.5%) handheld reading sway.
+ * in front of a still camera), camera auto-exposure brightness shifts on bright lamps,
+ * and natural ±3-cell (~4.7%) handheld phone sway when reaching to tap.
  */
 export function didCameraPanFromAnchor(
   anchorGray: Uint8Array,
@@ -155,6 +156,7 @@ export function didCameraPanFromAnchor(
   const tilesPerAxis = Math.floor(gridSize / tileSpan);
   const totalTiles = tilesPerAxis * tilesPerAxis;
   const gradPairs = tileSpan * (tileSpan - 1);
+  const swayRadius = Math.max(1, Math.round((gridSize * 3) / 64));
 
   let cornerCount = 0;
   let stationaryCornerCount = 0;
@@ -166,6 +168,7 @@ export function didCameraPanFromAnchor(
       const x0 = tx * tileSpan;
       let aMin = 255;
       let aMax = 0;
+      let aSum = 0;
       let gxSum = 0;
       let gySum = 0;
 
@@ -173,6 +176,7 @@ export function didCameraPanFromAnchor(
         const row = py * gridSize;
         for (let px = x0; px < x0 + tileSpan; px++) {
           const v = anchorGray[row + px];
+          aSum += v;
           if (v < aMin) aMin = v;
           if (v > aMax) aMax = v;
           if (px + 1 < x0 + tileSpan) {
@@ -184,44 +188,70 @@ export function didCameraPanFromAnchor(
         }
       }
 
-      let bestRmsDiff = 255;
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          let sqDiffSum = 0;
-          let count = 0;
-          for (let py = y0; py < y0 + tileSpan; py++) {
-            const cy = py + dy;
-            if (cy < 0 || cy >= gridSize) continue;
+      const gxMean = gradPairs > 0 ? gxSum / gradPairs : 0;
+      const gyMean = gradPairs > 0 ? gySum / gradPairs : 0;
+      const is2DCorner = aMax - aMin >= 18 && gxMean >= 3.2 && gyMean >= 3.2;
+
+      let bestZeroMeanRms = 255;
+      let bestRawRms = 255;
+      for (let dy = -swayRadius; dy <= swayRadius; dy++) {
+        const pyStart = Math.max(y0, -dy);
+        const pyEnd = Math.min(y0 + tileSpan, gridSize - dy);
+        if (pyEnd <= pyStart) continue;
+
+        for (let dx = -swayRadius; dx <= swayRadius; dx++) {
+          const pxStart = Math.max(x0, -dx);
+          const pxEnd = Math.min(x0 + tileSpan, gridSize - dx);
+          if (pxEnd <= pxStart) continue;
+
+          const count = (pyEnd - pyStart) * (pxEnd - pxStart);
+          if (count < 16) continue;
+
+          let subASum = 0;
+          let subCSum = 0;
+          for (let py = pyStart; py < pyEnd; py++) {
             const aRow = py * gridSize;
-            const cRow = cy * gridSize;
-            for (let px = x0; px < x0 + tileSpan; px++) {
-              const cx = px + dx;
-              if (cx < 0 || cx >= gridSize) continue;
-              const d = anchorGray[aRow + px] - currGray[cRow + cx];
-              sqDiffSum += d * d;
-              count++;
+            const cRow = (py + dy) * gridSize;
+            for (let px = pxStart; px < pxEnd; px++) {
+              subASum += anchorGray[aRow + px];
+              subCSum += currGray[cRow + px + dx];
             }
           }
-          if (count > 0) {
-            const rms = Math.sqrt(sqDiffSum / count);
-            if (rms < bestRmsDiff) {
-              bestRmsDiff = rms;
+          const meanOffset = (subASum - subCSum) / count;
+
+          let zmSqSum = 0;
+          let rawSqSum = 0;
+          for (let py = pyStart; py < pyEnd; py++) {
+            const aRow = py * gridSize;
+            const cRow = (py + dy) * gridSize;
+            for (let px = pxStart; px < pxEnd; px++) {
+              const rawD = anchorGray[aRow + px] - currGray[cRow + px + dx];
+              const zmD = rawD - meanOffset;
+              rawSqSum += rawD * rawD;
+              zmSqSum += zmD * zmD;
             }
+          }
+
+          const zmRms = Math.sqrt(zmSqSum / count);
+          if (zmRms < bestZeroMeanRms) {
+            bestZeroMeanRms = zmRms;
+          }
+          const rawRms = Math.sqrt(rawSqSum / count);
+          if (rawRms < bestRawRms) {
+            bestRawRms = rawRms;
           }
         }
       }
 
-      if (bestRmsDiff >= 12) {
+      if (bestZeroMeanRms >= 11.5 || (aSum > 0 && bestRawRms >= 36)) {
         changedTilesCount++;
       }
 
       // Require both horizontal and vertical gradients (2D corner/texture) so 1D shelf/shoulder
       // lines cannot slide invisibly along their own axis during a camera pan (aperture problem).
-      const gxMean = gradPairs > 0 ? gxSum / gradPairs : 0;
-      const gyMean = gradPairs > 0 ? gySum / gradPairs : 0;
-      if (aMax - aMin >= 18 && gxMean >= 3.2 && gyMean >= 3.2) {
+      if (is2DCorner) {
         cornerCount++;
-        if (bestRmsDiff < 10.5) {
+        if (bestZeroMeanRms < 11.5) {
           stationaryCornerCount++;
         }
       }
@@ -241,7 +271,7 @@ export function didCameraPanFromAnchor(
     return true;
   }
 
-  return changedTilesCount >= Math.ceil(totalTiles * 0.35);
+  return changedTilesCount >= Math.ceil(totalTiles * 0.4);
 }
 
 export function computeBoxIoU(a: BoundingBox2D, b: BoundingBox2D): number {

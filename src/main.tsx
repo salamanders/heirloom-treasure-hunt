@@ -16,6 +16,13 @@ window.addEventListener('unhandledrejection', (event) => {
   logClientError('unhandled_rejection', event.reason);
 });
 
+window.addEventListener('vite:preloadError', (event) => {
+  if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+    event.preventDefault();
+    window.location.reload();
+  }
+});
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />

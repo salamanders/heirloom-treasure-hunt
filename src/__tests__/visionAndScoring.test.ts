@@ -156,40 +156,46 @@ describe('Stage 0 vision engine', () => {
     expect(sceneHashDistance(computeScenePerceptualHash(a), computeScenePerceptualHash(b))).toBeGreaterThan(10);
   });
 
-  it('keeps tags pinned when a person moves in front of a still camera or during 1-cell sway, and fades on real camera pan', () => {
+  it('keeps tags pinned across foreground head movement, +-3-cell handheld sway, and lamp auto-exposure dimming, while fading on real camera pan', () => {
     const G = 64;
-    const drawRoomWithWallFrameAndPerson = (personCenterX: number, cameraShiftX: number): Uint8Array => {
-      const img = new Uint8Array(G * G).fill(182); // Smooth painted drywall
+    const drawRoomWithWallFrameAndPerson = (
+      personCenterX: number,
+      cameraShiftX: number,
+      exposureOffset: number = 0
+    ): Uint8Array => {
+      const clamp = (v: number) => Math.max(0, Math.min(255, v + exposureOffset));
+      const img = new Uint8Array(G * G).fill(clamp(182));
       const putRect = (x0: number, y0: number, x1: number, y1: number, lum: number) => {
+        const cLum = clamp(lum);
         for (let y = Math.max(0, y0); y < Math.min(G, y1); y++) {
           for (let x = Math.max(0, x0); x < Math.min(G, x1); x++) {
-            img[y * G + x] = lum;
+            img[y * G + x] = cLum;
           }
         }
       };
 
-      // Small framed picture on the background wall (around x=10..20, y=10..20)
+      // Small framed picture / lamp on background wall (around x=10..21, y=10..21)
       putRect(10 - cameraShiftX, 10, 21 - cameraShiftX, 21, 55);
       putRect(12 - cameraShiftX, 12, 19 - cameraShiftX, 19, 232);
 
-      // Foreground person head & shoulders (large region)
+      // Foreground person head & shoulders
       putRect(personCenterX - 10 - cameraShiftX, 20, personCenterX + 10 - cameraShiftX, 44, 95);
       putRect(personCenterX - 16 - cameraShiftX, 44, personCenterX + 16 - cameraShiftX, 64, 38);
       return img;
     };
 
-    const anchor = drawRoomWithWallFrameAndPerson(38, 0);
+    const anchor = drawRoomWithWallFrameAndPerson(38, 0, 0);
 
-    // 1. Stationary laptop camera, user leans head/shoulders way over to the right: wall frame did NOT move -> no pan!
-    const headMoved = drawRoomWithWallFrameAndPerson(50, 0);
+    // 1. Stationary laptop camera, user leans head/shoulders way over to the right -> no pan!
+    const headMoved = drawRoomWithWallFrameAndPerson(50, 0, 0);
     expect(didCameraPanFromAnchor(anchor, headMoved, G)).toBe(false);
 
-    // 2. Gentle 1-cell (~1.5%) handheld reading tremor -> no pan!
-    const gentleTremor = drawRoomWithWallFrameAndPerson(38, 1);
-    expect(didCameraPanFromAnchor(anchor, gentleTremor, G)).toBe(false);
+    // 2. Handheld phone sway (3 cells = ~4.7% reach-to-tap tilt) + bright-lamp auto-exposure dimming (-26) -> no pan!
+    const handheldSwayAndDimming = drawRoomWithWallFrameAndPerson(38, 3, -26);
+    expect(didCameraPanFromAnchor(anchor, handheldSwayAndDimming, G)).toBe(false);
 
-    // 3. Real camera pan (5 cells = ~8% shift across the room) -> panned!
-    const pannedRoom = drawRoomWithWallFrameAndPerson(38, 5);
+    // 3. Real camera pan (8 cells = ~12.5% shift across the room) -> panned!
+    const pannedRoom = drawRoomWithWallFrameAndPerson(38, 8, 0);
     expect(didCameraPanFromAnchor(anchor, pannedRoom, G)).toBe(true);
 
     expect(computeBoxIoU([100, 100, 400, 400], [110, 110, 410, 410])).toBeGreaterThan(0.8);

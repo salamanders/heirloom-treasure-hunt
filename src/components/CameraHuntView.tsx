@@ -162,6 +162,35 @@ export function CameraHuntView({
             className={`world-tags-layer${scanner.overlaysVisible && positionedTags.length > 0 ? '' : ' is-faded'}`}
             aria-hidden={!scanner.overlaysVisible || positionedTags.length === 0}
           >
+            {[...positionedTags]
+              .sort((a, b) => {
+                const areaA = (a.tag.box2d[2] - a.tag.box2d[0]) * (a.tag.box2d[3] - a.tag.box2d[1]);
+                const areaB = (b.tag.box2d[2] - b.tag.box2d[0]) * (b.tag.box2d[3] - b.tag.box2d[1]);
+                return areaB - areaA;
+              })
+              .map(({ tag }) => {
+                const [ymin, xmin, ymax, xmax] = tag.box2d;
+                const boxLeftPct = Math.max(0, Math.min(100, xmin / 10));
+                const boxTopPct = Math.max(0, Math.min(100, ymin / 10));
+                const boxWidthPct = Math.max(4, Math.min(100 - boxLeftPct, (xmax - xmin) / 10));
+                const boxHeightPct = Math.max(4, Math.min(100 - boxTopPct, (ymax - ymin) / 10));
+                return (
+                  <button
+                    key={`${tag.id}_box`}
+                    type="button"
+                    tabIndex={-1}
+                    aria-label={tag.label}
+                    className="world-tag-hitbox"
+                    style={{
+                      left: `${boxLeftPct}%`,
+                      top: `${boxTopPct}%`,
+                      width: `${boxWidthPct}%`,
+                      height: `${boxHeightPct}%`,
+                    }}
+                    onClick={() => scanner.handleSelectFloatingTag(tag)}
+                  />
+                );
+              })}
             {positionedTags.map(({ tag, leftPct, topPct }) => (
               <button
                 key={tag.id}

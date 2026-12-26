@@ -490,8 +490,24 @@ p, li {
   opacity: 0;
 }
 
+.world-tag-hitbox {
+  position: absolute;
+  z-index: 1;
+  pointer-events: auto;
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: 14px;
+  padding: 0;
+  margin: 0;
+  min-block-size: 48px;
+  min-inline-size: 48px;
+  cursor: pointer;
+}
+
 .world-tag-pill {
   position: absolute;
+  z-index: 2;
   transform: translate(-50%, 0);
   pointer-events: auto;
   appearance: none;
@@ -513,6 +529,7 @@ p, li {
   transition: background-color 240ms var(--ease-calm);
 }
 
+.world-tags-layer.is-faded .world-tag-hitbox,
 .world-tags-layer.is-faded .world-tag-pill {
   pointer-events: none;
 }
