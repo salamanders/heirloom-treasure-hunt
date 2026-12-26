@@ -108,6 +108,8 @@ export function useTreasureScanner({
   treasuresRef.current = treasures;
   const queueRef = useRef(researchQueue);
   queueRef.current = researchQueue;
+  const latestCompletedFindRef = useRef(latestCompletedFind);
+  latestCompletedFindRef.current = latestCompletedFind;
   const onClearBgErrorRef = useRef(onClearBackgroundError);
   onClearBgErrorRef.current = onClearBackgroundError;
 
@@ -248,11 +250,70 @@ export function useTreasureScanner({
           (Boolean(matchedId) &&
             (matchedId === focus!.jobId || matchedId === focus!.matchedSavedId)));
 
+      const lookupId =
+        matchedId ?? (matchesActiveFocus ? focus?.jobId ?? focus?.matchedSavedId ?? null : null);
+      const isFocusStillRunning =
+        matchesActiveFocus &&
+        Boolean(focus?.jobId && queueRef.current.isActivelyRunningJobId(focus.jobId));
+
+      if (!isFocusStillRunning) {
+        const saved = resolveSavedTreasureForId(lookupId);
+        if (saved) {
+          const rankPrefix = saved.houseRank ? `#${saved.houseRank} · ` : '';
+          return {
+            tag: {
+              id: candidate.id,
+              label: saved.title,
+              sublabel: `${rankPrefix}${saved.coolnessScore} Coolness Points`,
+              box2d: box,
+              status: 'completed',
+              coolnessScore: saved.coolnessScore,
+              houseRank: saved.houseRank,
+              candidate,
+            },
+            overlay: {
+              box,
+              label: saved.title,
+              color: '#1E5638',
+              variant: 'tagged',
+              hideLabelPill: true,
+            },
+          };
+        }
+
+        const recentDone = latestCompletedFindRef.current;
+        const mappedSavedId = queueRef.current.getSavedTreasureId(lookupId);
+        if (
+          recentDone &&
+          lookupId &&
+          (lookupId === recentDone.id || mappedSavedId === recentDone.id)
+        ) {
+          return {
+            tag: {
+              id: candidate.id,
+              label: recentDone.title,
+              sublabel: `${recentDone.coolnessScore} Coolness Points`,
+              box2d: box,
+              status: 'completed',
+              coolnessScore: recentDone.coolnessScore,
+              candidate,
+            },
+            overlay: {
+              box,
+              label: recentDone.title,
+              color: '#1E5638',
+              variant: 'tagged',
+              hideLabelPill: true,
+            },
+          };
+        }
+      }
+
       if (matchesActiveFocus && focus) {
         const sublabel =
           focus.photos.length > 1
-            ? `${focus.photos.length} pictures captured`
-            : 'Captured · Looking up story';
+            ? `${focus.photos.length} pictures · Keep exploring`
+            : 'Got picture · Keep exploring';
         return {
           tag: {
             id: candidate.id,
@@ -272,36 +333,12 @@ export function useTreasureScanner({
         };
       }
 
-      const saved = resolveSavedTreasureForId(matchedId);
-      if (saved) {
-        const rankPrefix = saved.houseRank ? `#${saved.houseRank} · ` : '';
-        return {
-          tag: {
-            id: candidate.id,
-            label: saved.title,
-            sublabel: `${rankPrefix}${saved.coolnessScore} Coolness Points`,
-            box2d: box,
-            status: 'completed',
-            coolnessScore: saved.coolnessScore,
-            houseRank: saved.houseRank,
-            candidate,
-          },
-          overlay: {
-            box,
-            label: saved.title,
-            color: '#1E5638',
-            variant: 'tagged',
-            hideLabelPill: true,
-          },
-        };
-      }
-
       if (matchedId && queueRef.current.isInFlightJobId(matchedId)) {
         return {
           tag: {
             id: candidate.id,
             label: candidate.label,
-            sublabel: 'Looking up story...',
+            sublabel: 'Saving story · Keep exploring',
             box2d: box,
             status: 'researching',
             candidate,
@@ -363,7 +400,7 @@ export function useTreasureScanner({
     if (changed) {
       setFloatingTags(nextTags);
     }
-  }, [describeCandidateWorldTag, treasures]);
+  }, [describeCandidateWorldTag, latestCompletedFind, treasures]);
 
   const handlePageHiddenReset = useCallback(() => {
     burstBufferRef.current.clear();
@@ -493,19 +530,42 @@ export function useTreasureScanner({
     };
   }, []);
 
-  // Gently mention newly finished background finds when Exploring without an active item focus.
+  // Announce newly finished background finds immediately — including when the user stayed pointing at that item!
   useEffect(() => {
     if (!latestCompletedFind) return;
     if (lastAnnouncedFindIdRef.current === latestCompletedFind.id) return;
-    lastAnnouncedFindIdRef.current = latestCompletedFind.id;
 
-    if (!activeFocusRef.current && Date.now() >= guidanceLockedUntilRef.current) {
-      setGuidanceHeading(
-        `Saved: ${latestCompletedFind.title} (${latestCompletedFind.coolnessScore} Coolness Points)`
-      );
-      setGuidanceText('Open History List anytime to read its story, or keep looking around.');
-      guidanceLockedUntilRef.current = Date.now() + MIN_GUIDANCE_DWELL_MS;
+    const focus = activeFocusRef.current;
+    const matchesCurrentFocus = Boolean(
+      focus &&
+        (focus.matchedSavedId === latestCompletedFind.id ||
+          queueRef.current.getSavedTreasureId(focus.jobId) === latestCompletedFind.id)
+    );
+    const otherFocusStillRunning = Boolean(
+      focus &&
+        !matchesCurrentFocus &&
+        focus.jobId &&
+        queueRef.current.isActivelyRunningJobId(focus.jobId)
+    );
+
+    if (otherFocusStillRunning) {
+      return;
     }
+    if (!matchesCurrentFocus && Date.now() < guidanceLockedUntilRef.current) {
+      return;
+    }
+
+    lastAnnouncedFindIdRef.current = latestCompletedFind.id;
+    if (matchesCurrentFocus && focus) {
+      focus.matchedSavedId = latestCompletedFind.id;
+    }
+    setGuidanceHeading(
+      `Saved: ${latestCompletedFind.title} (${latestCompletedFind.coolnessScore} Coolness Points)`
+    );
+    setGuidanceText(
+      'Open History List anytime to read its story, or keep looking around for your next find.'
+    );
+    guidanceLockedUntilRef.current = Date.now() + MIN_GUIDANCE_DWELL_MS;
   }, [latestCompletedFind]);
 
   // Clear overlays and reset scene memory when view becomes inactive (e.g., reading History List)
@@ -766,8 +826,8 @@ export function useTreasureScanner({
       let heading = `Captured: ${candidate.label}`;
       let text =
         candidate.needsCloserLook && candidate.closerHint
-          ? candidate.closerHint
-          : 'Looking up its history in the background. Flip or move closer for another angle, or point at your next find.';
+          ? `${candidate.closerHint} Or keep looking around — we are saving its story to your History List.`
+          : 'No need to wait here — keep looking around while we save its story to your History List, or move closer for another angle.';
 
       if (isAlreadyInFlight && matchedId) {
         jobId = matchedId;
@@ -1105,7 +1165,24 @@ export function useTreasureScanner({
         }
         consecutiveEmptyScoutsRef.current = 0;
 
-        const decision = classifyCandidateSelection(withCrops);
+        const focusLinkId = liveFocus ? liveFocus.jobId ?? liveFocus.matchedSavedId : null;
+        const linkedCrops =
+          liveFocus && focusLinkId && relation === 'same_item_unchanged'
+            ? withCrops.map((c) => {
+                if (c.matchedExistingTreasureId) return c;
+                const sameLabel =
+                  c.label.trim().toLowerCase() ===
+                  liveFocus.candidate.label.trim().toLowerCase();
+                const overlapsFocus =
+                  computeBoxIoU(c.box2d, liveFocus.candidate.box2d) >= 0.25;
+                if (withCrops.length === 1 || sameLabel || overlapsFocus) {
+                  return { ...c, matchedExistingTreasureId: focusLinkId };
+                }
+                return c;
+              })
+            : withCrops;
+
+        const decision = classifyCandidateSelection(linkedCrops);
 
         // 2. Still pointing at the same angle of the active item (e.g., setting it back down) with no new unfound dominant target.
         if (liveFocus && relation === 'same_item_unchanged' && decision.mode !== 'auto-lock') {

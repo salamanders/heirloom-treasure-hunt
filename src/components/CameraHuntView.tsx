@@ -33,21 +33,34 @@ interface PositionedWorldTag {
 }
 
 /**
- * Anchors floating world callouts to each item's tracked 2D bounding box while
- * gently separating nearby pills vertically so side-by-side items never overlap.
+ * Anchors floating world callouts to each item's 2D bounding box while keeping
+ * multi-line pills well clear of the bottom guidance bar (top <= 68%) and side edges,
+ * and placing full-height items (like a chair filling the screen) comfortably inside the box.
  */
-function layoutFloatingWorldTags(tags: FloatingWorldTag[]): PositionedWorldTag[] {
+export function layoutFloatingWorldTags(tags: FloatingWorldTag[]): PositionedWorldTag[] {
   const placed: PositionedWorldTag[] = [];
   for (const tag of tags) {
     const [ymin, xmin, ymax, xmax] = tag.box2d;
-    const centerX = Math.max(14, Math.min(86, (xmin + xmax) / 20));
-    let anchorY = ymin >= 135 ? Math.max(8, ymin / 10 - 6) : Math.min(84, ymax / 10 + 3);
+    const centerX = Math.max(24, Math.min(76, (xmin + xmax) / 20));
+
+    let anchorY: number;
+    if (ymin >= 175) {
+      anchorY = Math.max(8, Math.min(66, ymin / 10 - 7));
+    } else if (ymax <= 640) {
+      anchorY = Math.max(8, Math.min(68, ymax / 10 + 3));
+    } else {
+      // Tall or full-screen item (such as a chair or cabinet): center comfortably in upper-middle of the item.
+      anchorY = Math.max(16, Math.min(54, (ymin + ymax) / 20 - 6));
+    }
 
     for (const prev of placed) {
-      if (Math.abs(prev.leftPct - centerX) < 34 && Math.abs(prev.topPct - anchorY) < 13) {
-        anchorY = Math.min(86, prev.topPct + 14);
+      if (Math.abs(prev.leftPct - centerX) < 36 && Math.abs(prev.topPct - anchorY) < 14) {
+        const nudgedDown = prev.topPct + 15;
+        anchorY = nudgedDown <= 68 ? nudgedDown : Math.max(8, prev.topPct - 15);
       }
     }
+
+    anchorY = Math.max(8, Math.min(68, anchorY));
 
     placed.push({
       tag,

@@ -967,4 +967,183 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
     expect(tagsLayer.classList.contains('is-faded')).toBe(false);
     expect(container.textContent).toContain('Brass Table Lamp');
   });
+
+  it('keeps full-height chair tags well above the bottom bar, tells the user they do not need to wait, and blooms Coolness Points right on the chair if they do wait', async () => {
+    const { useState } = await import('react');
+
+    function ChairHarness() {
+      const [latestFind, setLatestFind] = useState<{
+        id: string;
+        title: string;
+        coolnessScore: number;
+        merged: boolean;
+      } | null>(null);
+      const [savedTreasures, setSavedTreasures] = useState<
+        Array<{
+          id: string;
+          title: string;
+          eraGuess: string;
+          visualSummary: string;
+          authenticityStatus: 'Likely Authentic Original';
+          coolnessScore: number;
+          houseRank: number;
+          heroPhotoUrl: string;
+          heroPhotoSharpness: number;
+          additionalPhotos: [];
+          historicalStory: string;
+          discoveredByUid: string;
+          discoveredByName: string;
+          discoveredAtIso: string;
+          contributors: [];
+          groundingSources: [];
+        }>
+      >([]);
+
+      const [queue] = useState(
+        () =>
+          new BackgroundResearchQueue({
+            closerWaitMs: 0,
+            getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
+            researchFn: async () => {
+              // Realistic 11-second Stage 3 Historian + Search Grounding delay
+              await new Promise((r) => setTimeout(r, 11_000));
+              return {
+                title: 'Carved Oak Armchair',
+                eraGuess: '1900s',
+                visualSummary: 'Turned oak armchair with spindle back',
+                authenticityStatus: 'Likely Authentic Original',
+                ageAndAuthenticityScore: 36,
+                conversationSparkScore: 28,
+                historicalStoryScore: 18,
+                coolnessScore: 82,
+                historicalStory: 'Early twentieth-century American oak parlor chair.',
+                groundingSources: [],
+              };
+            },
+            saveFn: async () => ({
+              treasureId: 'tr_chair_1',
+              title: 'Carved Oak Armchair',
+              coolnessScore: 82,
+              merged: false,
+              skippedDeleted: false,
+              uploadedUrlByDataUrl: {},
+            }),
+            onTreasureSaved: ({ completedFind }) => {
+              setLatestFind(completedFind);
+              setSavedTreasures([
+                {
+                  id: completedFind.id,
+                  title: completedFind.title,
+                  eraGuess: '1900s',
+                  visualSummary: 'Turned oak armchair with spindle back',
+                  authenticityStatus: 'Likely Authentic Original',
+                  coolnessScore: completedFind.coolnessScore,
+                  houseRank: 1,
+                  heroPhotoUrl: 'chair.jpg',
+                  heroPhotoSharpness: 68,
+                  additionalPhotos: [],
+                  historicalStory: 'Early twentieth-century American oak parlor chair.',
+                  discoveredByUid: 'u1',
+                  discoveredByName: 'Ben',
+                  discoveredAtIso: '2026-12-25T18:40:00Z',
+                  contributors: [],
+                  groundingSources: [],
+                },
+              ]);
+            },
+          })
+      );
+
+      return (
+        <CameraHuntView
+          user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
+          house={{
+            houseId: 'h1',
+            nickname: 'Starter House',
+            role: 'creator',
+            joinedAtIso: '2026-12-25T00:00:00Z',
+          }}
+          treasures={savedTreasures}
+          researchQueue={queue}
+          latestCompletedFind={latestFind}
+          backgroundError={null}
+          isActive={true}
+          onClearBackgroundError={() => {}}
+          onViewLeaderboard={() => {}}
+          onOpenInvite={() => {}}
+        />
+      );
+    }
+
+    // Tall chair reaching from near top of screen (ymin=50) all the way to bottom (ymax=960), width=280 (~25.4% area -> guide-closer so user clicks it!)
+    let callSeq = 1;
+    scoutMock.mockImplementation(
+      () =>
+        new Promise<ScoutResult>((resolve) =>
+          setTimeout(
+            () =>
+              resolve({
+                items: [
+                  {
+                    id: `scout_chair_${callSeq++}`,
+                    label: 'Wooden Armchair',
+                    plainInstruction: 'Move closer to the chair, or touch its label.',
+                    interestReason: 'Turned wood spindles',
+                    box2d: [50, 360, 960, 640],
+                  },
+                ],
+                roomSummary: 'Living room chair',
+                activeFocusRelation: 'same_item_unchanged',
+                modelUsed: 'gemini-helium',
+              }),
+            2_100
+          )
+        )
+    );
+
+    await act(async () => {
+      root.render(<ChairHarness />);
+    });
+
+    // Wait for Stage 0 burst + 2.1s realistic scout call.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_100);
+    });
+
+    const pillBeforeTap = container.querySelector('.world-tag-pill') as HTMLButtonElement;
+    expect(pillBeforeTap).toBeTruthy();
+
+    // 1. Even though the chair spans ymin=50..ymax=960 (filling the screen top-to-bottom),
+    // the floating pill top% must stay <= 68% so its second line is NEVER hidden under the bottom bar!
+    const topPctBefore = parseFloat(pillBeforeTap.style.top);
+    expect(topPctBefore).toBeLessThanOrEqual(68);
+
+    // 2. User clicks the chair in time!
+    await act(async () => {
+      pillBeforeTap.click();
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    // Tag & bottom guidance make it unmistakable you do NOT need to sit and wait.
+    const pillWhileResearching = container.querySelector('.world-tag-pill') as HTMLButtonElement;
+    expect(parseFloat(pillWhileResearching.style.top)).toBeLessThanOrEqual(68);
+    expect(pillWhileResearching.textContent).not.toContain('Looking up story');
+    expect(container.querySelector('.camera-guidance-text')?.textContent?.toLowerCase()).toContain(
+      'keep looking around'
+    );
+
+    // 3. User decides to sit there pointing at the chair anyway for 12 seconds until research finishes.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(12_000);
+    });
+
+    // Right when research finishes, the floating tag on the chair blooms to Coolness Points
+    // AND the bottom bar announces "Saved: Carved Oak Armchair (82 Coolness Points)"!
+    const pillAfterFinish = container.querySelector('.world-tag-pill') as HTMLButtonElement;
+    expect(pillAfterFinish.classList.contains('world-tag-completed')).toBe(true);
+    expect(pillAfterFinish.textContent).toContain('82 Coolness Points');
+    expect(container.querySelector('.camera-guidance-heading')?.textContent).toContain(
+      'Saved: Carved Oak Armchair (82 Coolness Points)'
+    );
+  });
 });

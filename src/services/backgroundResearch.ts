@@ -255,6 +255,12 @@ export class BackgroundResearchQueue {
     return this.jobs.get(jobId)?.savedTreasureId ?? null;
   }
 
+  isActivelyRunningJobId(id: string | null | undefined): boolean {
+    if (!id) return false;
+    const job = this.jobs.get(id);
+    return Boolean(job && !job.failed && job.completedAtMs === null);
+  }
+
   isInFlightJobId(id: string | null | undefined): boolean {
     if (!id) return false;
     const job = this.jobs.get(id);
