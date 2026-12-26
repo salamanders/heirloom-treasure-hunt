@@ -688,5 +688,70 @@ describe('Hidden History emulator integration tests', () => {
     await deleteObject(ownerPhoto.ref);
     const [existsAfter] = await adminBucket.file(ownerPhoto.path).exists();
     assert.equal(existsAfter, false);
+    // Test 8 ends above; test 9 verifies AI preferredHero and soft detail photos through submitOrMergeTreasure.
+  });
+
+  test('9. submitOrMergeTreasure honors preferredHero on existing/incoming photos and keeps soft detail photos (sharpness >= 25)', async () => {
+    const initialHero = await uploadTreasurePhoto(owner, houseId, 'pref-shot0.jpg');
+    const softPortrait = await uploadTreasurePhoto(owner, houseId, 'pref-shot1.jpg');
+    const softStamp = await uploadTreasurePhoto(owner, houseId, 'pref-stamp.jpg');
+    const busierNew = await uploadTreasurePhoto(owner, houseId, 'pref-shot2.jpg');
+
+    const created = await owner.call('submitOrMergeTreasure', {
+      houseId,
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+      treasure: {
+        title: 'Porcelain Tea Cup',
+        eraGuess: '1940s',
+        visualSummary: 'White floral teacup',
+        historicalStory: 'Initial story.',
+        authenticityStatus: 'Likely Authentic Original',
+        ageAndAuthenticityScore: 30,
+        conversationSparkScore: 20,
+        historicalStoryScore: 15,
+        photos: [
+          { url: initialHero.url, sharpness: 66, isDetail: false },
+          { url: softPortrait.url, sharpness: 56, isDetail: false },
+          { url: softStamp.url, sharpness: 31, isDetail: true },
+        ],
+      },
+    });
+    const cupId = created.data.treasureId;
+    const afterCreate = (await getDoc(doc(owner.db, 'houses', houseId, 'treasures', cupId))).data();
+    assert.equal(afterCreate.heroPhotoUrl, initialHero.url);
+    assert.ok(afterCreate.additionalPhotos.some((p) => p.url === softPortrait.url));
+    assert.ok(
+      afterCreate.additionalPhotos.some((p) => p.url === softStamp.url),
+      'Soft underside stamp (sharpness 31, isDetail: true) must be kept'
+    );
+
+    // AI chooses existing additional softPortrait as preferredHero even though busierNew is sharper (78).
+    const merged = await owner.call('submitOrMergeTreasure', {
+      houseId,
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+      treasure: {
+        matchedExistingTreasureId: cupId,
+        title: 'Porcelain Tea Cup',
+        eraGuess: '1940s',
+        visualSummary: 'White floral teacup',
+        historicalStory: 'Updated story with maker mark.',
+        authenticityStatus: 'Likely Authentic Original',
+        ageAndAuthenticityScore: 32,
+        conversationSparkScore: 22,
+        historicalStoryScore: 16,
+        photos: [
+          { url: softPortrait.url, sharpness: 56, isDetail: false, preferredHero: true },
+          { url: busierNew.url, sharpness: 78, isDetail: false },
+        ],
+      },
+    });
+    assert.equal(merged.data.merged, true);
+    const afterMerge = (await getDoc(doc(owner.db, 'houses', houseId, 'treasures', cupId))).data();
+    assert.equal(afterMerge.heroPhotoUrl, softPortrait.url);
+    assert.ok(afterMerge.additionalPhotos.some((p) => p.url === initialHero.url));
+    assert.ok(afterMerge.additionalPhotos.some((p) => p.url === busierNew.url));
+    assert.ok(afterMerge.additionalPhotos.some((p) => p.url === softStamp.url));
   });
 });

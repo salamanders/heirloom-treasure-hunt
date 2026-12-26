@@ -455,6 +455,45 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
       'shot2-smooth-porcelain-stamp.jpg',
     ]);
 
+    // When AI explicitly marks an existing additional photo as preferredHero, a sharper non-preferred new photo must NOT override it.
+    const existingAdditionalPreferred = mergeTreasurePhotos<{
+      url: string;
+      sharpness: number;
+      isDetail?: boolean;
+      preferredHero?: boolean;
+    }>(
+      { url: 'shot0-cluttered.jpg', sharpness: 66, isDetail: false },
+      [{ url: 'shot1-clean-portrait.jpg', sharpness: 50, isDetail: false }],
+      [
+        { url: 'shot1-clean-portrait.jpg', sharpness: 50, isDetail: false, preferredHero: true },
+        { url: 'shot2-busy-new.jpg', sharpness: 72, isDetail: false },
+      ]
+    );
+    expect(existingAdditionalPreferred.hero?.url).toBe('shot1-clean-portrait.jpg');
+    expect(existingAdditionalPreferred.promotedSharpPhoto).toBe(true);
+    expect(existingAdditionalPreferred.additional.map((p) => p.url)).toEqual([
+      'shot0-cluttered.jpg',
+      'shot2-busy-new.jpg',
+    ]);
+
+    // When AI explicitly marks the existing hero as preferredHero, a sharper non-preferred new photo must NOT replace it.
+    const existingHeroPreferred = mergeTreasurePhotos<{
+      url: string;
+      sharpness: number;
+      isDetail?: boolean;
+      preferredHero?: boolean;
+    }>(
+      { url: 'shot0-best-portrait.jpg', sharpness: 55, isDetail: false },
+      [],
+      [
+        { url: 'shot0-best-portrait.jpg', sharpness: 55, isDetail: false, preferredHero: true },
+        { url: 'shot2-busy-new.jpg', sharpness: 78, isDetail: false },
+      ]
+    );
+    expect(existingHeroPreferred.hero?.url).toBe('shot0-best-portrait.jpg');
+    expect(existingHeroPreferred.promotedSharpPhoto).toBe(false);
+    expect(existingHeroPreferred.additional.map((p) => p.url)).toEqual(['shot2-busy-new.jpg']);
+
     // End-to-end BackgroundResearchQueue cluster flow: starts immediately on shot 1, then re-runs with
     // closer overview + underside stamp and forwards preferredHero on the AI-selected hero photo.
     const savedCalls: Array<{

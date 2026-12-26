@@ -220,27 +220,41 @@ export function mergeTreasurePhotos<
   let promotedSharpPhoto = false;
   let promotedUrl: string | null = null;
 
+  const preferredExistingHero =
+    existingHero &&
+    !existingHero.isDetail &&
+    existingHero.sharpness >= MIN_OVERVIEW_HERO_SHARPNESS &&
+    incomingPhotos.some(
+      (inc) => inc.preferredHero === true && !inc.isDetail && inc.url === existingHero.url
+    );
+
   const preferredNewOverview =
     newUnique.find(
       (p) => p.preferredHero === true && !p.isDetail && p.sharpness >= MIN_OVERVIEW_HERO_SHARPNESS
     ) ?? null;
   const bestNewOverview = preferredNewOverview ?? newUnique.find((p) => !p.isDetail) ?? null;
 
-  if (
+  if (preferredNewOverview) {
+    hero = preferredNewOverview;
+    promotedSharpPhoto = true;
+    promotedUrl = preferredNewOverview.url;
+    preservedAdditional.unshift(existingHero);
+  } else if (preferredExistingHero) {
+    hero = existingHero;
+  } else if (preferredExistingIdx >= 0) {
+    const [promotedFromAdditional] = preservedAdditional.splice(preferredExistingIdx, 1);
+    hero = { ...promotedFromAdditional, isDetail: false, preferredHero: true };
+    promotedSharpPhoto = true;
+    preservedAdditional.unshift(existingHero);
+  } else if (
     bestNewOverview &&
-    (bestNewOverview.preferredHero === true ||
-      bestNewOverview.sharpness > existingHero.sharpness ||
+    (bestNewOverview.sharpness > existingHero.sharpness ||
       (existingHero.isDetail === true &&
         bestNewOverview.sharpness >= MIN_OVERVIEW_HERO_SHARPNESS))
   ) {
     hero = bestNewOverview;
     promotedSharpPhoto = true;
     promotedUrl = bestNewOverview.url;
-    preservedAdditional.unshift(existingHero);
-  } else if (preferredExistingIdx >= 0) {
-    const [promotedFromAdditional] = preservedAdditional.splice(preferredExistingIdx, 1);
-    hero = { ...promotedFromAdditional, isDetail: false, preferredHero: true };
-    promotedSharpPhoto = true;
     preservedAdditional.unshift(existingHero);
   }
 
