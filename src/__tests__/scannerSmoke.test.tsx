@@ -1137,13 +1137,14 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
       await vi.advanceTimersByTimeAsync(12_000);
     });
 
-    // Right when research finishes, the floating tag on the chair blooms to Coolness Points
-    // AND the bottom bar announces "Saved: Carved Oak Armchair (82 Coolness Points)"!
+    // Right when research finishes, the floating tag shows #1 inline with the title (NEVER "Coolness Points")
+    // AND the bottom bar announces "Added to List: Carved Oak Armchair"!
     const pillAfterFinish = container.querySelector('.world-tag-pill') as HTMLButtonElement;
     expect(pillAfterFinish.classList.contains('world-tag-completed')).toBe(true);
-    expect(pillAfterFinish.textContent).toContain('82 Coolness Points');
-    expect(container.querySelector('.camera-guidance-heading')?.textContent).toContain(
-      'Saved: Carved Oak Armchair (82 Coolness Points)'
+    expect(pillAfterFinish.textContent).toContain('#1 Carved Oak Armchair');
+    expect(container.textContent?.toLowerCase()).not.toContain('coolness');
+    expect(container.querySelector('.camera-guidance-heading')?.textContent).toBe(
+      'Added to List: Carved Oak Armchair'
     );
   });
 });

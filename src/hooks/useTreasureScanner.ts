@@ -259,21 +259,20 @@ export function useTreasureScanner({
       if (!isFocusStillRunning) {
         const saved = resolveSavedTreasureForId(lookupId);
         if (saved) {
-          const rankPrefix = saved.houseRank ? `#${saved.houseRank} · ` : '';
+          const rankedTitle = saved.houseRank ? `#${saved.houseRank} ${saved.title}` : saved.title;
           return {
             tag: {
               id: candidate.id,
-              label: saved.title,
-              sublabel: `${rankPrefix}${saved.coolnessScore} Coolness Points`,
+              label: rankedTitle,
+              sublabel: saved.eraGuess || 'In History List',
               box2d: box,
               status: 'completed',
-              coolnessScore: saved.coolnessScore,
               houseRank: saved.houseRank,
               candidate,
             },
             overlay: {
               box,
-              label: saved.title,
+              label: rankedTitle,
               color: '#1E5638',
               variant: 'tagged',
               hideLabelPill: true,
@@ -292,10 +291,9 @@ export function useTreasureScanner({
             tag: {
               id: candidate.id,
               label: recentDone.title,
-              sublabel: `${recentDone.coolnessScore} Coolness Points`,
+              sublabel: 'In History List',
               box2d: box,
               status: 'completed',
-              coolnessScore: recentDone.coolnessScore,
               candidate,
             },
             overlay: {
@@ -559,11 +557,9 @@ export function useTreasureScanner({
     if (matchesCurrentFocus && focus) {
       focus.matchedSavedId = latestCompletedFind.id;
     }
-    setGuidanceHeading(
-      `Saved: ${latestCompletedFind.title} (${latestCompletedFind.coolnessScore} Coolness Points)`
-    );
+    setGuidanceHeading(`Added to List: ${latestCompletedFind.title}`);
     setGuidanceText(
-      'Open History List anytime to read its story, or keep looking around for your next find.'
+      'Saved. Open History List anytime to read its story, or keep looking around.'
     );
     guidanceLockedUntilRef.current = Date.now() + MIN_GUIDANCE_DWELL_MS;
   }, [latestCompletedFind]);
