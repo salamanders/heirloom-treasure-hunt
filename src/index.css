@@ -252,15 +252,31 @@ p, li {
 .bottom-bar-actions {
   display: flex;
   flex-direction: row;
-  flex-wrap: wrap;
-  gap: 0.6rem;
+  flex-wrap: nowrap;
+  gap: 0.35rem;
 }
 
 .bottom-bar-btn {
+  flex: 1 1 0;
+  min-inline-size: 0;
+  min-block-size: 48px;
+  font-size: 1.06rem;
+  line-height: 1.14;
+  padding: 0.38rem 0.35rem;
+}
+
+.house-switcher-actions {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.house-switcher-btn {
   flex: 1 1 11rem;
-  min-block-size: 56px;
+  min-block-size: 52px;
   font-size: 1.05rem;
-  padding: 0.65rem 0.9rem;
+  padding: 0.55rem 0.85rem;
 }
 
 /* Flat Section Divider */
@@ -580,21 +596,22 @@ p, li {
 
 .camera-guidance-panel {
   flex: 0 0 auto;
-  min-block-size: 7.5rem;
+  min-block-size: 5.75rem;
   background-color: var(--paper-elevated);
   border-top: 3px solid var(--ink);
-  padding: 0.85rem max(1rem, env(safe-area-inset-right, 0px)) max(0.85rem, env(safe-area-inset-bottom, 0px)) max(1rem, env(safe-area-inset-left, 0px));
+  padding: 0.5rem max(0.5rem, env(safe-area-inset-right, 0px)) max(0.5rem, env(safe-area-inset-bottom, 0px)) max(0.5rem, env(safe-area-inset-left, 0px));
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 0.75rem;
+  gap: 0.45rem;
 }
 
 .camera-guidance-row {
   display: flex;
   align-items: flex-start;
-  gap: 0.75rem;
+  gap: 0.6rem;
   min-inline-size: 0;
+  padding-inline: 0.25rem;
 }
 
 .camera-guidance-copy {
@@ -644,15 +661,16 @@ p, li {
 
 .camera-guidance-heading {
   font-family: var(--font-heading);
-  font-size: 1.35rem;
+  font-size: 1.28rem;
   font-weight: 700;
-  margin: 0 0 0.35rem;
+  margin: 0 0 0.15rem;
   color: var(--ink);
   text-wrap: balance;
 }
 
 .camera-guidance-text {
-  font-size: 1.15rem;
+  font-size: 1.1rem;
+  line-height: 1.35;
   color: var(--ink);
   margin: 0;
   text-wrap: pretty;
@@ -663,7 +681,7 @@ p, li {
   max-inline-size: 46rem;
   margin-inline: auto;
   padding-inline: max(0.85rem, env(safe-area-inset-left, 0px)) max(0.85rem, env(safe-area-inset-right, 0px));
-  padding-block: max(0.9rem, env(safe-area-inset-top, 0px)) calc(8.5rem + env(safe-area-inset-bottom, 0px));
+  padding-block: max(0.9rem, env(safe-area-inset-top, 0px)) calc(6.5rem + env(safe-area-inset-bottom, 0px));
 }
 
 
@@ -687,9 +705,9 @@ p, li {
   z-index: 45;
   background-color: var(--paper-elevated);
   border-top: 3px solid var(--ink);
-  padding-top: 0.75rem;
-  padding-bottom: max(0.85rem, env(safe-area-inset-bottom, 0px));
-  padding-inline: max(1rem, env(safe-area-inset-left, 0px)) max(1rem, env(safe-area-inset-right, 0px));
+  padding-top: 0.4rem;
+  padding-bottom: max(0.45rem, env(safe-area-inset-bottom, 0px));
+  padding-inline: max(0.5rem, env(safe-area-inset-left, 0px)) max(0.5rem, env(safe-area-inset-right, 0px));
 }
 
 .sticky-bottom-inner {
@@ -792,4 +810,156 @@ dialog.family-dialog::backdrop {
 .sources-list {
   margin: 0.5rem 0 0;
   padding-inline-start: 1.25rem;
+}
+
+/* Upload Photos Dialog */
+dialog.upload-dialog {
+  padding: 1rem;
+}
+
+.upload-dialog-heading {
+  font-size: clamp(1.35rem, 4.2vw, 1.75rem);
+  margin-block-end: 0.55rem;
+}
+
+.upload-banner-compact {
+  padding: 0.75rem 0.9rem;
+  font-size: 1.05rem;
+  line-height: 1.38;
+  margin-block-end: 0;
+}
+
+.upload-progress {
+  inline-size: 100%;
+  block-size: 0.75rem;
+  accent-color: var(--forest);
+  border-radius: 999px;
+}
+
+.upload-flagged-strip {
+  display: flex;
+  gap: 0.5rem;
+  overflow-x: auto;
+  padding-block-end: 0.25rem;
+}
+
+.upload-flagged-card {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.4rem 0.6rem 0.4rem 0.4rem;
+  border-radius: 12px;
+  border: 2px solid var(--border-soft);
+  background-color: var(--paper-bg);
+  flex: 0 0 auto;
+}
+
+.upload-flagged-thumb {
+  inline-size: 3.5rem;
+  block-size: 2.75rem;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1.5px solid var(--border-strong);
+  flex: 0 0 auto;
+}
+
+.upload-flagged-copy {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+
+.upload-flagged-name {
+  font-size: 0.95rem;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--ink);
+}
+
+.upload-flagged-reason {
+  font-size: 0.9rem;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--ochre);
+}
+
+.upload-bucket-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  max-block-size: 16rem;
+  overflow-y: auto;
+}
+
+.upload-bucket-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.45rem 0.55rem;
+  border-radius: 12px;
+  border: 2px solid var(--border-soft);
+  background-color: var(--paper-bg);
+  margin: 0;
+}
+
+.upload-bucket-thumb {
+  inline-size: 3.4rem;
+  block-size: 2.6rem;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1.5px solid var(--border-strong);
+  flex: 0 0 auto;
+}
+
+.upload-bucket-copy {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.upload-bucket-title {
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.22;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.upload-bucket-note {
+  font-size: 0.88rem;
+  line-height: 1.22;
+  color: var(--ink-soft);
+}
+
+.upload-status-pill {
+  flex: 0 0 auto;
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.88rem;
+  font-weight: 700;
+  border: 1.5px solid transparent;
+}
+
+.upload-status-working {
+  background-color: var(--slate-bg);
+  color: var(--slate-blue);
+  border-color: var(--slate-blue);
+}
+
+.upload-status-saved {
+  background-color: var(--forest-bg);
+  color: var(--forest);
+  border-color: var(--forest);
+}
+
+.upload-status-error {
+  background-color: var(--danger-bg);
+  color: var(--danger);
+  border-color: var(--danger);
 }

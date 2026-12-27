@@ -5,6 +5,7 @@ import type {
 import {
   MAX_ADDITIONAL_PHOTOS,
   MAX_GROUNDING_SOURCES,
+  MAX_UPLOAD_PHOTOS,
   clampScoreBreakdown,
   filterSharpPhotoSet,
   mergeTreasurePhotos,
@@ -15,6 +16,7 @@ import {
 export {
   MAX_ADDITIONAL_PHOTOS,
   MAX_GROUNDING_SOURCES,
+  MAX_UPLOAD_PHOTOS,
   clampScoreBreakdown,
   filterSharpPhotoSet,
   mergeTreasurePhotos,

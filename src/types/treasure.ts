@@ -149,6 +149,36 @@ export interface Coordinates {
   accuracyMeters?: number;
 }
 
+type PhotoLocationStatus = 'matched' | 'outside_house' | 'missing_gps';
+
+export interface PhotoLocationCheckInput {
+  id: string;
+  lat: number | null;
+  lng: number | null;
+}
+
+interface PhotoLocationCheckResult {
+  id: string;
+  status: PhotoLocationStatus;
+  matchesHouse: boolean;
+  distanceMeters?: number;
+}
+
+export interface VerifyPhotoLocationsResponse {
+  maxRadiusMeters: number;
+  allMatched: boolean;
+  results: PhotoLocationCheckResult[];
+}
+
+export interface UploadedPhotoBucket {
+  workingTitle: string;
+  visualSummary: string;
+  matchedExistingTreasureId: string | null;
+  photoIndices: number[];
+  detailPhotoIndices: number[];
+  heroPhotoIndex: number;
+}
+
 export type AppScreen =
   | 'welcome'
   | 'house-gate'

@@ -13,6 +13,7 @@ interface HouseLeaderboardViewProps {
   onAddAnotherHouse?: () => void;
   onRemoveTreasure?: (treasureId: string) => Promise<void>;
   onLookAround: () => void;
+  onOpenUpload?: () => void;
   onOpenInvite: () => void;
 }
 
@@ -25,6 +26,7 @@ export function HouseLeaderboardView({
   onAddAnotherHouse,
   onRemoveTreasure,
   onLookAround,
+  onOpenUpload,
   onOpenInvite,
 }: HouseLeaderboardViewProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -62,7 +64,7 @@ export function HouseLeaderboardView({
             style={{ marginBlockEnd: '1.25rem' }}
           >
             {houses && houses.length > 1 && onSelectHouse && (
-              <div className="bottom-bar-actions">
+              <div className="house-switcher-actions">
                 {houses.map((h) => {
                   const isCurrent = h.houseId === activeHouseId;
                   return (
@@ -71,7 +73,7 @@ export function HouseLeaderboardView({
                       type="button"
                       id={`switch-house-${h.houseId}`}
                       aria-current={isCurrent ? 'true' : undefined}
-                      className={`btn ${isCurrent ? 'btn-primary' : 'btn-secondary'} bottom-bar-btn`}
+                      className={`btn ${isCurrent ? 'btn-primary' : 'btn-secondary'} house-switcher-btn`}
                       onClick={() => {
                         if (!isCurrent) {
                           setSelectedId(null);
@@ -149,6 +151,16 @@ export function HouseLeaderboardView({
             variant: 'primary',
             onClick: onLookAround,
           },
+          ...(onOpenUpload
+            ? [
+                {
+                  id: 'nav-upload-btn',
+                  label: 'Upload Photos',
+                  variant: 'secondary' as const,
+                  onClick: onOpenUpload,
+                },
+              ]
+            : []),
           {
             id: 'nav-invite-btn',
             label: 'Invite Family',

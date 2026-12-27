@@ -1284,4 +1284,103 @@ describe('Hidden History emulator integration tests', () => {
     });
     assert.deepEqual(res.data, { logged: true, count: 10 });
   });
+
+  test('15. verifyPhotoLocations checks EXIF coords without leaking house anchor, and submitOrMergeTreasure(fromPhotoUpload) allows member upload from home while denying outsiders', async () => {
+    await expectCallableError(
+      outsider.call('verifyPhotoLocations', {
+        houseId,
+        photos: [{ id: 'p0', lat: HOME_LAT, lng: HOME_LNG }],
+      }),
+      'functions/permission-denied'
+    );
+
+    const twentyOne = Array.from({ length: 21 }, (_, idx) => ({
+      id: `p_${idx}`,
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+    }));
+    await expectCallableError(
+      member.call('verifyPhotoLocations', {
+        houseId,
+        photos: twentyOne,
+      }),
+      'functions/invalid-argument'
+    );
+
+    const mixedCheck = await member.call('verifyPhotoLocations', {
+      houseId,
+      photos: [
+        { id: 'at_house', lat: latOffsetMeters(25), lng: HOME_LNG },
+        { id: 'far_away', lat: latOffsetMeters(900), lng: HOME_LNG },
+        { id: 'no_exif', lat: null, lng: null },
+      ],
+    });
+    assert.equal(mixedCheck.data.allMatched, false);
+    assert.equal(mixedCheck.data.maxRadiusMeters, 150);
+    assert.equal('anchorLat' in mixedCheck.data, false);
+    assert.equal('anchorLng' in mixedCheck.data, false);
+    assert.equal(mixedCheck.data.results[0].status, 'matched');
+    assert.equal(mixedCheck.data.results[0].matchesHouse, true);
+    assert.equal(mixedCheck.data.results[1].status, 'outside_house');
+    assert.equal(mixedCheck.data.results[1].matchesHouse, false);
+    assert.ok(mixedCheck.data.results[1].distanceMeters >= 850);
+    assert.equal(mixedCheck.data.results[2].status, 'missing_gps');
+    assert.equal(mixedCheck.data.results[2].matchesHouse, false);
+
+    const allMatchedCheck = await member.call('verifyPhotoLocations', {
+      houseId,
+      photos: [{ id: 'at_house_1', lat: latOffsetMeters(12), lng: HOME_LNG }],
+    });
+    assert.equal(allMatchedCheck.data.allMatched, true);
+
+    // Non-members are still strictly denied even with fromPhotoUpload: true!
+    await expectCallableError(
+      outsider.call('submitOrMergeTreasure', {
+        houseId,
+        fromPhotoUpload: true,
+        treasure: {
+          title: 'Outsider Upload Attempt',
+          ageAndAuthenticityScore: 20,
+          conversationSparkScore: 15,
+          historicalStoryScore: 10,
+          photos: [],
+        },
+      }),
+      'functions/permission-denied'
+    );
+
+    // Verified member can save uploaded photo cluster without live browser lat/lng,
+    // and smooth-surface secondary uploaded angles (sharpness 31 alongside sharpness 86) are preserved.
+    const upHero = await uploadTreasurePhoto(member, houseId, 'upload-hero-clean.jpg');
+    const upBusy = await uploadTreasurePhoto(member, houseId, 'upload-side-busy.jpg');
+    const upSmooth = await uploadTreasurePhoto(member, houseId, 'upload-smooth-back.jpg');
+
+    const uploadedSave = await member.call('submitOrMergeTreasure', {
+      houseId,
+      fromPhotoUpload: true,
+      treasure: {
+        title: 'Uploaded Silver Teapot',
+        eraGuess: '1910s',
+        visualSummary: 'Repousse silver teapot',
+        historicalStory: 'Researched from uploaded photo cluster.',
+        authenticityStatus: 'Likely Authentic Original',
+        ageAndAuthenticityScore: 36,
+        conversationSparkScore: 26,
+        historicalStoryScore: 16,
+        photos: [
+          { url: upHero.url, sharpness: 48, isDetail: false, preferredHero: true },
+          { url: upBusy.url, sharpness: 86, isDetail: false },
+          { url: upSmooth.url, sharpness: 31, isDetail: false },
+        ],
+      },
+    });
+    assert.equal(uploadedSave.data.merged, false);
+    const savedDoc = (
+      await getDoc(doc(member.db, 'houses', houseId, 'treasures', uploadedSave.data.treasureId))
+    ).data();
+    assert.equal(savedDoc.heroPhotoUrl, upHero.url);
+    assert.equal(savedDoc.additionalPhotos.length, 2);
+    assert.ok(savedDoc.additionalPhotos.some((p) => p.url === upBusy.url));
+    assert.ok(savedDoc.additionalPhotos.some((p) => p.url === upSmooth.url));
+  });
 });

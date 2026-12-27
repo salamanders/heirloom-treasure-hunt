@@ -28,6 +28,7 @@ import {
 } from './security';
 import {
   MAX_GROUNDING_SOURCES,
+  MAX_UPLOAD_PHOTOS,
   clampScoreBreakdown,
   filterSharpPhotoSet,
   mergeTreasurePhotos,
@@ -87,6 +88,7 @@ interface PooledPhoto {
   sharpness: number;
   takenByName: string;
   isDetail?: boolean;
+  preferredHero?: boolean;
 }
 
 async function loadMemberHouseDistance(params: {
@@ -603,40 +605,150 @@ export const verifyScanProximity = onCall(
 );
 
 /**
+ * Checks EXIF GPS coordinates from 1..20 selected photos against the house's
+ * 150m boundary on the server without ever exposing anchorLat/anchorLng to clients.
+ */
+export const verifyPhotoLocations = onCall(
+  { enforceAppCheck: true, region: 'us-central1' },
+  async (request) => {
+    const user = requireSignedIn(request.auth);
+    const { houseId: rawHouseId, photos } = request.data ?? {};
+    if (typeof rawHouseId !== 'string' || rawHouseId.trim().length < 4 || rawHouseId.includes('/')) {
+      throw new HttpsError('invalid-argument', 'Missing family house.');
+    }
+    const houseId = rawHouseId.trim();
+    if (!Array.isArray(photos) || photos.length === 0 || photos.length > MAX_UPLOAD_PHOTOS) {
+      throw new HttpsError(
+        'invalid-argument',
+        `Please choose between 1 and ${MAX_UPLOAD_PHOTOS} photos at one time.`
+      );
+    }
+
+    const houseRef = db.collection('houses').doc(houseId);
+    const memberSnap = await houseRef.collection('members').doc(user.uid).get();
+    if (!memberSnap.exists) {
+      throw new HttpsError(
+        'permission-denied',
+        'You must join this house with the six-digit family code first.'
+      );
+    }
+
+    const secretSnap = await db.collection('houseSecrets').doc(houseId).get();
+    if (!secretSnap.exists) {
+      throw new HttpsError('not-found', 'House location record not found.');
+    }
+    const secret = secretSnap.data()!;
+    const anchorLat = Number(secret.anchorLat);
+    const anchorLng = Number(secret.anchorLng);
+    const maxRadiusMeters = resolveMaxHouseRadiusMeters(secret.maxRadiusMeters);
+
+    const results = photos.map((entry: unknown, idx: number) => {
+      const obj = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
+      const id =
+        typeof obj.id === 'string' && obj.id.trim().length > 0
+          ? obj.id.trim().slice(0, 80)
+          : `photo_${idx}`;
+      const rawLat = obj.lat;
+      const rawLng = obj.lng;
+      if (rawLat === null || rawLat === undefined || rawLng === null || rawLng === undefined) {
+        return {
+          id,
+          status: 'missing_gps' as const,
+          matchesHouse: false,
+        };
+      }
+      if (
+        typeof rawLat !== 'number' ||
+        typeof rawLng !== 'number' ||
+        !isValidLatitude(rawLat) ||
+        !isValidLongitude(rawLng)
+      ) {
+        throw new HttpsError('invalid-argument', 'One of the photo locations could not be read.');
+      }
+      const distanceMeters = Math.round(
+        haversineDistanceMeters(anchorLat, anchorLng, rawLat, rawLng)
+      );
+      const matchesHouse = distanceMeters <= maxRadiusMeters;
+      return {
+        id,
+        status: matchesHouse ? ('matched' as const) : ('outside_house' as const),
+        matchesHouse,
+        distanceMeters,
+      };
+    });
+
+    return {
+      maxRadiusMeters,
+      allMatched: results.every((r) => r.matchesHouse),
+      results,
+    };
+  }
+);
+
+/**
  * Creates a new treasure or merges into an existing one (promoting the sharpest photo)
- * while strictly verifying membership and <= 150m live GPS proximity.
+ * while strictly verifying membership and (for live camera scans) <= 150m live GPS proximity.
  * Pools all captured photos of the item uniformly without separate clue-photo fields.
  */
 export const submitOrMergeTreasure = onCall(
   { enforceAppCheck: true, region: 'us-central1' },
   async (request) => {
     const user = requireSignedIn(request.auth);
-    const { houseId, lat, lng, accuracyMeters, treasure } = request.data ?? {};
-    const coords = requireValidCoordinates(lat, lng);
+    const { houseId, lat, lng, accuracyMeters, treasure, fromPhotoUpload } = request.data ?? {};
+    const isPhotoUpload = fromPhotoUpload === true;
+    const photoFilterOpts = isPhotoUpload ? { keepAllUploaded: true } : undefined;
 
-    if (typeof houseId !== 'string' || !treasure || typeof treasure !== 'object') {
-      throw new HttpsError('invalid-argument', 'Missing hidden history details.');
-    }
+    let houseRef: FirebaseFirestore.DocumentReference;
+    if (isPhotoUpload) {
+      if (
+        typeof houseId !== 'string' ||
+        houseId.length < 4 ||
+        houseId.includes('/') ||
+        !treasure ||
+        typeof treasure !== 'object'
+      ) {
+        throw new HttpsError('invalid-argument', 'Missing hidden history details.');
+      }
+      houseRef = db.collection('houses').doc(houseId);
+      const memberSnap = await houseRef.collection('members').doc(user.uid).get();
+      if (!memberSnap.exists) {
+        throw new HttpsError(
+          'permission-denied',
+          'Only family members of this house can save hidden history here.'
+        );
+      }
+      const secretSnap = await db.collection('houseSecrets').doc(houseId).get();
+      if (!secretSnap.exists) {
+        throw new HttpsError('not-found', 'House location record not found.');
+      }
+    } else {
+      const coords = requireValidCoordinates(lat, lng);
 
-    const { houseRef, distance, maxRadiusMeters } = await loadMemberHouseDistance({
-      houseId,
-      uid: user.uid,
-      coords,
-      invalidIdMessage: 'Missing hidden history details.',
-      notMemberMessage: 'Only family members of this house can save hidden history here.',
-    });
+      if (typeof houseId !== 'string' || !treasure || typeof treasure !== 'object') {
+        throw new HttpsError('invalid-argument', 'Missing hidden history details.');
+      }
 
-    const effectiveRadius = effectiveHouseRadiusMeters(accuracyMeters, maxRadiusMeters);
-    if (distance > effectiveRadius) {
-      logger.warn('SUBMIT_OUTSIDE_BOUNDARY', {
-        uid: user.uid,
+      const loaded = await loadMemberHouseDistance({
         houseId,
-        distanceMeters: Math.round(distance),
+        uid: user.uid,
+        coords,
+        invalidIdMessage: 'Missing hidden history details.',
+        notMemberMessage: 'Only family members of this house can save hidden history here.',
       });
-      throw new HttpsError(
-        'permission-denied',
-        `You must be inside the family house (within ${Math.round(maxRadiusMeters)} meters) to add or update hidden history. Reading saved stories still works from home.`
-      );
+      houseRef = loaded.houseRef;
+
+      const effectiveRadius = effectiveHouseRadiusMeters(accuracyMeters, loaded.maxRadiusMeters);
+      if (loaded.distance > effectiveRadius) {
+        logger.warn('SUBMIT_OUTSIDE_BOUNDARY', {
+          uid: user.uid,
+          houseId,
+          distanceMeters: Math.round(loaded.distance),
+        });
+        throw new HttpsError(
+          'permission-denied',
+          `You must be inside the family house (within ${Math.round(loaded.maxRadiusMeters)} meters) to add or update hidden history. Reading saved stories still works from home.`
+        );
+      }
     }
 
     const authenticityStatus = normalizeAuthenticityStatus(treasure.authenticityStatus);
@@ -733,7 +845,7 @@ export const submitOrMergeTreasure = onCall(
           additional: keptAdditional,
           droppedIncoming,
           promotedSharpPhoto: shouldPromotePhoto,
-        } = mergeTreasurePhotos(existingHero, existingAdditional, incomingPhotos);
+        } = mergeTreasurePhotos(existingHero, existingAdditional, incomingPhotos, photoFilterOpts);
 
         // Only newly incoming blurry/overflow photos can ever be dropped; existing family photos are preserved.
         const droppedUrls = droppedIncoming.map((p) => p.url);
@@ -837,7 +949,7 @@ export const submitOrMergeTreasure = onCall(
     }
 
     const pooled = poolAndSortPhotos(incomingPhotos);
-    const { kept, dropped } = filterSharpPhotoSet(pooled);
+    const { kept, dropped } = filterSharpPhotoSet(pooled, photoFilterOpts);
     const bestPhoto = kept[0];
     const keptAdditional = kept.slice(1);
     const droppedNewUrls = dropped.map((p) => p.url);

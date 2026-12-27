@@ -22,6 +22,7 @@ interface CameraHuntViewProps {
   isActive?: boolean;
   onClearBackgroundError: () => void;
   onViewLeaderboard: () => void;
+  onOpenUpload?: () => void;
   onOpenInvite: () => void;
   onSwitchOrAddHouse?: () => void;
 }
@@ -81,6 +82,7 @@ export function CameraHuntView({
   isActive = true,
   onClearBackgroundError,
   onViewLeaderboard,
+  onOpenUpload,
   onOpenInvite,
   onSwitchOrAddHouse,
 }: CameraHuntViewProps) {
@@ -259,6 +261,16 @@ export function CameraHuntView({
             >
               History List
             </button>
+            {onOpenUpload && (
+              <button
+                type="button"
+                id="nav-upload-camera-btn"
+                className="btn btn-secondary bottom-bar-btn"
+                onClick={onOpenUpload}
+              >
+                Upload Photos
+              </button>
+            )}
             <button
               type="button"
               id="nav-invite-btn"
@@ -295,6 +307,16 @@ export function CameraHuntView({
                 variant: 'primary',
                 onClick: onViewLeaderboard,
               },
+              ...(onOpenUpload
+                ? [
+                    {
+                      id: 'btn-outside-upload',
+                      label: 'Upload Photos',
+                      variant: 'secondary' as const,
+                      onClick: onOpenUpload,
+                    },
+                  ]
+                : []),
               ...(onSwitchOrAddHouse
                 ? [
                     {

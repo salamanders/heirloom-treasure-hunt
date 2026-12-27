@@ -22,8 +22,10 @@ import type {
   Coordinates,
   HistorianResearchResult,
   HouseMembership,
+  PhotoLocationCheckInput,
   TreasureRecord,
   UserProfile,
+  VerifyPhotoLocationsResponse,
 } from '../types/treasure';
 import { getLiveFirebaseServices } from './firebase';
 import { rankHouseTreasures } from './treasureMerge';
@@ -323,6 +325,23 @@ export async function checkScanProximity(
 }
 
 /**
+ * Checks EXIF GPS coordinates from 1..20 selected photos against the house's
+ * 150-meter boundary on the server before running AI bucketing or uploading.
+ */
+export async function checkHousePhotoLocations(
+  houseId: string,
+  photos: PhotoLocationCheckInput[]
+): Promise<VerifyPhotoLocationsResponse> {
+  return callCloudFunction<
+    { houseId: string; photos: PhotoLocationCheckInput[] },
+    VerifyPhotoLocationsResponse
+  >('verifyPhotoLocations', {
+    houseId,
+    photos,
+  });
+}
+
+/**
  * Fetches the 6-digit invite code from the server while standing within 150 meters
  * of the house so the code works even after reloading the browser.
  */
@@ -442,7 +461,7 @@ export interface SaveTreasureResult {
 export async function saveOrMergeHouseTreasure(params: {
   user: UserProfile;
   house: HouseMembership;
-  coords: Coordinates;
+  coords: Coordinates | null;
   matchedExistingTreasureId: string | null;
   research: HistorianResearchResult;
   photos: Array<{
@@ -453,6 +472,7 @@ export async function saveOrMergeHouseTreasure(params: {
     preferredHero?: boolean;
   }>;
   photoOnly?: boolean;
+  fromPhotoUpload?: boolean;
 }): Promise<SaveTreasureResult> {
   const services = requireFirebaseServices();
 
@@ -529,10 +549,15 @@ export async function saveOrMergeHouseTreasure(params: {
       }
     >('submitOrMergeTreasure', {
       houseId: params.house.houseId,
-      lat: params.coords.lat,
-      lng: params.coords.lng,
-      ...(params.coords.accuracyMeters !== undefined
-        ? { accuracyMeters: params.coords.accuracyMeters }
+      ...(params.fromPhotoUpload ? { fromPhotoUpload: true } : {}),
+      ...(params.coords
+        ? {
+            lat: params.coords.lat,
+            lng: params.coords.lng,
+            ...(params.coords.accuracyMeters !== undefined
+              ? { accuracyMeters: params.coords.accuracyMeters }
+              : {}),
+          }
         : {}),
       treasure: {
         matchedExistingTreasureId: params.matchedExistingTreasureId,

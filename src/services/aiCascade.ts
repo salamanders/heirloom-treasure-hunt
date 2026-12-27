@@ -8,6 +8,7 @@ import type {
   InFlightTreasureSummary,
   ScoutResult,
   TreasureRecord,
+  UploadedPhotoBucket,
 } from '../types/treasure';
 import { getActiveModelNames, getLiveAiService, getLiveFirebaseServices } from './firebase';
 import {
@@ -20,6 +21,8 @@ import { logClientWarn } from './clientLogger';
 const SLOW_AI_CALL_MS = 8000;
 const SCOUT_PRIMARY_TIMEOUT_MS = 12_000;
 const SCOUT_FALLBACK_TIMEOUT_MS = 10_000;
+const BUCKET_PRIMARY_TIMEOUT_MS = 35_000;
+const BUCKET_FALLBACK_TIMEOUT_MS = 25_000;
 const HISTORIAN_TIMEOUT_MS = 60_000;
 
 function createCodedAiError(code: string, message: string): Error {
@@ -616,4 +619,236 @@ export async function researchStoryWithGemini(params: {
     groundingSources,
     photoCount: params.photoDataUrls.length,
   });
+}
+
+function toValidPhotoIndex(raw: unknown, photoCount: number): number | null {
+  if (raw === null || raw === undefined || raw === '' || typeof raw === 'boolean') {
+    return null;
+  }
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isInteger(num) || num < 0 || num >= photoCount) {
+    return null;
+  }
+  return num;
+}
+
+/**
+ * Deterministically validates AI photo-bucketing output across `0..photoCount-1`:
+ * - Deduplicates photo indices across buckets so one photo never enters two items.
+ * - Ensures `heroPhotoIndex` belongs to `photoIndices` and is never flagged as a detail shot.
+ * - Places any omitted photo index into its own single-photo fallback bucket so zero uploaded photos are lost.
+ */
+export function parsePhotoBucketsResponse(
+  rawText: string,
+  photoCount: number,
+  validKnownIds: ReadonlySet<string>
+): UploadedPhotoBucket[] {
+  if (photoCount <= 0) {
+    return [];
+  }
+  const parsed = parseStageJson(
+    rawText,
+    'photo_bucketer',
+    'Could not read the photo grouping response.'
+  ) as {
+    groups?: Array<{
+      workingTitle?: unknown;
+      visualSummary?: unknown;
+      matchedExistingTreasureId?: unknown;
+      photoIndices?: unknown;
+      detailPhotoIndices?: unknown;
+      heroPhotoIndex?: unknown;
+    }>;
+  };
+
+  const assigned = new Set<number>();
+  const buckets: UploadedPhotoBucket[] = [];
+
+  for (const rawGroup of parsed.groups ?? []) {
+    if (!rawGroup || typeof rawGroup !== 'object') continue;
+    const rawIndices = Array.isArray(rawGroup.photoIndices) ? rawGroup.photoIndices : [];
+    const photoIndices: number[] = [];
+    for (const rawIdx of rawIndices) {
+      const idx = toValidPhotoIndex(rawIdx, photoCount);
+      if (idx !== null && !assigned.has(idx)) {
+        assigned.add(idx);
+        photoIndices.push(idx);
+      }
+    }
+    if (photoIndices.length === 0) continue;
+
+    const indexSet = new Set(photoIndices);
+    const rawDetails = Array.isArray(rawGroup.detailPhotoIndices) ? rawGroup.detailPhotoIndices : [];
+    const detailSet = new Set<number>();
+    for (const rawIdx of rawDetails) {
+      const idx = toValidPhotoIndex(rawIdx, photoCount);
+      if (idx !== null && indexSet.has(idx)) {
+        detailSet.add(idx);
+      }
+    }
+
+    const candidateHero = toValidPhotoIndex(rawGroup.heroPhotoIndex, photoCount);
+    let heroPhotoIndex: number;
+    if (
+      candidateHero !== null &&
+      indexSet.has(candidateHero) &&
+      (!detailSet.has(candidateHero) || detailSet.size === photoIndices.length)
+    ) {
+      heroPhotoIndex = candidateHero;
+    } else {
+      heroPhotoIndex = photoIndices.find((idx) => !detailSet.has(idx)) ?? photoIndices[0];
+    }
+    detailSet.delete(heroPhotoIndex);
+
+    const rawMatch =
+      typeof rawGroup.matchedExistingTreasureId === 'string'
+        ? rawGroup.matchedExistingTreasureId.trim()
+        : '';
+    const matchedExistingTreasureId =
+      rawMatch && rawMatch !== 'null' && validKnownIds.has(rawMatch) ? rawMatch : null;
+
+    const workingTitle =
+      typeof rawGroup.workingTitle === 'string' && rawGroup.workingTitle.trim().length > 0
+        ? rawGroup.workingTitle.trim().slice(0, 120)
+        : 'Family Keepsake';
+    const visualSummary =
+      typeof rawGroup.visualSummary === 'string' && rawGroup.visualSummary.trim().length > 0
+        ? rawGroup.visualSummary.trim().slice(0, 260)
+        : workingTitle;
+
+    buckets.push({
+      workingTitle,
+      visualSummary,
+      matchedExistingTreasureId,
+      photoIndices,
+      detailPhotoIndices: photoIndices.filter((idx) => detailSet.has(idx)),
+      heroPhotoIndex,
+    });
+  }
+
+  for (let idx = 0; idx < photoCount; idx++) {
+    if (!assigned.has(idx)) {
+      buckets.push({
+        workingTitle: 'Family Keepsake',
+        visualSummary: 'Uploaded family photo',
+        matchedExistingTreasureId: null,
+        photoIndices: [idx],
+        detailPhotoIndices: [],
+        heroPhotoIndex: idx,
+      });
+    }
+  }
+
+  return buckets;
+}
+
+/**
+ * Groups 1..20 uploaded photos into per-item clusters in one multimodal pass (`gemini-helium`),
+ * matching angles/undersides/stamps of the same physical object together, selecting each item's
+ * initial cover hero photo, and linking against already-saved house items to prevent duplicates.
+ */
+export async function bucketUploadedPhotosWithGemini(params: {
+  previewDataUrls: string[];
+  existingTreasures: TreasureRecord[];
+  inFlightTreasures?: InFlightTreasureSummary[];
+}): Promise<UploadedPhotoBucket[]> {
+  const count = params.previewDataUrls.length;
+  if (count === 0) {
+    return [];
+  }
+
+  const { ai, models } = await requireAiContext();
+
+  const bucketSchema = Schema.object({
+    properties: {
+      groups: Schema.array({
+        items: Schema.object({
+          properties: {
+            workingTitle: Schema.string(),
+            visualSummary: Schema.string(),
+            matchedExistingTreasureId: Schema.string({ nullable: true }),
+            photoIndices: Schema.array({ items: Schema.number() }),
+            detailPhotoIndices: Schema.array({ items: Schema.number() }),
+            heroPhotoIndex: Schema.number(),
+          },
+        }),
+      }),
+    },
+  });
+
+  const catalog = [
+    ...(params.inFlightTreasures ?? []).map((t) => ({
+      id: t.id,
+      title: t.title,
+      visualSummary: t.visualSummary.slice(0, 140),
+    })),
+    ...params.existingTreasures.slice(0, 200).map((t) => ({
+      id: t.id,
+      title: t.title,
+      ...(t.visualSummary ? { visualSummary: t.visualSummary.slice(0, 140) } : {}),
+    })),
+  ];
+  const validKnownIds = new Set(catalog.map((c) => c.id));
+
+  const systemInstruction =
+    'You are a careful museum registrar organizing family heirloom photos uploaded from a phone. Group photos that show the exact same physical object (including front views, side/back views, opened lids or doors, undersides, maker stamps, labels, signatures, or close-up details of that same physical object) into a single item group. Keep different physical objects in separate groups. Use plain everyday English and never mention resale prices or money.';
+
+  const promptLines = [
+    `${count} uploaded photo(s) are attached below, indexed 0 to ${count - 1}.`,
+    `Assign every photo index from 0 to ${count - 1} to the item group it belongs to (each index used once).`,
+    'For each group return:',
+    '- workingTitle: short plain-English name of the item.',
+    '- visualSummary: one factual sentence describing the item.',
+    '- photoIndices: all 0-based photo indices showing this exact physical item.',
+    '- detailPhotoIndices: subset of photoIndices that are tight close-ups, undersides, backs, labels, or maker stamps rather than full views ([] if none).',
+    '- heroPhotoIndex: the single index from photoIndices that makes the clearest, right-side-up full cover picture of the item (always prefer a clear full view over an upside-down base or tight stamp).',
+    catalog.length > 0
+      ? `Known items already in this house: ${JSON.stringify(catalog)}. If a group shows the exact same physical object as a known item, set matchedExistingTreasureId to its exact id; otherwise null.`
+      : 'Set matchedExistingTreasureId to null.',
+  ];
+
+  const parts: Array<string | ReturnType<typeof dataUrlToInlinePart>> = [promptLines.join('\n')];
+  for (const [idx, dataUrl] of params.previewDataUrls.entries()) {
+    parts.push(`Photo ${idx}:`);
+    parts.push(dataUrlToInlinePart(dataUrl));
+  }
+
+  const runWithModel = async (modelName: string, timeoutMs: number) => {
+    const model = getGenerativeModel(ai, {
+      model: modelName,
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseSchema: bucketSchema,
+        thinkingConfig: {
+          thinkingLevel: ThinkingLevel.LOW,
+        },
+      },
+      systemInstruction,
+    });
+    const startedAt = Date.now();
+    const res = await withAiTimeout(timeoutMs, 'photo_bucketer', (signal) =>
+      model.generateContent(parts, { timeout: timeoutMs, signal })
+    );
+    warnIfSlow('photo_bucketer', modelName, startedAt);
+    return res.response.text();
+  };
+
+  const primaryModel = models.stage2Coach || models.stage1Scout;
+  let responseText: string;
+  try {
+    responseText = await runWithModel(primaryModel, BUCKET_PRIMARY_TIMEOUT_MS);
+  } catch (err) {
+    if (models.stage1Scout && models.stage1Scout !== primaryModel) {
+      logClientWarn(
+        'photo_bucketer_model_fallback',
+        `Primary bucketer model ${primaryModel} failed; falling back to ${models.stage1Scout}`,
+        { reason: err instanceof Error ? err.message : String(err) }
+      );
+      responseText = await runWithModel(models.stage1Scout, BUCKET_FALLBACK_TIMEOUT_MS);
+    } else {
+      throw err;
+    }
+  }
+
+  return parsePhotoBucketsResponse(responseText, count, validKnownIds);
 }

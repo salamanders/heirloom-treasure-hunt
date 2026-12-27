@@ -25,6 +25,7 @@ import { HouseGateScreen } from './components/HouseGateScreen';
 import { CameraHuntView } from './components/CameraHuntView';
 import { HouseLeaderboardView } from './components/HouseLeaderboardView';
 import { InviteFamilyDialog } from './components/InviteFamilyDialog';
+import { UploadPhotosDialog } from './components/UploadPhotosDialog';
 import { logClientError } from './services/clientLogger';
 import { toPlainEnglishError } from './services/plainErrors';
 
@@ -47,8 +48,11 @@ function App() {
   const [latestCompletedFind, setLatestCompletedFind] = useState<CompletedFindSummary | null>(null);
   const [backgroundError, setBackgroundError] = useState<string | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [uploadFiles, setUploadFiles] = useState<File[]>([]);
+  const [uploadBatchKey, setUploadBatchKey] = useState(0);
   const [busy, setBusy] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const photoInputRef = useRef<HTMLInputElement>(null);
 
   const researchQueueRef = useRef<BackgroundResearchQueue | null>(null);
   if (!researchQueueRef.current) {
@@ -66,8 +70,24 @@ function App() {
     });
   }
 
+  function openPhotoPicker() {
+    const input = photoInputRef.current;
+    if (!input) return;
+    input.value = '';
+    input.click();
+  }
+
+  function handlePhotosSelected(e: React.ChangeEvent<HTMLInputElement>) {
+    const picked = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    if (picked.length === 0) return;
+    setUploadFiles(picked);
+    setUploadBatchKey((prev) => prev + 1);
+  }
+
   function selectHouse(next: HouseMembership, nextScreen?: AppScreen) {
     setActiveHouse(next);
+    setUploadFiles([]);
     setLatestCompletedFind(null);
     setBackgroundError(null);
     setErrorMessage(null);
@@ -207,6 +227,16 @@ function App() {
         Skip to main screen
       </a>
 
+      <input
+        ref={photoInputRef}
+        id="house-photo-upload-input"
+        type="file"
+        accept="image/*"
+        multiple
+        hidden
+        onChange={handlePhotosSelected}
+      />
+
       <main
         id="main-content"
         className={isHuntScreen ? 'main-content main-content-hunt' : 'main-content'}
@@ -265,6 +295,7 @@ function App() {
               isActive={isHuntScreen}
               onClearBackgroundError={() => setBackgroundError(null)}
               onViewLeaderboard={() => setScreen('leaderboard')}
+              onOpenUpload={openPhotoPicker}
               onOpenInvite={() => setInviteOpen(true)}
               onSwitchOrAddHouse={() => {
                 setErrorMessage(null);
@@ -300,10 +331,26 @@ function App() {
               setErrorMessage(null);
               setScreen('hunt');
             }}
+            onOpenUpload={openPhotoPicker}
             onOpenInvite={() => setInviteOpen(true)}
           />
         )}
       </main>
+
+      {user && activeHouse && uploadFiles.length > 0 && (
+        <UploadPhotosDialog
+          open={uploadFiles.length > 0}
+          files={uploadFiles}
+          batchKey={uploadBatchKey}
+          user={user}
+          house={activeHouse}
+          existingTreasures={treasures}
+          researchQueue={researchQueueRef.current!}
+          onPickDifferentPhotos={openPhotoPicker}
+          onViewLeaderboard={() => setScreen('leaderboard')}
+          onClose={() => setUploadFiles([])}
+        />
+      )}
 
       {inviteOpen && (
         <InviteFamilyDialog

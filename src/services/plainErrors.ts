@@ -1,7 +1,7 @@
 /**
  * Error class whose message is already written in plain everyday English for display.
  */
-class PlainEnglishError extends Error {
+export class PlainEnglishError extends Error {
   readonly code?: string;
 
   constructor(message: string, code?: string) {

@@ -23,6 +23,10 @@ export interface CapturedHuntPhoto {
   preferredHero?: boolean;
 }
 
+export type JobSettledOutcome =
+  | { status: 'saved'; completedFind: CompletedFindSummary }
+  | { status: 'error'; error: unknown };
+
 export interface EnqueueTreasureResearchInput {
   user: UserProfile;
   house: HouseMembership;
@@ -30,9 +34,12 @@ export interface EnqueueTreasureResearchInput {
   visualSummary: string;
   preliminarySummary: string;
   matchedExistingTreasureId: string | null;
-  initialPhoto: CapturedHuntPhoto;
+  initialPhoto?: CapturedHuntPhoto;
+  initialPhotos?: CapturedHuntPhoto[];
   needsCloserLook?: boolean;
   photoOnly?: boolean;
+  fromPhotoUpload?: boolean;
+  onJobSettled?: (outcome: JobSettledOutcome) => void;
 }
 
 export interface BackgroundResearchQueueDeps {
@@ -50,11 +57,12 @@ export interface BackgroundResearchQueueDeps {
   saveFn?: (params: {
     user: UserProfile;
     house: HouseMembership;
-    coords: Coordinates;
+    coords: Coordinates | null;
     matchedExistingTreasureId: string | null;
     research: HistorianResearchResult;
     photos: CapturedHuntPhoto[];
     photoOnly?: boolean;
+    fromPhotoUpload?: boolean;
   }) => Promise<SaveTreasureResult>;
   onTreasureSaved?: (result: {
     jobId: string;
@@ -73,6 +81,8 @@ interface ResearchJobState {
   matchedExistingTreasureId: string | null;
   photos: CapturedHuntPhoto[];
   photoOnly: boolean;
+  fromPhotoUpload: boolean;
+  settledListeners: Array<(outcome: JobSettledOutcome) => void>;
   revision: number;
   queuedRevision: number;
   runningRevision: number;
@@ -144,15 +154,35 @@ export class BackgroundResearchQueue {
   enqueue(input: EnqueueTreasureResearchInput): string {
     this.pruneExpiredCompleted();
 
-    // If matchedExistingTreasureId points to an already in-flight job, attach photo if sharper/detail instead of duplicating.
+    const incomingPhotos = (
+      input.initialPhotos && input.initialPhotos.length > 0
+        ? input.initialPhotos
+        : input.initialPhoto
+          ? [input.initialPhoto]
+          : []
+    ).filter((p) => Boolean(p.dataUrl));
+
+    // If matchedExistingTreasureId points to an already in-flight job, attach photo(s) instead of duplicating.
     if (input.matchedExistingTreasureId && this.jobs.has(input.matchedExistingTreasureId)) {
       const existingJob = this.jobs.get(input.matchedExistingTreasureId)!;
+      if (input.onJobSettled) {
+        existingJob.settledListeners.push(input.onJobSettled);
+      }
+      if (input.fromPhotoUpload) {
+        existingJob.fromPhotoUpload = true;
+      }
       const sharpestSoFar = existingJob.photos.reduce(
         (max, p) => Math.max(max, p.sharpness),
         0
       );
-      if (input.initialPhoto.isDetail || input.initialPhoto.sharpness > sharpestSoFar + 4) {
-        this.attachCloseUpPhoto(existingJob.jobId, input.initialPhoto);
+      for (const candidate of incomingPhotos) {
+        if (
+          input.fromPhotoUpload ||
+          candidate.isDetail ||
+          candidate.sharpness > sharpestSoFar + 4
+        ) {
+          this.attachCloseUpPhoto(existingJob.jobId, candidate);
+        }
       }
       return existingJob.jobId;
     }
@@ -167,8 +197,10 @@ export class BackgroundResearchQueue {
       visualSummary: input.visualSummary || input.workingTitle,
       preliminarySummary: input.preliminarySummary || input.visualSummary || input.workingTitle,
       matchedExistingTreasureId: input.matchedExistingTreasureId,
-      photos: input.initialPhoto.dataUrl ? [input.initialPhoto] : [],
+      photos: incomingPhotos,
       photoOnly,
+      fromPhotoUpload: input.fromPhotoUpload === true,
+      settledListeners: input.onJobSettled ? [input.onJobSettled] : [],
       revision: 1,
       queuedRevision: 0,
       runningRevision: 0,
@@ -230,6 +262,7 @@ export class BackgroundResearchQueue {
         ...(photo.uploadedUrl ? { uploadedUrl: photo.uploadedUrl } : {}),
         sharpness: photo.sharpness,
         isDetail: photo.isDetail ?? true,
+        ...(photo.preferredHero ? { preferredHero: true } : {}),
       },
     ];
     // Re-run Stage 3 research on the expanded photo cluster so AI reads new clues & picks the best hero.
@@ -366,12 +399,24 @@ export class BackgroundResearchQueue {
     });
   }
 
+  private notifySettled(job: ResearchJobState, outcome: JobSettledOutcome): void {
+    if (job.settledListeners.length === 0) return;
+    const listeners = [...job.settledListeners];
+    for (const listener of listeners) {
+      listener(outcome);
+    }
+  }
+
   private async executeRevision(job: ResearchJobState, myRevision: number): Promise<void> {
     job.runningRevision = myRevision;
     const isPhotoOnly = job.photoOnly && Boolean(job.savedTreasureId ?? job.matchedExistingTreasureId);
+    const filterOpts = job.fromPhotoUpload ? { keepAllUploaded: true } : undefined;
     const crispPhotos = isPhotoOnly
       ? job.photos.filter((p) => Boolean(p.dataUrl) && !p.uploadedUrl)
-      : filterSharpPhotoSet(job.photos.filter((p) => Boolean(p.dataUrl))).kept;
+      : filterSharpPhotoSet(
+          job.photos.filter((p) => Boolean(p.dataUrl)),
+          filterOpts
+        ).kept;
 
     if (crispPhotos.length === 0) {
       job.completedAtMs = this.now();
@@ -405,7 +450,7 @@ export class BackgroundResearchQueue {
         return;
       }
 
-      const coords = await this.getCoordsFn();
+      const coords = job.fromPhotoUpload ? null : await this.getCoordsFn();
       if (job.revision !== myRevision || !this.jobs.has(job.jobId)) {
         return;
       }
@@ -434,11 +479,21 @@ export class BackgroundResearchQueue {
         research,
         photos: photosForSave,
         ...(isPhotoOnly ? { photoOnly: true } : {}),
+        ...(job.fromPhotoUpload ? { fromPhotoUpload: true } : {}),
       });
 
       this.rememberUploadedUrls(job, saved.uploadedUrlByDataUrl);
 
-      if (job.revision !== myRevision || !this.jobs.has(job.jobId) || saved.skippedDeleted) {
+      if (job.revision !== myRevision || !this.jobs.has(job.jobId)) {
+        return;
+      }
+
+      if (saved.skippedDeleted) {
+        job.completedAtMs = this.now();
+        this.notifySettled(job, {
+          status: 'error',
+          error: new Error('That item was removed from the family list.'),
+        });
         return;
       }
 
@@ -446,15 +501,18 @@ export class BackgroundResearchQueue {
       job.matchedExistingTreasureId = saved.treasureId;
       job.completedAtMs = this.now();
 
+      const completedFind: CompletedFindSummary = {
+        id: saved.treasureId,
+        title: saved.title,
+        coolnessScore: saved.coolnessScore,
+        merged: saved.merged,
+      };
+
       this.onTreasureSaved?.({
         jobId: job.jobId,
-        completedFind: {
-          id: saved.treasureId,
-          title: saved.title,
-          coolnessScore: saved.coolnessScore,
-          merged: saved.merged,
-        },
+        completedFind,
       });
+      this.notifySettled(job, { status: 'saved', completedFind });
     } catch (err) {
       if (job.revision !== myRevision || !this.jobs.has(job.jobId)) {
         return;
@@ -472,6 +530,7 @@ export class BackgroundResearchQueue {
         workingTitle: job.workingTitle,
         error: err,
       });
+      this.notifySettled(job, { status: 'error', error: err });
     }
   }
 }
