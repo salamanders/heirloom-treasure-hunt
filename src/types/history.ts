@@ -1,4 +1,4 @@
-import type { AuthenticityStatus } from '../../functions/src/treasureRules';
+import type { AuthenticityStatus } from '../../functions/src/historyRules';
 
 export type { AuthenticityStatus };
 
@@ -12,7 +12,7 @@ export interface ScoutCandidate {
   box2d: BoundingBox2D; // Normalized 0..1000 coordinates from Gemini
   cropDataUrl?: string;
   cropSharpness?: number;
-  matchedExistingTreasureId?: string | null;
+  matchedExistingItemId?: string | null;
   visualSummary?: string;
   preliminarySummary?: string;
   needsCloserLook?: boolean;
@@ -20,7 +20,7 @@ export interface ScoutCandidate {
   detailBox2d?: BoundingBox2D | null;
 }
 
-export interface InFlightTreasureSummary {
+export interface InFlightItemSummary {
   id: string;
   title: string;
   visualSummary: string;
@@ -64,20 +64,20 @@ export interface HistorianResearchResult {
   ageAndAuthenticityScore: number; // 0..45
   conversationSparkScore: number; // 0..35
   historicalStoryScore: number; // 0..20
-  coolnessScore: number; // 1..100 (zero resale value influence)
+  historyScore: number; // 1..100 (zero resale value influence)
   historicalStory: string;
   groundingSources: GroundingSource[];
   bestHeroPhotoIndex?: number;
 }
 
-interface TreasureContributor {
+interface ItemContributor {
   uid: string;
   name: string;
   contributedAt: string;
   note: string;
 }
 
-interface TreasurePhoto {
+interface ItemPhoto {
   url: string;
   sharpness: number;
   takenByName: string;
@@ -98,26 +98,26 @@ export interface FloatingWorldTag {
   sublabel?: string;
   box2d: BoundingBox2D;
   status: 'unexplored' | 'focusing' | 'researching' | 'completed';
-  coolnessScore?: number;
+  historyScore?: number;
   houseRank?: number;
   candidate?: ScoutCandidate;
 }
 
-export interface TreasureRecord {
+export interface HistoryItem {
   id: string;
   title: string;
   eraGuess: string;
   visualSummary: string;
   authenticityStatus: AuthenticityStatus;
-  coolnessScore: number;
+  historyScore: number;
   heroPhotoUrl: string;
   heroPhotoSharpness: number;
-  additionalPhotos: TreasurePhoto[];
+  additionalPhotos: ItemPhoto[];
   historicalStory: string;
   discoveredByUid: string;
   discoveredByName: string;
   discoveredAtIso: string;
-  contributors: TreasureContributor[];
+  contributors: ItemContributor[];
   groundingSources: GroundingSource[];
   houseRank?: number;
 }
@@ -125,7 +125,7 @@ export interface TreasureRecord {
 export interface CompletedFindSummary {
   id: string;
   title: string;
-  coolnessScore: number;
+  historyScore: number;
   merged: boolean;
 }
 
@@ -152,7 +152,7 @@ export interface Coordinates {
 export interface UploadedPhotoBucket {
   workingTitle: string;
   visualSummary: string;
-  matchedExistingTreasureId: string | null;
+  matchedExistingItemId: string | null;
   photoIndices: number[];
   detailPhotoIndices: number[];
   heroPhotoIndex: number;
@@ -161,10 +161,10 @@ export interface UploadedPhotoBucket {
 export type AppScreen =
   | 'welcome'
   | 'house-gate'
-  | 'hunt'
+  | 'scan'
   | 'leaderboard';
 
-export type HuntStage =
+export type ScanStage =
   | 'idle-resting'
   | 'scouting'
   | 'guide-closer'

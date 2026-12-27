@@ -13,17 +13,17 @@ import {
   MAX_GROUNDING_SOURCES,
   clampScoreBreakdown,
   filterSharpPhotoSet,
-  mergeTreasurePhotos,
-  rankHouseTreasures,
-  removeTreasureFromList,
-} from '../services/treasureMerge';
+  mergeItemPhotos,
+  rankHouseItems,
+  removeItemFromList,
+} from '../services/historyMerge';
 import {
   parseBoundingBox2D,
   parseHistorianResponse,
   parseScoutResponse,
 } from '../services/aiCascade';
 import { BackgroundResearchQueue } from '../services/backgroundResearch';
-import type { ScoutCandidate, TreasureRecord } from '../types/treasure';
+import type { ScoutCandidate, HistoryItem } from '../types/history';
 
 function makeCheckerboard(size: number, blurPasses: number): Uint8ClampedArray {
   const gray = new Float32Array(size * size);
@@ -112,7 +112,7 @@ describe('Stage 0 vision engine', () => {
         label: 'Blue Pottery Vase',
         plainInstruction: '',
         interestReason: '',
-        matchedExistingTreasureId: 'saved_vase_1',
+        matchedExistingItemId: 'saved_vase_1',
         box2d: [120, 40, 880, 670], // ~47.9% area, already known
       },
       {
@@ -203,21 +203,21 @@ describe('Stage 0 vision engine', () => {
   });
 });
 
-describe('Coolness score and uniform multi-photo sharpest merge', () => {
-  it('computes Coolness Scores and preserves unscored or explicit zero sub-scores', () => {
+describe('History score and uniform multi-photo sharpest merge', () => {
+  it('computes history scores and preserves unscored or explicit zero sub-scores', () => {
     expect(
       clampScoreBreakdown({
         ageAndAuthenticityScore: 22,
         conversationSparkScore: 34,
         historicalStoryScore: 18,
-      }).coolnessScore
+      }).historyScore
     ).toBe(74);
 
     expect(clampScoreBreakdown({})).toEqual({
       ageAndAuthenticityScore: 0,
       conversationSparkScore: 0,
       historicalStoryScore: 0,
-      coolnessScore: 0,
+      historyScore: 0,
     });
     expect(
       clampScoreBreakdown({
@@ -229,7 +229,7 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
       ageAndAuthenticityScore: 0,
       conversationSparkScore: 12,
       historicalStoryScore: 8,
-      coolnessScore: 20,
+      historyScore: 20,
     });
     expect(
       clampScoreBreakdown({
@@ -241,7 +241,7 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
       ageAndAuthenticityScore: 0,
       conversationSparkScore: 0,
       historicalStoryScore: 0,
-      coolnessScore: 0,
+      historyScore: 0,
     });
   });
 
@@ -284,7 +284,7 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
       { url: 'old-back.jpg', sharpness: 46, isDetail: false },
       { url: 'old-stamp.jpg', sharpness: 48, isDetail: true },
     ];
-    const promoted = mergeTreasurePhotos(existingHero, existingAdditional, [
+    const promoted = mergeItemPhotos(existingHero, existingAdditional, [
       { url: 'new-sharp-front.jpg', sharpness: 95, isDetail: false },
       { url: 'new-blurry.jpg', sharpness: 30, isDetail: false },
     ]);
@@ -297,7 +297,7 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
     ]);
     expect(promoted.droppedIncoming.map((p) => p.url)).toEqual(['new-blurry.jpg']);
 
-    const stampMerged = mergeTreasurePhotos(
+    const stampMerged = mergeItemPhotos(
       { url: 'ceramic-front.jpg', sharpness: 42, isDetail: false },
       [],
       [{ url: 'ceramic-stamp.jpg', sharpness: 88, isDetail: true }]
@@ -308,14 +308,14 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
     expect(stampMerged.droppedIncoming).toEqual([]);
   });
 
-  it('removes a treasure from the list and re-ranks remaining items #1, #2', () => {
-    const makeRecord = (id: string, title: string, coolnessScore: number, discoveredAtIso: string): TreasureRecord => ({
+  it('removes an item from the list and re-ranks remaining items #1, #2', () => {
+    const makeRecord = (id: string, title: string, historyScore: number, discoveredAtIso: string): HistoryItem => ({
       id,
       title,
       eraGuess: '1900s',
       visualSummary: 'Summary',
       authenticityStatus: 'Likely Authentic Original',
-      coolnessScore,
+      historyScore,
       heroPhotoUrl: `${id}.jpg`,
       heroPhotoSharpness: 60,
       additionalPhotos: [],
@@ -327,19 +327,19 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
       groundingSources: [],
     });
 
-    const ranked = rankHouseTreasures([
+    const ranked = rankHouseItems([
       makeRecord('tr_clock', 'Grandfather Clock', 88, '2026-12-24T10:00:00.000Z'),
       makeRecord('tr_carpet', 'Foot on Carpet', 55, '2026-12-24T11:00:00.000Z'),
       makeRecord('tr_compass', 'Brass Compass', 70, '2026-12-24T12:00:00.000Z'),
     ]);
 
-    const updated = removeTreasureFromList(ranked, 'tr_carpet');
+    const updated = removeItemFromList(ranked, 'tr_carpet');
     expect(updated.map((t) => [t.id, t.houseRank])).toEqual([
       ['tr_clock', 1],
       ['tr_compass', 2],
     ]);
 
-    const updatedMissing = removeTreasureFromList(updated, 'does_not_exist');
+    const updatedMissing = removeItemFromList(updated, 'does_not_exist');
     expect(updatedMissing.map((t) => [t.id, t.houseRank])).toEqual([
       ['tr_clock', 1],
       ['tr_compass', 2],
@@ -383,7 +383,7 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
       }
     );
     expect(zeroAge.ageAndAuthenticityScore).toBe(0);
-    expect(zeroAge.coolnessScore).toBe(48);
+    expect(zeroAge.historyScore).toBe(48);
     expect(zeroAge.groundingSources).toHaveLength(MAX_GROUNDING_SOURCES);
   });
 
@@ -435,7 +435,7 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
 
     // Even when shot 0 had higher busy-background Laplacian edges (66), AI-chosen shot 1 (50) wins hero,
     // and smooth white porcelain underside stamp (31, isDetail: true) is kept in additionalPhotos.
-    const merged = mergeTreasurePhotos<{
+    const merged = mergeItemPhotos<{
       url: string;
       sharpness: number;
       isDetail?: boolean;
@@ -456,7 +456,7 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
     ]);
 
     // When AI explicitly marks an existing additional photo as preferredHero, a sharper non-preferred new photo must NOT override it.
-    const existingAdditionalPreferred = mergeTreasurePhotos<{
+    const existingAdditionalPreferred = mergeItemPhotos<{
       url: string;
       sharpness: number;
       isDetail?: boolean;
@@ -477,7 +477,7 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
     ]);
 
     // When AI explicitly marks the existing hero as preferredHero, a sharper non-preferred new photo must NOT replace it.
-    const existingHeroPreferred = mergeTreasurePhotos<{
+    const existingHeroPreferred = mergeItemPhotos<{
       url: string;
       sharpness: number;
       isDetail?: boolean;
@@ -497,7 +497,7 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
     // End-to-end BackgroundResearchQueue cluster flow: starts immediately on shot 1, then re-runs with
     // closer overview + underside stamp and forwards preferredHero on the AI-selected hero photo.
     const savedCalls: Array<{
-      matchedExistingTreasureId: string | null;
+      matchedExistingItemId: string | null;
       photos: Array<{ dataUrl: string; isDetail?: boolean; preferredHero?: boolean }>;
     }> = [];
 
@@ -512,14 +512,14 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
         ageAndAuthenticityScore: 38,
         conversationSparkScore: 28,
         historicalStoryScore: 18,
-        coolnessScore: 84,
+        historyScore: 84,
         historicalStory: 'Roseville Pottery history.',
         groundingSources: [],
         bestHeroPhotoIndex: photoDataUrls.length >= 2 ? 1 : 0,
       }),
-      saveFn: async ({ matchedExistingTreasureId, photos }) => {
+      saveFn: async ({ matchedExistingItemId, photos }) => {
         savedCalls.push({
-          matchedExistingTreasureId,
+          matchedExistingItemId,
           photos: photos.map((p) => ({
             dataUrl: p.dataUrl,
             isDetail: p.isDetail,
@@ -531,10 +531,10 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
           uploadedUrlByDataUrl[p.dataUrl] = `https://storage.example/${p.dataUrl}`;
         }
         return {
-          treasureId: 'tr_vase_1',
+          itemId: 'tr_vase_1',
           title: 'Roseville Freesia Vase',
-          coolnessScore: 84,
-          merged: Boolean(matchedExistingTreasureId),
+          historyScore: 84,
+          merged: Boolean(matchedExistingItemId),
           skippedDeleted: false,
           uploadedUrlByDataUrl,
         };
@@ -547,13 +547,13 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
       workingTitle: 'Blue Pottery Vase',
       visualSummary: 'Blue ceramic vase',
       preliminarySummary: 'Blue ceramic vase',
-      matchedExistingTreasureId: null,
+      matchedExistingItemId: null,
       initialPhoto: { dataUrl: 'shot0', sharpness: 64, isDetail: false },
     });
 
     await new Promise((r) => setTimeout(r, 20));
     expect(savedCalls).toHaveLength(1);
-    expect(savedCalls[0].matchedExistingTreasureId).toBeNull();
+    expect(savedCalls[0].matchedExistingItemId).toBeNull();
 
     // User steps closer for a cleaner portrait and flips the vase for the underside stamp.
     queue.attachCloseUpPhoto(jobId, { dataUrl: 'shot1_portrait', sharpness: 54, isDetail: false });
@@ -562,7 +562,7 @@ describe('Coolness score and uniform multi-photo sharpest merge', () => {
     await new Promise((r) => setTimeout(r, 30));
     expect(savedCalls.length).toBeGreaterThanOrEqual(2);
     const finalSave = savedCalls[savedCalls.length - 1];
-    expect(finalSave.matchedExistingTreasureId).toBe('tr_vase_1');
+    expect(finalSave.matchedExistingItemId).toBe('tr_vase_1');
     expect(finalSave.photos.find((p) => p.dataUrl === 'shot1_portrait')?.preferredHero).toBe(true);
     expect(finalSave.photos.find((p) => p.dataUrl === 'shot2_stamp')?.isDetail).toBe(true);
   });

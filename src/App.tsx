@@ -3,27 +3,27 @@ import type {
   AppScreen,
   CompletedFindSummary,
   HouseMembership,
-  TreasureRecord,
+  HistoryItem,
   UserProfile,
-} from './types/treasure';
+} from './types/history';
 import {
   createFamilyHouse,
   getUserHouses,
-  houseHasFewTreasures,
+  houseHasFewItems,
   joinFamilyHouse,
-  removeHouseTreasure,
+  removeHouseItem,
   requestBrowserCoordinates,
   reserveHouseResearchQuota,
   resolveStartingHouse,
   signInWithGoogle,
   subscribeToAuth,
-  subscribeToHouseTreasures,
+  subscribeToHouseItems,
 } from './services/houseService';
-import { removeTreasureFromList } from './services/treasureMerge';
+import { removeItemFromList } from './services/historyMerge';
 import { BackgroundResearchQueue } from './services/backgroundResearch';
 import { WelcomeAuthScreen } from './components/WelcomeAuthScreen';
 import { HouseGateScreen } from './components/HouseGateScreen';
-import { CameraHuntView } from './components/CameraHuntView';
+import { CameraScanView } from './components/CameraScanView';
 import { HouseLeaderboardView } from './components/HouseLeaderboardView';
 import { InviteFamilyDialog } from './components/InviteFamilyDialog';
 import { UploadPhotosDialog } from './components/UploadPhotosDialog';
@@ -37,7 +37,7 @@ import {
 const SCREEN_TITLES: Record<AppScreen, string> = {
   welcome: 'Welcome | Hidden History',
   'house-gate': 'Join Family House | Hidden History',
-  hunt: 'Look Around for Hidden History | Hidden History',
+  scan: 'Look Around for Hidden History | Hidden History',
   leaderboard: "Our Family's Hidden History List | Hidden History",
 };
 
@@ -45,10 +45,10 @@ interface AppHistoryState {
   hhNav: true;
   depth: number;
   screen: AppScreen;
-  treasureId: string | null;
+  itemId: string | null;
 }
 
-const VALID_SCREENS = new Set<AppScreen>(['welcome', 'house-gate', 'hunt', 'leaderboard']);
+const VALID_SCREENS = new Set<AppScreen>(['welcome', 'house-gate', 'scan', 'leaderboard']);
 
 function parseHistoryState(raw: unknown): AppHistoryState | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -64,14 +64,14 @@ function parseHistoryState(raw: unknown): AppHistoryState | null {
   if (typeof candidate.screen !== 'string' || !VALID_SCREENS.has(candidate.screen as AppScreen)) {
     return null;
   }
-  if (candidate.treasureId !== null && typeof candidate.treasureId !== 'string') {
+  if (candidate.itemId !== null && typeof candidate.itemId !== 'string') {
     return null;
   }
   return {
     hhNav: true,
     depth: candidate.depth,
     screen: candidate.screen as AppScreen,
-    treasureId: candidate.treasureId ?? null,
+    itemId: candidate.itemId ?? null,
   };
 }
 
@@ -79,12 +79,12 @@ function App() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [screen, setScreen] = useState<AppScreen>('welcome');
-  const [selectedTreasureId, setSelectedTreasureId] = useState<string | null>(null);
+  const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [houses, setHouses] = useState<HouseMembership[]>([]);
   const [activeHouse, setActiveHouse] = useState<HouseMembership | null>(null);
-  const [returnScreenAfterGate, setReturnScreenAfterGate] = useState<'hunt' | 'leaderboard'>('leaderboard');
+  const [returnScreenAfterGate, setReturnScreenAfterGate] = useState<'scan' | 'leaderboard'>('leaderboard');
   const [checkingHouse, setCheckingHouse] = useState(false);
-  const [treasures, setTreasures] = useState<TreasureRecord[]>([]);
+  const [items, setItems] = useState<HistoryItem[]>([]);
   const [latestCompletedFind, setLatestCompletedFind] = useState<CompletedFindSummary | null>(null);
   const [backgroundError, setBackgroundError] = useState<ActionableError | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false);
@@ -95,8 +95,8 @@ function App() {
   const photoInputRef = useRef<HTMLInputElement>(null);
 
   // Mirror browser history entries so in-app buttons stay aligned with swipe/back navigation.
-  const navStackRef = useRef<Array<{ screen: AppScreen; treasureId: string | null }>>([
-    { screen: 'welcome', treasureId: null },
+  const navStackRef = useRef<Array<{ screen: AppScreen; itemId: string | null }>>([
+    { screen: 'welcome', itemId: null },
   ]);
   const currentDepthRef = useRef(0);
   const authContextRef = useRef<{ hasUser: boolean; hasActiveHouse: boolean }>({
@@ -108,26 +108,26 @@ function App() {
     hasActiveHouse: Boolean(activeHouse),
   };
 
-  function replaceHistoryView(nextScreen: AppScreen, nextTreasureId: string | null = null) {
+  function replaceHistoryView(nextScreen: AppScreen, nextItemId: string | null = null) {
     const depth = currentDepthRef.current;
     const state: AppHistoryState = {
       hhNav: true,
       depth,
       screen: nextScreen,
-      treasureId: nextTreasureId,
+      itemId: nextItemId,
     };
     navStackRef.current = navStackRef.current.slice(0, depth + 1);
-    navStackRef.current[depth] = { screen: nextScreen, treasureId: nextTreasureId };
+    navStackRef.current[depth] = { screen: nextScreen, itemId: nextItemId };
     window.history.replaceState(state, '');
     setScreen(nextScreen);
-    setSelectedTreasureId(nextTreasureId);
+    setSelectedItemId(nextItemId);
   }
 
-  function pushHistoryView(nextScreen: AppScreen, nextTreasureId: string | null = null) {
+  function pushHistoryView(nextScreen: AppScreen, nextItemId: string | null = null) {
     const current = navStackRef.current[currentDepthRef.current];
-    if (current && current.screen === nextScreen && current.treasureId === nextTreasureId) {
+    if (current && current.screen === nextScreen && current.itemId === nextItemId) {
       setScreen(nextScreen);
-      setSelectedTreasureId(nextTreasureId);
+      setSelectedItemId(nextItemId);
       return;
     }
     const nextDepth = currentDepthRef.current + 1;
@@ -135,48 +135,48 @@ function App() {
       hhNav: true,
       depth: nextDepth,
       screen: nextScreen,
-      treasureId: nextTreasureId,
+      itemId: nextItemId,
     };
     navStackRef.current = navStackRef.current.slice(0, nextDepth);
-    navStackRef.current.push({ screen: nextScreen, treasureId: nextTreasureId });
+    navStackRef.current.push({ screen: nextScreen, itemId: nextItemId });
     currentDepthRef.current = nextDepth;
     window.history.pushState(state, '');
     setScreen(nextScreen);
-    setSelectedTreasureId(nextTreasureId);
+    setSelectedItemId(nextItemId);
   }
 
-  function closeTreasureToList() {
+  function closeItemToList() {
     const depth = currentDepthRef.current;
     const prev = depth > 0 ? navStackRef.current[depth - 1] : undefined;
-    if (prev && prev.screen === 'leaderboard' && prev.treasureId === null) {
+    if (prev && prev.screen === 'leaderboard' && prev.itemId === null) {
       window.history.back();
       return;
     }
     replaceHistoryView('leaderboard', null);
   }
 
-  function seedListHomeThenPushHunt() {
+  function seedListHomeThenPushScan() {
     const baseState: AppHistoryState = {
       hhNav: true,
       depth: 0,
       screen: 'leaderboard',
-      treasureId: null,
+      itemId: null,
     };
-    const huntState: AppHistoryState = {
+    const scanState: AppHistoryState = {
       hhNav: true,
       depth: 1,
-      screen: 'hunt',
-      treasureId: null,
+      screen: 'scan',
+      itemId: null,
     };
     navStackRef.current = [
-      { screen: 'leaderboard', treasureId: null },
-      { screen: 'hunt', treasureId: null },
+      { screen: 'leaderboard', itemId: null },
+      { screen: 'scan', itemId: null },
     ];
     currentDepthRef.current = 1;
     window.history.replaceState(baseState, '');
-    window.history.pushState(huntState, '');
-    setScreen('hunt');
-    setSelectedTreasureId(null);
+    window.history.pushState(scanState, '');
+    setScreen('scan');
+    setSelectedItemId(null);
   }
 
   function openCameraOverList() {
@@ -187,21 +187,21 @@ function App() {
     // Replacing Detail with Camera ensures swipe-right from Camera returns to List, not Detail.
     if (
       current?.screen === 'leaderboard' &&
-      current.treasureId !== null &&
+      current.itemId !== null &&
       prev?.screen === 'leaderboard' &&
-      prev.treasureId === null
+      prev.itemId === null
     ) {
-      replaceHistoryView('hunt', null);
+      replaceHistoryView('scan', null);
       return;
     }
-    pushHistoryView('hunt', null);
+    pushHistoryView('scan', null);
   }
 
   function navigateToList() {
     const depth = currentDepthRef.current;
     for (let i = depth - 1; i >= 0; i--) {
       const entry = navStackRef.current[i];
-      if (entry?.screen === 'leaderboard' && entry.treasureId === null) {
+      if (entry?.screen === 'leaderboard' && entry.itemId === null) {
         window.history.go(i - depth);
         return;
       }
@@ -213,7 +213,7 @@ function App() {
     setErrorMessage(null);
     const depth = currentDepthRef.current;
     const prev = depth > 0 ? navStackRef.current[depth - 1] : undefined;
-    if (prev && prev.screen === returnScreenAfterGate && prev.treasureId === null) {
+    if (prev && prev.screen === returnScreenAfterGate && prev.itemId === null) {
       window.history.back();
       return;
     }
@@ -226,7 +226,7 @@ function App() {
       maxConcurrency: 2,
       closerWaitMs: 0,
       checkQuotaFn: reserveHouseResearchQuota,
-      onTreasureSaved: ({ completedFind }) => {
+      onItemSaved: ({ completedFind }) => {
         setLatestCompletedFind(completedFind);
       },
       onJobError: ({ workingTitle, error }) => {
@@ -270,34 +270,34 @@ function App() {
       const depth = currentDepthRef.current;
       const current = navStackRef.current[depth];
       const prev = depth > 0 ? navStackRef.current[depth - 1] : undefined;
-      if (nextScreen === 'hunt' && current?.screen === 'house-gate' && depth === 0) {
+      if (nextScreen === 'scan' && current?.screen === 'house-gate' && depth === 0) {
         // First house created/joined from gate: keep History List right behind Camera.
-        seedListHomeThenPushHunt();
+        seedListHomeThenPushScan();
       } else if (
         current?.screen === 'house-gate' &&
         prev &&
         prev.screen === nextScreen &&
-        prev.treasureId === null
+        prev.itemId === null
       ) {
         window.history.back();
       } else {
         replaceHistoryView(nextScreen, null);
       }
     } else {
-      setSelectedTreasureId(null);
+      setSelectedItemId(null);
     }
   }
 
-  const activeTreasureTitle =
-    screen === 'leaderboard' && selectedTreasureId
-      ? treasures.find((t) => t.id === selectedTreasureId)?.title ?? null
+  const activeItemTitle =
+    screen === 'leaderboard' && selectedItemId
+      ? items.find((t) => t.id === selectedItemId)?.title ?? null
       : null;
 
   useEffect(() => {
-    document.title = activeTreasureTitle
-      ? `${activeTreasureTitle} | Hidden History`
+    document.title = activeItemTitle
+      ? `${activeItemTitle} | Hidden History`
       : SCREEN_TITLES[screen];
-  }, [activeTreasureTitle, screen]);
+  }, [activeItemTitle, screen]);
 
   // Keep React screens synced when the user swipes back/forward or presses the browser Back button.
   useEffect(() => {
@@ -307,28 +307,28 @@ function App() {
 
       const { hasUser, hasActiveHouse } = authContextRef.current;
       let targetScreen = parsed.screen;
-      let targetTreasureId = parsed.treasureId;
+      let targetItemId = parsed.itemId;
 
       if (!hasUser) {
         targetScreen = 'welcome';
-        targetTreasureId = null;
-      } else if (!hasActiveHouse && (targetScreen === 'hunt' || targetScreen === 'leaderboard')) {
+        targetItemId = null;
+      } else if (!hasActiveHouse && (targetScreen === 'scan' || targetScreen === 'leaderboard')) {
         targetScreen = 'house-gate';
-        targetTreasureId = null;
+        targetItemId = null;
       }
 
       if (targetScreen !== 'leaderboard') {
-        targetTreasureId = null;
+        targetItemId = null;
       }
 
       currentDepthRef.current = parsed.depth;
       navStackRef.current[parsed.depth] = {
         screen: targetScreen,
-        treasureId: targetTreasureId,
+        itemId: targetItemId,
       };
       setErrorMessage(null);
       setScreen(targetScreen);
-      setSelectedTreasureId(targetTreasureId);
+      setSelectedItemId(targetItemId);
     }
 
     window.addEventListener('popstate', handlePopState);
@@ -369,10 +369,10 @@ function App() {
             const openScannerShortcut =
               resolved.matchedByGps &&
               !resolved.allOutside &&
-              (await houseHasFewTreasures(resolved.house.houseId));
+              (await houseHasFewItems(resolved.house.houseId));
             if (!active) return;
             if (openScannerShortcut) {
-              seedListHomeThenPushHunt();
+              seedListHomeThenPushScan();
             } else {
               replaceHistoryView('leaderboard', null);
             }
@@ -405,13 +405,13 @@ function App() {
     };
   }, []);
 
-  // Subscribe to collaborative house treasure leaderboard (works after driving home).
+  // Subscribe to collaborative house history list (works after driving home).
   useEffect(() => {
     if (!user || !activeHouse) {
-      setTreasures([]);
+      setItems([]);
       return;
     }
-    return subscribeToHouseTreasures(activeHouse.houseId, setTreasures);
+    return subscribeToHouseItems(activeHouse.houseId, setItems);
   }, [activeHouse, user]);
 
   async function handleGoogleSignIn() {
@@ -440,7 +440,7 @@ function App() {
       const coords = await requestBrowserCoordinates();
       const joined = await joinFamilyHouse(sixDigitCode, coords);
       setHouses((prev) => [joined, ...prev.filter((h) => h.houseId !== joined.houseId)]);
-      selectHouse(joined, 'hunt');
+      selectHouse(joined, 'scan');
     } catch (err) {
       logClientError('join_house', err);
       setErrorMessage(
@@ -462,7 +462,7 @@ function App() {
       const coords = await requestBrowserCoordinates();
       const created = await createFamilyHouse(nickname, coords);
       setHouses((prev) => [created, ...prev.filter((h) => h.houseId !== created.houseId)]);
-      selectHouse(created, 'hunt');
+      selectHouse(created, 'scan');
       setInviteOpen(true);
     } catch (err) {
       logClientError('create_house', err);
@@ -477,11 +477,11 @@ function App() {
     }
   }
 
-  const isHuntScreen = screen === 'hunt' && Boolean(user && activeHouse);
-  const keepHuntMounted = Boolean(user && activeHouse && (screen === 'hunt' || screen === 'leaderboard'));
+  const isScanScreen = screen === 'scan' && Boolean(user && activeHouse);
+  const keepScanMounted = Boolean(user && activeHouse && (screen === 'scan' || screen === 'leaderboard'));
 
   return (
-    <div className={isHuntScreen ? 'app-shell app-shell-hunt' : 'app-shell'}>
+    <div className={isScanScreen ? 'app-shell app-shell-scan' : 'app-shell'}>
       <a href="#main-content" className="skip-link">
         Skip to main screen
       </a>
@@ -498,7 +498,7 @@ function App() {
 
       <main
         id="main-content"
-        className={isHuntScreen ? 'main-content main-content-hunt' : 'main-content'}
+        className={isScanScreen ? 'main-content main-content-scan' : 'main-content'}
       >
         {(!authReady || checkingHouse) && (screen === 'welcome' || screen === 'house-gate') && (
           <section>
@@ -530,28 +530,28 @@ function App() {
           />
         )}
 
-        {keepHuntMounted && user && activeHouse && (
+        {keepScanMounted && user && activeHouse && (
           <div
-            className={isHuntScreen ? 'spa-view-active' : 'spa-view-hidden'}
-            aria-hidden={!isHuntScreen}
-            inert={!isHuntScreen}
+            className={isScanScreen ? 'spa-view-active' : 'spa-view-hidden'}
+            aria-hidden={!isScanScreen}
+            inert={!isScanScreen}
           >
-            <CameraHuntView
+            <CameraScanView
               key={activeHouse.houseId}
               user={user}
               house={activeHouse}
-              treasures={treasures}
+              items={items}
               researchQueue={researchQueueRef.current!}
               latestCompletedFind={latestCompletedFind}
               backgroundError={backgroundError}
-              isActive={isHuntScreen}
+              isActive={isScanScreen}
               onClearBackgroundError={() => setBackgroundError(null)}
               onViewLeaderboard={navigateToList}
               onOpenUpload={openPhotoPicker}
               onOpenInvite={() => setInviteOpen(true)}
               onSwitchOrAddHouse={() => {
                 setErrorMessage(null);
-                setReturnScreenAfterGate('hunt');
+                setReturnScreenAfterGate('scan');
                 pushHistoryView('house-gate', null);
               }}
             />
@@ -561,26 +561,26 @@ function App() {
         {screen === 'leaderboard' && activeHouse && (
           <HouseLeaderboardView
             houseNickname={activeHouse.nickname}
-            treasures={treasures}
+            items={items}
             houses={houses}
             activeHouseId={activeHouse.houseId}
-            selectedTreasureId={selectedTreasureId}
-            onSelectTreasure={(treasureId) => pushHistoryView('leaderboard', treasureId)}
-            onCloseTreasure={closeTreasureToList}
+            selectedItemId={selectedItemId}
+            onSelectItem={(itemId) => pushHistoryView('leaderboard', itemId)}
+            onCloseItem={closeItemToList}
             onSelectHouse={(h) => selectHouse(h, 'leaderboard')}
             onAddAnotherHouse={() => {
               setErrorMessage(null);
               setReturnScreenAfterGate('leaderboard');
               pushHistoryView('house-gate', null);
             }}
-            onRemoveTreasure={async (treasureId) => {
-              await removeHouseTreasure({
+            onRemoveItem={async (itemId) => {
+              await removeHouseItem({
                 houseId: activeHouse.houseId,
-                treasureId,
+                itemId,
               });
-              researchQueueRef.current?.forgetTreasure(treasureId);
-              setTreasures((prev) => removeTreasureFromList(prev, treasureId));
-              setLatestCompletedFind((prev) => (prev?.id === treasureId ? null : prev));
+              researchQueueRef.current?.forgetItem(itemId);
+              setItems((prev) => removeItemFromList(prev, itemId));
+              setLatestCompletedFind((prev) => (prev?.id === itemId ? null : prev));
             }}
             onLookAround={openCameraOverList}
             onOpenUpload={openPhotoPicker}
@@ -596,7 +596,7 @@ function App() {
           batchKey={uploadBatchKey}
           user={user}
           house={activeHouse}
-          existingTreasures={treasures}
+          existingItems={items}
           researchQueue={researchQueueRef.current!}
           onPickDifferentPhotos={openPhotoPicker}
           onViewLeaderboard={navigateToList}

@@ -5,14 +5,14 @@ import {
   decryptHouseCode,
   encryptHouseCode,
   evaluateRateLimit,
-  extractHouseTreasureStoragePath,
+  extractHouseItemStoragePath,
   generateSixDigitCode,
   haversineDistanceMeters,
   hashHouseCode,
   isWithinHouseProximity,
   verifyHouseCode,
 } from '../../functions/src/security';
-import { sanitizeGroundingSources } from '../../functions/src/treasureRules';
+import { sanitizeGroundingSources } from '../../functions/src/historyRules';
 
 describe('Zero-neighbor-peeking vault security helpers', () => {
   const houseLat = 37.774929;
@@ -65,33 +65,33 @@ describe('Zero-neighbor-peeking vault security helpers', () => {
 
   it('extracts Storage object paths strictly scoped to the expected houseId and bucket', () => {
     const valid =
-      'https://firebasestorage.googleapis.com/v0/b/example-project.firebasestorage.app/o/houses%2FhouseA%2Ftreasures%2Fabc_0.jpg?alt=media&token=123';
-    expect(extractHouseTreasureStoragePath(valid, 'houseA')).toBe(
-      'houses/houseA/treasures/abc_0.jpg'
+      'https://firebasestorage.googleapis.com/v0/b/example-project.firebasestorage.app/o/houses%2FhouseA%2Fitems%2Fabc_0.jpg?alt=media&token=123';
+    expect(extractHouseItemStoragePath(valid, 'houseA')).toBe(
+      'houses/houseA/items/abc_0.jpg'
     );
     expect(
-      extractHouseTreasureStoragePath(valid, 'houseA', {
+      extractHouseItemStoragePath(valid, 'houseA', {
         expectedBucket: 'example-project.firebasestorage.app',
       })
-    ).toBe('houses/houseA/treasures/abc_0.jpg');
+    ).toBe('houses/houseA/items/abc_0.jpg');
     expect(
-      extractHouseTreasureStoragePath(valid, 'houseA', {
+      extractHouseItemStoragePath(valid, 'houseA', {
         expectedBucket: 'other-project.firebasestorage.app',
       })
     ).toBeNull();
-    expect(extractHouseTreasureStoragePath(valid, 'houseB')).toBeNull();
+    expect(extractHouseItemStoragePath(valid, 'houseB')).toBeNull();
 
     const emulatorUrl =
-      'http://127.0.0.1:9199/v0/b/demo-bucket/o/houses%2FhouseA%2Ftreasures%2Fu1%2Fabc_0.jpg?alt=media';
-    expect(extractHouseTreasureStoragePath(emulatorUrl, 'houseA')).toBeNull();
+      'http://127.0.0.1:9199/v0/b/demo-bucket/o/houses%2FhouseA%2Fitems%2Fu1%2Fabc_0.jpg?alt=media';
+    expect(extractHouseItemStoragePath(emulatorUrl, 'houseA')).toBeNull();
     expect(
-      extractHouseTreasureStoragePath(emulatorUrl, 'houseA', { allowEmulator: true })
-    ).toBe('houses/houseA/treasures/u1/abc_0.jpg');
+      extractHouseItemStoragePath(emulatorUrl, 'houseA', { allowEmulator: true })
+    ).toBe('houses/houseA/items/u1/abc_0.jpg');
 
     const traversal =
-      'https://firebasestorage.googleapis.com/v0/b/example-project.firebasestorage.app/o/houses%2FhouseA%2Ftreasures%2F..%2F..%2FhouseB%2Ftreasures%2Fabc_0.jpg?alt=media';
-    expect(extractHouseTreasureStoragePath(traversal, 'houseA')).toBeNull();
-    expect(extractHouseTreasureStoragePath('https://evil.example/o/houses%2FhouseA%2Ftreasures%2Fabc.jpg', 'houseA')).toBeNull();
+      'https://firebasestorage.googleapis.com/v0/b/example-project.firebasestorage.app/o/houses%2FhouseA%2Fitems%2F..%2F..%2FhouseB%2Fitems%2Fabc_0.jpg?alt=media';
+    expect(extractHouseItemStoragePath(traversal, 'houseA')).toBeNull();
+    expect(extractHouseItemStoragePath('https://evil.example/o/houses%2FhouseA%2Fitems%2Fabc.jpg', 'houseA')).toBeNull();
   });
 
   it('sanitizes groundingSources to unique HTTPS links with bounded title and URL lengths', () => {

@@ -3,20 +3,20 @@ import type {
   CompletedFindSummary,
   FloatingWorldTag,
   HouseMembership,
-  TreasureRecord,
+  HistoryItem,
   UserProfile,
-} from '../types/treasure';
+} from '../types/history';
 import type { BackgroundResearchQueue } from '../services/backgroundResearch';
 import { useCameraStream } from '../hooks/useCameraStream';
 import { useHouseProximity } from '../hooks/useHouseProximity';
-import { useTreasureScanner } from '../hooks/useTreasureScanner';
+import { useHistoryScanner } from '../hooks/useHistoryScanner';
 import { formatActionableError, type ActionableError } from '../services/plainErrors';
 import { BottomActionBar } from './BottomActionBar';
 
-interface CameraHuntViewProps {
+interface CameraScanViewProps {
   user: UserProfile;
   house: HouseMembership;
-  treasures: TreasureRecord[];
+  items: HistoryItem[];
   researchQueue: BackgroundResearchQueue;
   latestCompletedFind: CompletedFindSummary | null;
   backgroundError: ActionableError | null;
@@ -73,10 +73,10 @@ function layoutFloatingWorldTags(tags: FloatingWorldTag[]): PositionedWorldTag[]
   return placed;
 }
 
-export function CameraHuntView({
+export function CameraScanView({
   user,
   house,
-  treasures,
+  items,
   researchQueue,
   latestCompletedFind,
   backgroundError,
@@ -86,14 +86,14 @@ export function CameraHuntView({
   onOpenUpload,
   onOpenInvite,
   onSwitchOrAddHouse,
-}: CameraHuntViewProps) {
+}: CameraScanViewProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
-  const scanner = useTreasureScanner({
+  const scanner = useHistoryScanner({
     user,
     house,
-    treasures,
+    items,
     researchQueue,
     latestCompletedFind,
     isActive,
@@ -285,7 +285,7 @@ export function CameraHuntView({
       </div>
 
       {isSheetStage && (
-        <div className="hunt-padded-sheet stack-md">
+        <div className="scan-padded-sheet stack-md">
           {activeError && (
             <div role="alert" className="status-banner status-error">
               {formatActionableError(activeError)}

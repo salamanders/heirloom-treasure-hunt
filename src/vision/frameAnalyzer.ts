@@ -1,4 +1,4 @@
-import type { BoundingBox2D, ScoutCandidate } from '../types/treasure';
+import type { BoundingBox2D, ScoutCandidate } from '../types/history';
 
 export interface BufferedFrame {
   dataUrl?: string;
@@ -543,8 +543,8 @@ export function computePointerArrowEndpoints(
 
 /**
  * Decides hands-free Exploring <-> Focusing progression without ever hiding the live camera:
- * - Already-captured items (`matchedExistingTreasureId`) never hijack focus away from unfound items,
- *   while still remaining in `candidates` so their Coolness Points / live status float in the world.
+ * - Already-captured items (`matchedExistingItemId`) never hijack focus away from unfound items,
+ *   while still remaining in `candidates` so their rank tag / live status float in the world.
  * - Single dominant unfound item filling >= 28% of the frame (or >= 22% centered) -> `auto-lock` (Focusing).
  * - Multiple unfound items sharing a shelf or drawer -> `exploring` (all lit up live in the viewfinder;
  *   user can lean closer to any item hands-free or touch its floating label).
@@ -564,8 +564,8 @@ export function classifyCandidateSelection(
   const byAreaDesc = (a: ScoutCandidate, b: ScoutCandidate) =>
     getBoxAreaRatio(b.box2d) - getBoxAreaRatio(a.box2d);
 
-  const unfound = candidates.filter((c) => !c.matchedExistingTreasureId).sort(byAreaDesc);
-  const known = candidates.filter((c) => Boolean(c.matchedExistingTreasureId)).sort(byAreaDesc);
+  const unfound = candidates.filter((c) => !c.matchedExistingItemId).sort(byAreaDesc);
+  const known = candidates.filter((c) => Boolean(c.matchedExistingItemId)).sort(byAreaDesc);
   const orderedAll = [...unfound, ...known];
 
   // Only already-known items in view: keep live Exploring glasses active without re-locking.

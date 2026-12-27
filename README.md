@@ -3,7 +3,7 @@
 A **zero-icon, completely silent, hands-free** Progressive Web App (PWA) for family members to wander around their house together, point their phone cameras at heirlooms, follow gentle visual close-up guidance, and read the stories and conversation questions behind each find.
 
 > Resale price and collector market value are **never** shown or counted.
-> **Ranking (`#1`, `#2`, `#3`...)** uses an internal score focused on age and authenticity first, then family conversation spark, then historical story (`"Coolness Points"` numbers are never shown in the UI). Reproductions with great stories can still rank high!
+> **Ranking (`#1`, `#2`, `#3`...)** uses an internal score focused on age and authenticity first, then family conversation spark, then historical story (numeric ranking points are never shown in the UI). Reproductions with great stories can still rank high!
 
 ## MVP Scope & Architecture
 
@@ -11,7 +11,7 @@ See [docs/mvp-scope.md](docs/mvp-scope.md) for the full record of what was kept 
 
 - **No Icons, No Slang, Big Readable Text**: Plain everyday English buttons (`Look Around`, `History List`, `Invite Family`, `Close This Window`) in 20px+ `Atkinson Hyperlegible` with 64px+ full-width touch bars.
 - **Silent, Zero-Mode "Magic Glasses" UX**: Zero AI voice, zero sound effects, and zero mode traps — built assuming the user may have low vision, low hearing, and never read prompts. The live camera stays continuously open while floating callouts light up potential finds (even small knick-knacks in a drawer) and pin `#1`, `#2` inline with finished titles directly onto objects in the room.
-- **Hands-Free Exploring <-> Focusing AI Cascade** (`src/vision/frameAnalyzer.ts` + `src/hooks/useTreasureScanner.ts` + `src/services/aiCascade.ts`):
+- **Hands-Free Exploring <-> Focusing AI Cascade** (`src/vision/frameAnalyzer.ts` + `src/hooks/useHistoryScanner.ts` + `src/services/aiCascade.ts`):
   - **Stage 0 (On-Device, 0 tokens)**: 3x3 Laplacian sharpness burst buffer, calm stationary-anchor pinning (holds world tags steady while ignoring people moving in front of a still lens, fades tags smoothly when the camera pans, and re-pins on the next steady view), MediaPipe MobileNetV3 scene-embedding + 64-bit perceptual hash deduplication, and 90-second resting-phone sleep (pixel stillness + passive `devicemotion`).
   - **Exploring -> Focusing (`gemini-helium`, fallback `gemini-3.5-flash-lite`)**: Multiple items in a shelf or drawer stay lit up simultaneously on the live video (already-captured items never hijack focus from unfound items beside them). Physically leaning in to one item (or touching its floating world tag) switches smoothly into **Focusing**: captures `#1`, shows crisp captured-still thumbnails (`#1`, `#2`, ...) in the bottom bar so you see the exact frames AI received, starts background research immediately, and coaches where hidden marks live (such as flipping for an underside stamp).
   - **Shake-Resilient Multimodal Mind-Reading (`gemini-helium`)**: Active focus survives hand/camera movement while lifting and flipping an item over. On the next steady view, `gemini-helium` compares the active item's 512px reference frame against the live view to automatically attach flipped undersides or clearer portraits to the same item — or glide straight back to Exploring when you pull back wide or aim at something new.
@@ -36,7 +36,7 @@ npm --prefix functions install && npm --prefix functions run build
 ## Live Deployment (Zero-Lookup)
 
 - **Firebase Project ID**: `vibe-coding-sandbox`
-- **Firebase Web App ID**: `1:518158985522:web:d0492ad6e4dfb25ee6cf2b` (`Heirloom Treasure Hunt`)
+- **Firebase Web App ID**: `1:518158985522:web:d0492ad6e4dfb25ee6cf2b` (`Hidden History`)
 - **Region**: `us-central1`
 - **Hosting URL**: https://vibe-coding-sandbox.web.app
 

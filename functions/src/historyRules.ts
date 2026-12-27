@@ -7,7 +7,7 @@ export interface ScoreBreakdown {
   ageAndAuthenticityScore: number; // 0..45 (highest priority)
   conversationSparkScore: number;  // 0..35 (second priority)
   historicalStoryScore: number;    // 0..20 (third priority)
-  coolnessScore: number;           // 1..100 total, ZERO resale value influence
+  historyScore: number;           // 1..100 total, ZERO resale value influence
 }
 
 const MIN_OVERVIEW_HERO_SHARPNESS = 25;
@@ -36,12 +36,12 @@ export function clampScoreBreakdown(
     conversationSparkScore?: number | null;
     historicalStoryScore?: number | null;
   },
-  fallbackCoolnessScore?: number | null
+  fallbackHistoryScore?: number | null
 ): ScoreBreakdown {
   const rawAge = toFiniteScore(raw.ageAndAuthenticityScore);
   const rawSpark = toFiniteScore(raw.conversationSparkScore);
   const rawHistory = toFiniteScore(raw.historicalStoryScore);
-  const rawFallback = toFiniteScore(fallbackCoolnessScore);
+  const rawFallback = toFiniteScore(fallbackHistoryScore);
 
   const hasAnySubScore =
     rawAge !== undefined || rawSpark !== undefined || rawHistory !== undefined;
@@ -52,14 +52,14 @@ export function clampScoreBreakdown(
         ageAndAuthenticityScore: 0,
         conversationSparkScore: 0,
         historicalStoryScore: 0,
-        coolnessScore: Math.max(1, Math.min(100, Math.round(rawFallback))),
+        historyScore: Math.max(1, Math.min(100, Math.round(rawFallback))),
       };
     }
     return {
       ageAndAuthenticityScore: 0,
       conversationSparkScore: 0,
       historicalStoryScore: 0,
-      coolnessScore: 0,
+      historyScore: 0,
     };
   }
 
@@ -77,13 +77,13 @@ export function clampScoreBreakdown(
   );
   const sum = ageAndAuthenticityScore + conversationSparkScore + historicalStoryScore;
   const rawTotal = sum === 0 && rawFallback !== undefined ? Math.round(rawFallback) : sum;
-  const coolnessScore =
+  const historyScore =
     rawTotal <= 0 ? 0 : Math.max(1, Math.min(100, rawTotal));
   return {
     ageAndAuthenticityScore,
     conversationSparkScore,
     historicalStoryScore,
-    coolnessScore,
+    historyScore,
   };
 }
 
@@ -163,11 +163,11 @@ export function filterSharpPhotoSet<
 }
 
 /**
- * Merges newly uploaded photos into an existing treasure WITHOUT ever dropping or
+ * Merges newly uploaded photos into an existing item WITHOUT ever dropping or
  * deleting previously saved family photos. Only newly incoming blurry or overflow
  * photos are returned in `droppedIncoming`.
  */
-export function mergeTreasurePhotos<
+export function mergeItemPhotos<
   T extends { url: string; sharpness: number; isDetail?: boolean; preferredHero?: boolean }
 >(
   existingHero: T | null,

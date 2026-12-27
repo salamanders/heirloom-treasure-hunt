@@ -202,10 +202,10 @@ export function decryptHouseCode(encrypted: string, pepper: string): string | nu
 }
 
 /**
- * Extracts a Cloud Storage object path strictly scoped to `houses/${expectedHouseId}/treasures/`.
+ * Extracts a Cloud Storage object path strictly scoped to `houses/${expectedHouseId}/items/`.
  * Returns null for non-Storage URLs, cross-house URLs, or traversal attempts.
  */
-export function extractHouseTreasureStoragePath(
+export function extractHouseItemStoragePath(
   downloadUrl: string,
   expectedHouseId: string,
   options?: {
@@ -275,7 +275,7 @@ export function extractHouseTreasureStoragePath(
     return null;
   }
 
-  const requiredPrefix = `houses/${expectedHouseId}/treasures/`;
+  const requiredPrefix = `houses/${expectedHouseId}/items/`;
   if (
     !decoded.startsWith(requiredPrefix) ||
     decoded.length <= requiredPrefix.length ||

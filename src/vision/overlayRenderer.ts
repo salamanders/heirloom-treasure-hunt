@@ -1,4 +1,4 @@
-import type { BoundingBox2D } from '../types/treasure';
+import type { BoundingBox2D } from '../types/history';
 import { computePointerArrowEndpoints } from './frameAnalyzer';
 
 export interface OverlayBox {

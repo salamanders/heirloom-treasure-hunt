@@ -1,11 +1,11 @@
 import { useRef, useState } from 'react';
-import type { TreasureRecord } from '../types/treasure';
+import type { HistoryItem } from '../types/history';
 import {
   MAX_ADDITIONAL_PHOTOS,
   formatPlainDate,
   getAuthenticityBadgeClass,
   sanitizeGroundingSources,
-} from '../services/treasureMerge';
+} from '../services/historyMerge';
 import { logClientError } from '../services/clientLogger';
 import {
   formatActionableError,
@@ -14,33 +14,33 @@ import {
 } from '../services/plainErrors';
 import { BottomActionBar, type BottomAction } from './BottomActionBar';
 
-interface TreasureStoryCardProps {
-  treasure: TreasureRecord;
+interface HistoryStoryCardProps {
+  item: HistoryItem;
   primaryBottomActionLabel: string;
   onPrimaryBottomAction: () => void;
   secondaryBottomActionLabel?: string;
   onSecondaryBottomAction?: () => void;
-  onRemoveTreasure?: () => Promise<void>;
+  onRemoveItem?: () => Promise<void>;
 }
 
-export function TreasureStoryCard({
-  treasure,
+export function HistoryStoryCard({
+  item,
   primaryBottomActionLabel,
   onPrimaryBottomAction,
   secondaryBottomActionLabel,
   onSecondaryBottomAction,
-  onRemoveTreasure,
-}: TreasureStoryCardProps) {
+  onRemoveItem,
+}: HistoryStoryCardProps) {
   const confirmDialogRef = useRef<HTMLDialogElement>(null);
   const [removing, setRemoving] = useState(false);
   const [removeError, setRemoveError] = useState<ActionableError | null>(null);
 
-  const paragraphs = treasure.historicalStory
+  const paragraphs = item.historicalStory
     .split(/\n+/)
     .map((p) => p.trim())
     .filter(Boolean);
 
-  const crispAdditionalPhotos = treasure.additionalPhotos.slice(0, MAX_ADDITIONAL_PHOTOS);
+  const crispAdditionalPhotos = item.additionalPhotos.slice(0, MAX_ADDITIONAL_PHOTOS);
 
   const actions: BottomAction[] = [
     {
@@ -62,14 +62,14 @@ export function TreasureStoryCard({
   ];
 
   async function handleConfirmRemove() {
-    if (!onRemoveTreasure || removing) return;
+    if (!onRemoveItem || removing) return;
     setRemoving(true);
     setRemoveError(null);
     try {
-      await onRemoveTreasure();
+      await onRemoveItem();
       confirmDialogRef.current?.close();
     } catch (err) {
-      logClientError('removeHouseTreasure', err, { treasureId: treasure.id });
+      logClientError('removeHouseItem', err, { itemId: item.id });
       setRemoveError(
         toActionableError(err, {
           whatHappened: 'Could not remove this item right now.',
@@ -88,27 +88,27 @@ export function TreasureStoryCard({
         aria-labelledby="story-card-title"
       >
         <div className="story-badge-row">
-          <span className={getAuthenticityBadgeClass(treasure.authenticityStatus)}>
-            {treasure.authenticityStatus}
+          <span className={getAuthenticityBadgeClass(item.authenticityStatus)}>
+            {item.authenticityStatus}
           </span>
-          {treasure.eraGuess && (
-            <span className="field-hint">{treasure.eraGuess}</span>
+          {item.eraGuess && (
+            <span className="field-hint">{item.eraGuess}</span>
           )}
         </div>
 
         <h1 id="story-card-title">
-          {treasure.houseRank ? (
+          {item.houseRank ? (
             <>
-              <span className="leaderboard-rank">#{treasure.houseRank}</span>{' '}
+              <span className="leaderboard-rank">#{item.houseRank}</span>{' '}
             </>
           ) : null}
-          {treasure.title}
+          {item.title}
         </h1>
 
-        {treasure.heroPhotoUrl && (
+        {item.heroPhotoUrl && (
           <img
-            src={treasure.heroPhotoUrl}
-            alt={treasure.title}
+            src={item.heroPhotoUrl}
+            alt={item.title}
             className="hero-photo"
           />
         )}
@@ -125,7 +125,7 @@ export function TreasureStoryCard({
                 <img
                   key={`${photo.url}_${idx}`}
                   src={photo.url}
-                  alt={`Additional view of ${treasure.title}`}
+                  alt={`Additional view of ${item.title}`}
                   className="hero-photo"
                   style={{ maxBlockSize: '15rem', marginBlockEnd: 0 }}
                 />
@@ -135,15 +135,15 @@ export function TreasureStoryCard({
         )}
 
         <p className="field-hint">
-          First discovered by <strong>{treasure.discoveredByName}</strong> on{' '}
-          {formatPlainDate(treasure.discoveredAtIso)}.
+          First discovered by <strong>{item.discoveredByName}</strong> on{' '}
+          {formatPlainDate(item.discoveredAtIso)}.
         </p>
 
-        {treasure.contributors.length > 1 && (
+        {item.contributors.length > 1 && (
           <p className="field-hint">
             Also checked by:{' '}
-            {treasure.contributors
-              .filter((c) => c.uid !== treasure.discoveredByUid)
+            {item.contributors
+              .filter((c) => c.uid !== item.discoveredByUid)
               .map((c) => `${c.name} (${c.note})`)
               .join('; ')}
             .
@@ -151,7 +151,7 @@ export function TreasureStoryCard({
         )}
 
         {(() => {
-          const safeSources = sanitizeGroundingSources(treasure.groundingSources, 10);
+          const safeSources = sanitizeGroundingSources(item.groundingSources, 10);
           if (safeSources.length === 0) return null;
           return (
             <div style={{ marginBlockStart: '1rem' }}>
@@ -169,7 +169,7 @@ export function TreasureStoryCard({
           );
         })()}
 
-        {onRemoveTreasure && (
+        {onRemoveItem && (
           <div className="section-divider" style={{ marginBlockStart: '1.5rem' }}>
             <button
               type="button"
@@ -186,10 +186,10 @@ export function TreasureStoryCard({
         )}
       </article>
 
-      {onRemoveTreasure && (
+      {onRemoveItem && (
         <dialog
           ref={confirmDialogRef}
-          id="remove-treasure-dialog"
+          id="remove-item-dialog"
           className="family-dialog"
           aria-labelledby="remove-dialog-title"
           onCancel={(e) => {
@@ -204,7 +204,7 @@ export function TreasureStoryCard({
             setRemoveError(null);
           }}
         >
-          <h1 id="remove-dialog-title">Remove {treasure.title}?</h1>
+          <h1 id="remove-dialog-title">Remove {item.title}?</h1>
           <p>
             This will permanently remove this item and its pictures from your
             family&apos;s hidden history list.
@@ -220,7 +220,7 @@ export function TreasureStoryCard({
             <form method="dialog">
               <button
                 type="submit"
-                id="btn-keep-treasure"
+                id="btn-keep-item"
                 value="keep"
                 className="btn btn-secondary btn-block"
                 disabled={removing}
@@ -230,7 +230,7 @@ export function TreasureStoryCard({
             </form>
             <button
               type="button"
-              id="btn-confirm-remove-treasure"
+              id="btn-confirm-remove-item"
               className="btn btn-danger btn-block"
               disabled={removing}
               onClick={() => void handleConfirmRemove()}

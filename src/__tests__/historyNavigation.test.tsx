@@ -1,7 +1,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { HouseMembership, TreasureRecord, UserProfile } from '../types/treasure';
+import type { HouseMembership, HistoryItem, UserProfile } from '../types/history';
 
 const mockUser: UserProfile = {
   uid: 'u_test',
@@ -16,14 +16,14 @@ const mockHouse: HouseMembership = {
   joinedAtIso: '2026-12-26T00:00:00Z',
 };
 
-const mockTreasures: TreasureRecord[] = [
+const mockItems: HistoryItem[] = [
   {
     id: 'tr_lamp',
     title: 'Brass Library Lamp',
     eraGuess: '1920s',
     visualSummary: 'Green glass shade on brass base',
     authenticityStatus: 'Likely Authentic Original',
-    coolnessScore: 84,
+    historyScore: 84,
     houseRank: 1,
     heroPhotoUrl: 'https://example.com/lamp.jpg',
     heroPhotoSharpness: 90,
@@ -40,7 +40,7 @@ const mockTreasures: TreasureRecord[] = [
 const mockState = {
   matchedByGps: true,
   allOutside: false,
-  hasFewTreasures: false,
+  hasFewItems: false,
   removeCalls: [] as string[],
 };
 
@@ -52,14 +52,14 @@ vi.mock('../services/houseService', async () => {
     ...actual,
     createFamilyHouse: vi.fn(),
     getUserHouses: vi.fn(async () => [mockHouse]),
-    houseHasFewTreasures: vi.fn(async () => mockState.hasFewTreasures),
+    houseHasFewItems: vi.fn(async () => mockState.hasFewItems),
     joinFamilyHouse: vi.fn(),
-    removeHouseTreasure: vi.fn(async ({ treasureId }: { treasureId: string }) => {
-      mockState.removeCalls.push(treasureId);
+    removeHouseItem: vi.fn(async ({ itemId }: { itemId: string }) => {
+      mockState.removeCalls.push(itemId);
     }),
     requestBrowserCoordinates: vi.fn(async () => ({ lat: 37.77, lng: -122.41 })),
     reserveHouseResearchQuota: vi.fn(),
-    saveOrMergeHouseTreasure: vi.fn(),
+    saveOrMergeHouseItem: vi.fn(),
     resolveStartingHouse: vi.fn(async () => ({
       house: mockHouse,
       matchedByGps: mockState.matchedByGps,
@@ -70,20 +70,20 @@ vi.mock('../services/houseService', async () => {
       cb(mockUser);
       return () => {};
     }),
-    subscribeToHouseTreasures: vi.fn((_houseId: string, cb: (items: TreasureRecord[]) => void) => {
-      cb(mockTreasures);
+    subscribeToHouseItems: vi.fn((_houseId: string, cb: (items: HistoryItem[]) => void) => {
+      cb(mockItems);
       return () => {};
     }),
   };
 });
 
-vi.mock('../components/CameraHuntView', () => ({
-  CameraHuntView: ({
+vi.mock('../components/CameraScanView', () => ({
+  CameraScanView: ({
     onViewLeaderboard,
   }: {
     onViewLeaderboard: () => void;
   }) => (
-    <div data-testid="camera-hunt-mock">
+    <div data-testid="camera-scan-mock">
       <button type="button" id="nav-leaderboard-btn" onClick={onViewLeaderboard}>
         History List
       </button>
@@ -117,7 +117,7 @@ describe('List-first home, <5-item scanner shortcut, and swipe-right back hierar
     (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
     mockState.matchedByGps = true;
     mockState.allOutside = false;
-    mockState.hasFewTreasures = false;
+    mockState.hasFewItems = false;
     mockState.removeCalls = [];
     window.history.replaceState(null, '');
 
@@ -156,14 +156,14 @@ describe('List-first home, <5-item scanner shortcut, and swipe-right back hierar
   }
 
   it('shortcuts straight to Camera inside 150m with <5 items, with History List behind it for swipe-right', async () => {
-    mockState.hasFewTreasures = true;
+    mockState.hasFewItems = true;
     await mountApp();
 
     expect(window.history.state).toMatchObject({
       hhNav: true,
       depth: 1,
-      screen: 'hunt',
-      treasureId: null,
+      screen: 'scan',
+      itemId: null,
     });
     expect(container.querySelector('.spa-view-active')).toBeTruthy();
 
@@ -173,15 +173,15 @@ describe('List-first home, <5-item scanner shortcut, and swipe-right back hierar
       hhNav: true,
       depth: 0,
       screen: 'leaderboard',
-      treasureId: null,
+      itemId: null,
     });
     expect(container.querySelector('#leaderboard-heading')).toBeTruthy();
 
     // Opening Camera from List and tapping "History List" pops cleanly back to depth 0.
     await act(async () => {
-      (container.querySelector('#nav-hunt-btn') as HTMLButtonElement).click();
+      (container.querySelector('#nav-scan-btn') as HTMLButtonElement).click();
     });
-    expect(window.history.state).toMatchObject({ hhNav: true, depth: 1, screen: 'hunt' });
+    expect(window.history.state).toMatchObject({ hhNav: true, depth: 1, screen: 'scan' });
     await waitForPopState(() => {
       (container.querySelector('#nav-leaderboard-btn') as HTMLButtonElement).click();
     });
@@ -189,7 +189,7 @@ describe('List-first home, <5-item scanner shortcut, and swipe-right back hierar
   });
 
   it('opens on History List with 5+ items and always returns to List from Detail or Camera', async () => {
-    mockState.hasFewTreasures = false;
+    mockState.hasFewItems = false;
     await mountApp();
 
     // Home is History List at depth 0.
@@ -197,7 +197,7 @@ describe('List-first home, <5-item scanner shortcut, and swipe-right back hierar
       hhNav: true,
       depth: 0,
       screen: 'leaderboard',
-      treasureId: null,
+      itemId: null,
     });
     expect(container.querySelector('#leaderboard-heading')).toBeTruthy();
 
@@ -209,7 +209,7 @@ describe('List-first home, <5-item scanner shortcut, and swipe-right back hierar
       hhNav: true,
       depth: 1,
       screen: 'leaderboard',
-      treasureId: 'tr_lamp',
+      itemId: 'tr_lamp',
     });
     expect(document.title).toBe('Brass Library Lamp | Hidden History');
 
@@ -218,7 +218,7 @@ describe('List-first home, <5-item scanner shortcut, and swipe-right back hierar
       hhNav: true,
       depth: 0,
       screen: 'leaderboard',
-      treasureId: null,
+      itemId: null,
     });
 
     // List -> Detail -> "Look Around" (replaces Detail with Camera) -> swipe right -> List (not Detail)
@@ -231,8 +231,8 @@ describe('List-first home, <5-item scanner shortcut, and swipe-right back hierar
     expect(window.history.state).toMatchObject({
       hhNav: true,
       depth: 1,
-      screen: 'hunt',
-      treasureId: null,
+      screen: 'scan',
+      itemId: null,
     });
 
     await waitForPopState(() => window.history.back());
@@ -240,7 +240,7 @@ describe('List-first home, <5-item scanner shortcut, and swipe-right back hierar
       hhNav: true,
       depth: 0,
       screen: 'leaderboard',
-      treasureId: null,
+      itemId: null,
     });
     expect(container.querySelector('#leaderboard-heading')).toBeTruthy();
   });
@@ -248,14 +248,14 @@ describe('List-first home, <5-item scanner shortcut, and swipe-right back hierar
   it('opens History List when outside 150m or GPS fails, even if the house has <5 items', async () => {
     mockState.matchedByGps = false;
     mockState.allOutside = true;
-    mockState.hasFewTreasures = true;
+    mockState.hasFewItems = true;
     await mountApp();
 
     expect(window.history.state).toMatchObject({
       hhNav: true,
       depth: 0,
       screen: 'leaderboard',
-      treasureId: null,
+      itemId: null,
     });
     expect(container.querySelector('#leaderboard-heading')).toBeTruthy();
   });

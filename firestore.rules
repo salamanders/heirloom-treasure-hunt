@@ -1,7 +1,7 @@
 rules_version = '2';
 
 // ===============================================================
-// Assumed Data Model — Heirloom Treasure Hunt
+// Assumed Data Model — Hidden History
 // ===============================================================
 //
 // Security Architecture: "Zero-Neighbor-Peeking Vault"
@@ -44,10 +44,10 @@ rules_version = '2';
 //          the houses they already belong to, even after leaving the property.
 // Note: Parent /users/{uid} has no client access (covered by default deny).
 //
-// Collection: /houses/{houseId}/treasures/{treasureId}
-// Document ID: treasureId (opaque server-generated ID)
+// Collection: /houses/{houseId}/items/{itemId}
+// Document ID: itemId (opaque server-generated ID)
 // Access: read (get/list) by signed-in house members only; all writes denied
-//         (all creates/merges go through submitOrMergeTreasure Cloud Function,
+//         (all creates/merges go through submitOrMergeItem Cloud Function,
 //         which enforces active membership AND live <= 150m GPS proximity).
 //
 // ===============================================================
@@ -101,7 +101,7 @@ service cloud.firestore {
       allow list: if false;
 
       // All house mutations go through createHouse / joinHouse /
-      // submitOrMergeTreasure Cloud Functions.
+      // submitOrMergeItem Cloud Functions.
       allow create, update, delete: if false;
 
       // Membership roster for a house.
@@ -118,14 +118,14 @@ service cloud.firestore {
         allow write: if false;
       }
 
-      // Ranked leaderboard and treasure stories for a house.
-      match /treasures/{treasureId} {
-        // Active house members can read and query treasures even after
+      // Ranked leaderboard and history stories for a house.
+      match /items/{itemId} {
+        // Active house members can read and query items even after
         // leaving the house (no collectionGroup match is defined, so
         // cross-house queries are denied).
         allow read: if isSignedIn() && isHouseMember(houseId);
 
-        // All creates/merges go through submitOrMergeTreasure Cloud Function
+        // All creates/merges go through submitOrMergeItem Cloud Function
         // enforcing active membership and live <= 150m GPS proximity.
         allow write: if false;
       }

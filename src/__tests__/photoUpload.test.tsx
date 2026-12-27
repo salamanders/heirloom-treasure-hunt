@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UploadPhotosDialog } from '../components/UploadPhotosDialog';
 import { parsePhotoBucketsResponse } from '../services/aiCascade';
 import { BackgroundResearchQueue } from '../services/backgroundResearch';
-import { filterSharpPhotoSet, mergeTreasurePhotos } from '../services/treasureMerge';
+import { filterSharpPhotoSet, mergeItemPhotos } from '../services/historyMerge';
 
 describe('Photo upload bucketing, hero selection, and multi-item research', () => {
   let container: HTMLDivElement;
@@ -49,7 +49,7 @@ describe('Photo upload bucketing, hero selection, and multi-item research', () =
           {
             workingTitle: 'Silver Teapot',
             visualSummary: 'Victorian repousse teapot',
-            matchedExistingTreasureId: 'unknown_id',
+            matchedExistingItemId: 'unknown_id',
             photoIndices: [0, 1, 2],
             detailPhotoIndices: [1],
             heroPhotoIndex: 1, // Model mistakenly pointed hero at detail shot 1 -> should pick non-detail 0
@@ -57,7 +57,7 @@ describe('Photo upload bucketing, hero selection, and multi-item research', () =
           {
             workingTitle: 'Carved Mantel Clock',
             visualSummary: 'Oak mantel clock',
-            matchedExistingTreasureId: 'tr_clock_1',
+            matchedExistingItemId: 'tr_clock_1',
             photoIndices: [2, 3], // Index 2 duplicated -> deduplicated to [3]
             detailPhotoIndices: [],
             heroPhotoIndex: 3,
@@ -73,7 +73,7 @@ describe('Photo upload bucketing, hero selection, and multi-item research', () =
     expect(buckets[0]).toEqual({
       workingTitle: 'Silver Teapot',
       visualSummary: 'Victorian repousse teapot',
-      matchedExistingTreasureId: null,
+      matchedExistingItemId: null,
       photoIndices: [0, 1, 2],
       detailPhotoIndices: [1],
       heroPhotoIndex: 0,
@@ -81,7 +81,7 @@ describe('Photo upload bucketing, hero selection, and multi-item research', () =
     expect(buckets[1]).toEqual({
       workingTitle: 'Carved Mantel Clock',
       visualSummary: 'Oak mantel clock',
-      matchedExistingTreasureId: 'tr_clock_1',
+      matchedExistingItemId: 'tr_clock_1',
       photoIndices: [3],
       detailPhotoIndices: [],
       heroPhotoIndex: 3,
@@ -89,7 +89,7 @@ describe('Photo upload bucketing, hero selection, and multi-item research', () =
     expect(buckets[2]).toEqual({
       workingTitle: 'Family Keepsake',
       visualSummary: 'Uploaded family photo',
-      matchedExistingTreasureId: null,
+      matchedExistingItemId: null,
       photoIndices: [4],
       detailPhotoIndices: [],
       heroPhotoIndex: 4,
@@ -118,7 +118,7 @@ describe('Photo upload bucketing, hero selection, and multi-item research', () =
     expect(cappedUpload.kept).toHaveLength(6);
     expect(cappedUpload.dropped).toHaveLength(2);
 
-    const mergedUpload = mergeTreasurePhotos(
+    const mergedUpload = mergeItemPhotos(
       { url: 'existing-hero.jpg', sharpness: 80, isDetail: false },
       [],
       [{ url: 'uploaded-smooth-angle.jpg', sharpness: 31, isDetail: false }],
@@ -150,7 +150,7 @@ describe('Photo upload bucketing, hero selection, and multi-item research', () =
             role: 'creator',
             joinedAtIso: '2026-12-25T00:00:00Z',
           }}
-          existingTreasures={[]}
+          existingItems={[]}
           researchQueue={queue}
           onPickDifferentPhotos={() => {}}
           onViewLeaderboard={() => {}}
@@ -186,7 +186,7 @@ describe('Photo upload bucketing, hero selection, and multi-item research', () =
       {
         workingTitle: 'Silver Teapot',
         visualSummary: 'Repousse silver teapot',
-        matchedExistingTreasureId: null,
+        matchedExistingItemId: null,
         photoIndices: [0, 1],
         detailPhotoIndices: [1],
         heroPhotoIndex: 0,
@@ -194,7 +194,7 @@ describe('Photo upload bucketing, hero selection, and multi-item research', () =
       {
         workingTitle: 'Slag Glass Lamp',
         visualSummary: 'Table lamp with glass panels',
-        matchedExistingTreasureId: null,
+        matchedExistingItemId: null,
         photoIndices: [2, 3],
         detailPhotoIndices: [],
         heroPhotoIndex: 3,
@@ -222,7 +222,7 @@ describe('Photo upload bucketing, hero selection, and multi-item research', () =
         ageAndAuthenticityScore: 35,
         conversationSparkScore: 25,
         historicalStoryScore: 16,
-        coolnessScore: 76,
+        historyScore: 76,
         historicalStory: 'Historical facts.',
         groundingSources: [],
         bestHeroPhotoIndex: photoDataUrls.length > 1 ? 0 : 0,
@@ -239,9 +239,9 @@ describe('Photo upload bucketing, hero selection, and multi-item research', () =
           })),
         });
         return {
-          treasureId: `tr_${research.title}`,
+          itemId: `tr_${research.title}`,
           title: research.title,
-          coolnessScore: research.coolnessScore,
+          historyScore: research.historyScore,
           merged: false,
           skippedDeleted: false,
           uploadedUrlByDataUrl: {},
@@ -262,7 +262,7 @@ describe('Photo upload bucketing, hero selection, and multi-item research', () =
             role: 'creator',
             joinedAtIso: '2026-12-25T00:00:00Z',
           }}
-          existingTreasures={[]}
+          existingItems={[]}
           researchQueue={queue}
           onPickDifferentPhotos={() => {}}
           onViewLeaderboard={() => {}}
@@ -328,15 +328,15 @@ describe('Photo upload bucketing, hero selection, and multi-item research', () =
             ageAndAuthenticityScore: 36,
             conversationSparkScore: 24,
             historicalStoryScore: 15,
-            coolnessScore: 75,
+            historyScore: 75,
             historicalStory: 'Story.',
             groundingSources: [],
           };
         },
         saveFn: async ({ research }) => ({
-          treasureId: 'tr_cradle_1',
+          itemId: 'tr_cradle_1',
           title: research.title,
-          coolnessScore: research.coolnessScore,
+          historyScore: research.historyScore,
           merged: false,
           skippedDeleted: false,
           uploadedUrlByDataUrl: {},
@@ -356,7 +356,7 @@ describe('Photo upload bucketing, hero selection, and multi-item research', () =
               role: 'creator',
               joinedAtIso: '2026-12-25T00:00:00Z',
             }}
-            existingTreasures={[]}
+            existingItems={[]}
             researchQueue={queue}
             onPickDifferentPhotos={() => {}}
             onViewLeaderboard={() => {}}
@@ -373,7 +373,7 @@ describe('Photo upload bucketing, hero selection, and multi-item research', () =
                 {
                   workingTitle: 'Wooden Rocking Cradle',
                   visualSummary: 'Carved wooden cradle',
-                  matchedExistingTreasureId: null,
+                  matchedExistingItemId: null,
                   photoIndices: [0],
                   detailPhotoIndices: [],
                   heroPhotoIndex: 0,

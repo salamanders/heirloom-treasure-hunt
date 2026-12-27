@@ -6,11 +6,11 @@ import type {
   CompletedFindSummary,
   FloatingWorldTag,
   HouseMembership,
-  HuntStage,
+  ScanStage,
   ScoutCandidate,
-  TreasureRecord,
+  HistoryItem,
   UserProfile,
-} from '../types/treasure';
+} from '../types/history';
 import {
   RestingPhoneDetector,
   RollingSharpFrameBuffer,
@@ -65,10 +65,10 @@ interface ActiveFocusSession {
   lastUpdatedAtMs: number;
 }
 
-interface UseTreasureScannerOptions {
+interface UseHistoryScannerOptions {
   user: UserProfile;
   house: HouseMembership;
-  treasures: TreasureRecord[];
+  items: HistoryItem[];
   researchQueue: BackgroundResearchQueue;
   latestCompletedFind: CompletedFindSummary | null;
   isActive: boolean;
@@ -85,17 +85,17 @@ interface UseTreasureScannerOptions {
  *   links the underside or closer view automatically via multimodal Gemini comparison.
  * - Pulling back wide or aiming at a new item glides straight back to Exploring with zero trap modes.
  */
-export function useTreasureScanner({
+export function useHistoryScanner({
   user,
   house,
-  treasures,
+  items,
   researchQueue,
   latestCompletedFind,
   isActive,
   videoRef,
   canvasRef,
   onClearBackgroundError,
-}: UseTreasureScannerOptions) {
+}: UseHistoryScannerOptions) {
   const frameCapture = useFrameCapture(videoRef);
   const frameCaptureRef = useRef(frameCapture);
   frameCaptureRef.current = frameCapture;
@@ -104,8 +104,8 @@ export function useTreasureScanner({
   userRef.current = user;
   const houseRef = useRef(house);
   houseRef.current = house;
-  const treasuresRef = useRef(treasures);
-  treasuresRef.current = treasures;
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
   const queueRef = useRef(researchQueue);
   queueRef.current = researchQueue;
   const latestCompletedFindRef = useRef(latestCompletedFind);
@@ -143,8 +143,8 @@ export function useTreasureScanner({
   const latestAccelDeltaRef = useRef<number>(0);
   const flowTokenRef = useRef<number>(0);
 
-  const [stage, setStage] = useState<HuntStage>('scouting');
-  const stageRef = useRef<HuntStage>('scouting');
+  const [stage, setStage] = useState<ScanStage>('scouting');
+  const stageRef = useRef<ScanStage>('scouting');
   stageRef.current = stage;
   const [guidanceHeading, setGuidanceHeading] = useState(INITIAL_GUIDE_HEADING);
   const [guidanceText, setGuidanceText] = useState(INITIAL_GUIDE_TEXT);
@@ -226,14 +226,14 @@ export function useTreasureScanner({
     clearLiveBoxesOnly();
   }, [clearLiveBoxesOnly, releaseActiveFocus]);
 
-  const resolveSavedTreasureForId = useCallback(
-    (id: string | null | undefined): TreasureRecord | null => {
+  const resolveSavedItemForId = useCallback(
+    (id: string | null | undefined): HistoryItem | null => {
       if (!id) return null;
-      const direct = treasuresRef.current.find((t) => t.id === id);
+      const direct = itemsRef.current.find((t) => t.id === id);
       if (direct) return direct;
-      const mappedId = queueRef.current.getSavedTreasureId(id);
+      const mappedId = queueRef.current.getSavedItemId(id);
       if (!mappedId) return null;
-      return treasuresRef.current.find((t) => t.id === mappedId) ?? null;
+      return itemsRef.current.find((t) => t.id === mappedId) ?? null;
     },
     []
   );
@@ -244,7 +244,7 @@ export function useTreasureScanner({
       box: BoundingBox2D,
       focus: ActiveFocusSession | null
     ): { tag: FloatingWorldTag; overlay: OverlayBox } => {
-      const matchedId = candidate.matchedExistingTreasureId ?? null;
+      const matchedId = candidate.matchedExistingItemId ?? null;
       const matchesActiveFocus =
         Boolean(focus) &&
         (candidate.id === focus!.candidate.id ||
@@ -258,7 +258,7 @@ export function useTreasureScanner({
         Boolean(focus?.jobId && queueRef.current.isActivelyRunningJobId(focus.jobId));
 
       if (!isFocusStillRunning) {
-        const saved = resolveSavedTreasureForId(lookupId);
+        const saved = resolveSavedItemForId(lookupId);
         if (saved) {
           const rankedTitle = saved.houseRank ? `#${saved.houseRank} ${saved.title}` : saved.title;
           return {
@@ -282,7 +282,7 @@ export function useTreasureScanner({
         }
 
         const recentDone = latestCompletedFindRef.current;
-        const mappedSavedId = queueRef.current.getSavedTreasureId(lookupId);
+        const mappedSavedId = queueRef.current.getSavedItemId(lookupId);
         if (
           recentDone &&
           !deletedSavedIdsRef.current.has(recentDone.id) &&
@@ -371,13 +371,13 @@ export function useTreasureScanner({
         },
       };
     },
-    [resolveSavedTreasureForId]
+    [resolveSavedItemForId]
   );
 
-  // Live-bloom any visible floating tags when background research finishes saving a treasure,
-  // and cleanly downgrade tags if a saved treasure was deleted from the house list.
+  // Live-bloom any visible floating tags when background research finishes saving an item,
+  // and cleanly downgrade tags if a saved item was deleted from the house list.
   useEffect(() => {
-    const currentSavedIds = new Set(treasures.map((t) => t.id));
+    const currentSavedIds = new Set(items.map((t) => t.id));
     for (const id of currentSavedIds) {
       deletedSavedIdsRef.current.delete(id);
     }
@@ -392,7 +392,7 @@ export function useTreasureScanner({
         const focusJobId = focus?.jobId ?? null;
         const focusSavedId =
           focus?.matchedSavedId ??
-          (focusJobId ? queueRef.current.getSavedTreasureId(focusJobId) : null);
+          (focusJobId ? queueRef.current.getSavedItemId(focusJobId) : null);
         if (focus && (focus.matchedSavedId === prevId || focusSavedId === prevId)) {
           if (focusJobId) {
             deletedAliases.add(focusJobId);
@@ -401,13 +401,13 @@ export function useTreasureScanner({
         }
 
         for (const tag of floatingTagsRef.current) {
-          const cid = tag.candidate?.matchedExistingTreasureId;
-          if (cid && queueRef.current.getSavedTreasureId(cid) === prevId) {
+          const cid = tag.candidate?.matchedExistingItemId;
+          if (cid && queueRef.current.getSavedItemId(cid) === prevId) {
             deletedAliases.add(cid);
           }
         }
 
-        queueRef.current.forgetTreasure(prevId);
+        queueRef.current.forgetItem(prevId);
       }
     }
     seenSavedIdsRef.current = currentSavedIds;
@@ -416,9 +416,9 @@ export function useTreasureScanner({
     let changed = false;
     const nextTags = floatingTagsRef.current.map((tag) => {
       if (!tag.candidate) return tag;
-      const candMatchedId = tag.candidate.matchedExistingTreasureId;
+      const candMatchedId = tag.candidate.matchedExistingItemId;
       const mappedCandId = candMatchedId
-        ? queueRef.current.getSavedTreasureId(candMatchedId)
+        ? queueRef.current.getSavedItemId(candMatchedId)
         : null;
       const wasDeleted = Boolean(
         candMatchedId &&
@@ -427,7 +427,7 @@ export function useTreasureScanner({
             (mappedCandId && deletedSavedIdsRef.current.has(mappedCandId)))
       );
       const effectiveCandidate = wasDeleted
-        ? { ...tag.candidate, matchedExistingTreasureId: undefined }
+        ? { ...tag.candidate, matchedExistingItemId: undefined }
         : tag.candidate;
       const { tag: refreshed } = describeCandidateWorldTag(
         effectiveCandidate,
@@ -439,7 +439,7 @@ export function useTreasureScanner({
         refreshed.status !== tag.status ||
         refreshed.sublabel !== tag.sublabel ||
         refreshed.label !== tag.label ||
-        refreshed.coolnessScore !== tag.coolnessScore ||
+        refreshed.historyScore !== tag.historyScore ||
         refreshed.houseRank !== tag.houseRank
       ) {
         changed = true;
@@ -450,7 +450,7 @@ export function useTreasureScanner({
     if (changed) {
       setFloatingTags(nextTags);
     }
-  }, [describeCandidateWorldTag, latestCompletedFind, releaseActiveFocus, treasures]);
+  }, [describeCandidateWorldTag, latestCompletedFind, releaseActiveFocus, items]);
 
   const handlePageHiddenReset = useCallback(() => {
     burstBufferRef.current.clear();
@@ -597,7 +597,7 @@ export function useTreasureScanner({
     const matchesCurrentFocus = Boolean(
       focus &&
         (focus.matchedSavedId === latestCompletedFind.id ||
-          queueRef.current.getSavedTreasureId(focus.jobId) === latestCompletedFind.id)
+          queueRef.current.getSavedItemId(focus.jobId) === latestCompletedFind.id)
     );
     const otherFocusStillRunning = Boolean(
       focus &&
@@ -699,8 +699,8 @@ export function useTreasureScanner({
           const normLabel = rawCand.label.trim().toLowerCase();
           const matchedPrev = prevTags.find((pt) => {
             if (usedPrevIds.has(pt.id)) return false;
-            const prevMatchedId = pt.candidate?.matchedExistingTreasureId ?? null;
-            const currMatchedId = rawCand.matchedExistingTreasureId ?? null;
+            const prevMatchedId = pt.candidate?.matchedExistingItemId ?? null;
+            const currMatchedId = rawCand.matchedExistingItemId ?? null;
             if (prevMatchedId && currMatchedId && prevMatchedId === currMatchedId) {
               return true;
             }
@@ -784,7 +784,7 @@ export function useTreasureScanner({
       const now = Date.now();
       const existingFocus = activeFocusRef.current;
       if (existingFocus) {
-        const incomingMatchedId = candidate.matchedExistingTreasureId ?? null;
+        const incomingMatchedId = candidate.matchedExistingItemId ?? null;
         const sameLabelAndSpot =
           candidate.label.trim().toLowerCase() ===
             existingFocus.candidate.label.trim().toLowerCase() &&
@@ -874,9 +874,9 @@ export function useTreasureScanner({
             ? computeScenePerceptualHash(extractSmallGrayscale(baselineCanvas))
             : '';
 
-      const matchedId = candidate.matchedExistingTreasureId ?? null;
+      const matchedId = candidate.matchedExistingItemId ?? null;
       const isAlreadyInFlight = queueRef.current.isInFlightJobId(matchedId);
-      const existingSaved = resolveSavedTreasureForId(matchedId);
+      const existingSaved = resolveSavedItemForId(matchedId);
 
       let jobId: string | null = null;
       let matchedSavedId: string | null = null;
@@ -898,7 +898,7 @@ export function useTreasureScanner({
             workingTitle: existingSaved.title,
             visualSummary: candidate.visualSummary || existingSaved.visualSummary,
             preliminarySummary: candidate.preliminarySummary || existingSaved.visualSummary,
-            matchedExistingTreasureId: existingSaved.id,
+            matchedExistingItemId: existingSaved.id,
             initialPhoto: { dataUrl: photoUrl, sharpness: photoSharpness, isDetail: false },
             photoOnly: true,
           });
@@ -923,7 +923,7 @@ export function useTreasureScanner({
           visualSummary: candidate.visualSummary || candidate.label,
           preliminarySummary:
             candidate.preliminarySummary || candidate.visualSummary || candidate.label,
-          matchedExistingTreasureId: null,
+          matchedExistingItemId: null,
           initialPhoto: { dataUrl: photoUrl, sharpness: photoSharpness, isDetail: false },
           needsCloserLook: Boolean(candidate.needsCloserLook),
         });
@@ -957,7 +957,7 @@ export function useTreasureScanner({
 
       const syncedCandidate: ScoutCandidate = {
         ...focusSession.candidate,
-        matchedExistingTreasureId: jobId ?? matchedSavedId ?? candidate.matchedExistingTreasureId,
+        matchedExistingItemId: jobId ?? matchedSavedId ?? candidate.matchedExistingItemId,
       };
       pinSteadyCandidates(
         [syncedCandidate, ...siblingCandidates],
@@ -975,7 +975,7 @@ export function useTreasureScanner({
       setGuidanceHeading(heading);
       setGuidanceText(text);
     },
-    [clearScoutSceneMemory, pinSteadyCandidates, releaseActiveFocus, resolveSavedTreasureForId]
+    [clearScoutSceneMemory, pinSteadyCandidates, releaseActiveFocus, resolveSavedItemForId]
   );
 
   const appendFollowUpPhotoToActiveFocus = useCallback(
@@ -1019,7 +1019,7 @@ export function useTreasureScanner({
         queueRef.current.attachCloseUpPhoto(focus.jobId, followUpPhoto);
       } else {
         const targetId =
-          focus.matchedSavedId ?? queueRef.current.getSavedTreasureId(focus.jobId);
+          focus.matchedSavedId ?? queueRef.current.getSavedItemId(focus.jobId);
         focus.jobId = queueRef.current.enqueue({
           user: userRef.current,
           house: houseRef.current,
@@ -1029,7 +1029,7 @@ export function useTreasureScanner({
             focus.candidate.preliminarySummary ||
             focus.candidate.visualSummary ||
             focus.candidate.label,
-          matchedExistingTreasureId: targetId,
+          matchedExistingItemId: targetId,
           initialPhoto: followUpPhoto,
         });
       }
@@ -1061,12 +1061,12 @@ export function useTreasureScanner({
         ? {
             ...params.trackedItems[0],
             label: focus.candidate.label,
-            matchedExistingTreasureId: focus.jobId ?? focus.matchedSavedId,
+            matchedExistingItemId: focus.jobId ?? focus.matchedSavedId,
           }
         : {
             ...focus.candidate,
             box2d: [140, 140, 860, 860],
-            matchedExistingTreasureId: focus.jobId ?? focus.matchedSavedId,
+            matchedExistingItemId: focus.jobId ?? focus.matchedSavedId,
           };
 
       pinSteadyCandidates([primaryBoxCandidate], params.refGray64, false, null, true);
@@ -1129,7 +1129,7 @@ export function useTreasureScanner({
       try {
         const result = await scoutRoomWithGemini(
           params.scoutFrameUrl,
-          treasuresRef.current,
+          itemsRef.current,
           queueRef.current.getInFlightCatalog(),
           activeFocusContext
         );
@@ -1227,7 +1227,7 @@ export function useTreasureScanner({
           relation !== 'switched_to_new_item' &&
           relation !== 'pulled_back_exploring'
             ? withCrops.map((c) => {
-                if (c.matchedExistingTreasureId) return c;
+                if (c.matchedExistingItemId) return c;
                 const sameLabel =
                   c.label.trim().toLowerCase() ===
                   liveFocus.candidate.label.trim().toLowerCase();
@@ -1237,7 +1237,7 @@ export function useTreasureScanner({
                     (withCrops.length === 1 || sameLabel || iou >= 0.25)) ||
                   (sameLabel && iou >= 0.30)
                 ) {
-                  return { ...c, matchedExistingTreasureId: focusLinkId };
+                  return { ...c, matchedExistingItemId: focusLinkId };
                 }
                 return c;
               })
@@ -1278,7 +1278,7 @@ export function useTreasureScanner({
         if (liveFocus) {
           const focusLabelNorm = liveFocus.candidate.label.trim().toLowerCase();
           const focusStillInCandidates = decision.candidates.some((c) => {
-            const mId = c.matchedExistingTreasureId ?? null;
+            const mId = c.matchedExistingItemId ?? null;
             return (
               c.id === liveFocus.candidate.id ||
               (Boolean(mId) && (mId === liveFocus.jobId || mId === liveFocus.matchedSavedId)) ||
@@ -1298,11 +1298,11 @@ export function useTreasureScanner({
         if (
           !activeFocusRef.current &&
           decision.candidates.length === 1 &&
-          decision.candidates[0].matchedExistingTreasureId &&
+          decision.candidates[0].matchedExistingItemId &&
           getBoxAreaRatio(decision.candidates[0].box2d) >= 0.30
         ) {
-          const saved = resolveSavedTreasureForId(
-            decision.candidates[0].matchedExistingTreasureId
+          const saved = resolveSavedItemForId(
+            decision.candidates[0].matchedExistingItemId
           );
           if (saved && params.frameSharpness > saved.heroPhotoSharpness + 6) {
             queueRef.current.enqueue({
@@ -1312,7 +1312,7 @@ export function useTreasureScanner({
               visualSummary: decision.candidates[0].visualSummary || saved.visualSummary,
               preliminarySummary:
                 decision.candidates[0].preliminarySummary || saved.visualSummary,
-              matchedExistingTreasureId: saved.id,
+              matchedExistingItemId: saved.id,
               initialPhoto: {
                 dataUrl: params.fullFrameUrl,
                 sharpness: params.frameSharpness,
@@ -1344,7 +1344,7 @@ export function useTreasureScanner({
 
         if (!activeFocusRef.current) {
           const unfoundCount = decision.candidates.filter(
-            (c) => !c.matchedExistingTreasureId
+            (c) => !c.matchedExistingItemId
           ).length;
           setGuidanceHeading(
             decision.mode === 'guide-closer'
@@ -1385,7 +1385,7 @@ export function useTreasureScanner({
       pinSteadyCandidates,
       recoverToScoutingOnError,
       releaseActiveFocus,
-      resolveSavedTreasureForId,
+      resolveSavedItemForId,
     ]
   );
 

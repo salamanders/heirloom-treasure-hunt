@@ -22,11 +22,11 @@ import type {
   Coordinates,
   HistorianResearchResult,
   HouseMembership,
-  TreasureRecord,
+  HistoryItem,
   UserProfile,
-} from '../types/treasure';
+} from '../types/history';
 import { getLiveFirebaseServices } from './firebase';
-import { rankHouseTreasures } from './treasureMerge';
+import { rankHouseItems } from './historyMerge';
 import { logClientError, logClientWarn } from './clientLogger';
 
 function createCodedGeoError(code: string, message: string): Error {
@@ -202,10 +202,10 @@ export async function getUserHouse(user: UserProfile): Promise<HouseMembership |
 const SCANNER_SHORTCUT_MAX_ITEMS = 5;
 
 /**
- * Checks whether a house has fewer than 5 saved treasures so launch can
+ * Checks whether a house has fewer than 5 saved items so launch can
  * shortcut straight to the scanner while the house is still getting started.
  */
-export async function houseHasFewTreasures(
+export async function houseHasFewItems(
   houseId: string,
   threshold: number = SCANNER_SHORTCUT_MAX_ITEMS
 ): Promise<boolean> {
@@ -213,12 +213,12 @@ export async function houseHasFewTreasures(
   if (!services) return false;
   try {
     const snap = await getDocs(
-      query(collection(services.db, 'houses', houseId, 'treasures'), limit(threshold))
+      query(collection(services.db, 'houses', houseId, 'items'), limit(threshold))
     );
     return snap.size < threshold;
   } catch (err) {
     logClientWarn(
-      'houseHasFewTreasures',
+      'houseHasFewItems',
       err instanceof Error ? err.message : String(err),
       { houseId }
     );
@@ -390,7 +390,7 @@ export async function mergeTwoFamilyHouses(params: {
       nickname: string;
       role: 'creator' | 'member';
       sixDigitCode: string;
-      movedTreasures: number;
+      movedItems: number;
     }
   >('mergeFamilyHouses', {
     currentHouseId: params.currentHouseId,
@@ -425,9 +425,9 @@ export async function reserveHouseResearchQuota(houseId: string): Promise<void> 
 /**
  * Subscribes to real-time collaborative leaderboard updates for a family house.
  */
-export function subscribeToHouseTreasures(
+export function subscribeToHouseItems(
   houseId: string,
-  onUpdate: (treasures: TreasureRecord[]) => void
+  onUpdate: (items: HistoryItem[]) => void
 ): () => void {
   const services = getLiveFirebaseServices();
   if (!services) {
@@ -436,8 +436,8 @@ export function subscribeToHouseTreasures(
   }
 
   const q = query(
-    collection(services.db, 'houses', houseId, 'treasures'),
-    orderBy('coolnessScore', 'desc')
+    collection(services.db, 'houses', houseId, 'items'),
+    orderBy('historyScore', 'desc')
   );
   return onSnapshot(q, (snap) => {
     const items = snap.docs.map((d) => {
@@ -448,26 +448,26 @@ export function subscribeToHouseTreasures(
         additionalPhotos: Array.isArray(data.additionalPhotos) ? data.additionalPhotos : [],
         contributors: Array.isArray(data.contributors) ? data.contributors : [],
         groundingSources: Array.isArray(data.groundingSources) ? data.groundingSources : [],
-      } as TreasureRecord;
+      } as HistoryItem;
     });
-    onUpdate(rankHouseTreasures(items));
+    onUpdate(rankHouseItems(items));
   });
 }
 
-export interface SaveTreasureResult {
-  treasureId: string;
+export interface SaveItemResult {
+  itemId: string;
   title: string;
-  coolnessScore: number;
+  historyScore: number;
   merged: boolean;
   skippedDeleted: boolean;
   uploadedUrlByDataUrl: Record<string, string>;
 }
 
-export async function saveOrMergeHouseTreasure(params: {
+export async function saveOrMergeHouseItem(params: {
   user: UserProfile;
   house: HouseMembership;
   coords: Coordinates | null;
-  matchedExistingTreasureId: string | null;
+  matchedExistingItemId: string | null;
   research: HistorianResearchResult;
   photos: Array<{
     dataUrl: string;
@@ -478,7 +478,7 @@ export async function saveOrMergeHouseTreasure(params: {
   }>;
   photoOnly?: boolean;
   fromPhotoUpload?: boolean;
-}): Promise<SaveTreasureResult> {
+}): Promise<SaveItemResult> {
   const services = requireFirebaseServices();
 
   const photoId = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -505,7 +505,7 @@ export async function saveOrMergeHouseTreasure(params: {
     if (!photo.dataUrl) return null;
     const storageRef = ref(
       services.storage,
-      `houses/${params.house.houseId}/treasures/${params.user.uid}/${photoId}_${idx}.jpg`
+      `houses/${params.house.houseId}/items/${params.user.uid}/${photoId}_${idx}.jpg`
     );
     await uploadString(storageRef, photo.dataUrl, 'data_url');
     newlyUploadedRefs.push(storageRef);
@@ -534,25 +534,25 @@ export async function saveOrMergeHouseTreasure(params: {
     );
 
   let serverResult: {
-    treasureId: string;
+    itemId: string;
     merged: boolean;
     promotedSharpPhoto: boolean;
     skippedDeleted?: boolean;
     title?: string;
-    coolnessScore?: number;
+    historyScore?: number;
   };
   try {
     serverResult = await callCloudFunction<
       Record<string, unknown>,
       {
-        treasureId: string;
+        itemId: string;
         merged: boolean;
         promotedSharpPhoto: boolean;
         skippedDeleted?: boolean;
         title?: string;
-        coolnessScore?: number;
+        historyScore?: number;
       }
-    >('submitOrMergeTreasure', {
+    >('submitOrMergeItem', {
       houseId: params.house.houseId,
       ...(params.fromPhotoUpload ? { fromPhotoUpload: true } : {}),
       ...(params.coords
@@ -564,14 +564,14 @@ export async function saveOrMergeHouseTreasure(params: {
               : {}),
           }
         : {}),
-      treasure: {
-        matchedExistingTreasureId: params.matchedExistingTreasureId,
+      item: {
+        matchedExistingItemId: params.matchedExistingItemId,
         ...(params.photoOnly ? { photoOnly: true } : {}),
         title: params.research.title,
         eraGuess: params.research.eraGuess,
         visualSummary: params.research.visualSummary,
         authenticityStatus: params.research.authenticityStatus,
-        coolnessScore: params.research.coolnessScore,
+        historyScore: params.research.historyScore,
         ageAndAuthenticityScore: params.research.ageAndAuthenticityScore,
         conversationSparkScore: params.research.conversationSparkScore,
         historicalStoryScore: params.research.historicalStoryScore,
@@ -586,12 +586,12 @@ export async function saveOrMergeHouseTreasure(params: {
   }
 
   return {
-    treasureId: serverResult.treasureId,
+    itemId: serverResult.itemId,
     title: serverResult.title || params.research.title || 'Family Heirloom',
-    coolnessScore:
-      typeof serverResult.coolnessScore === 'number'
-        ? serverResult.coolnessScore
-        : params.research.coolnessScore,
+    historyScore:
+      typeof serverResult.historyScore === 'number'
+        ? serverResult.historyScore
+        : params.research.historyScore,
     merged: serverResult.merged,
     skippedDeleted: serverResult.skippedDeleted === true,
     uploadedUrlByDataUrl,
@@ -599,18 +599,18 @@ export async function saveOrMergeHouseTreasure(params: {
 }
 
 /**
- * Permanently removes a saved treasure and its Storage photos.
+ * Permanently removes a saved item and its Storage photos.
  * Any verified member of the family house can call this from anywhere.
  */
-export async function removeHouseTreasure(params: {
+export async function removeHouseItem(params: {
   houseId: string;
-  treasureId: string;
+  itemId: string;
 }): Promise<void> {
   await callCloudFunction<
-    { houseId: string; treasureId: string },
-    { deleted: boolean; treasureId: string }
-  >('deleteTreasure', {
+    { houseId: string; itemId: string },
+    { deleted: boolean; itemId: string }
+  >('deleteItem', {
     houseId: params.houseId,
-    treasureId: params.treasureId,
+    itemId: params.itemId,
   });
 }

@@ -1,10 +1,10 @@
 {
   "indexes": [
     {
-      "collectionGroup": "treasures",
+      "collectionGroup": "items",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "coolnessScore", "order": "DESCENDING" },
+        { "fieldPath": "historyScore", "order": "DESCENDING" },
         { "fieldPath": "updatedAt", "order": "DESCENDING" }
       ]
     }

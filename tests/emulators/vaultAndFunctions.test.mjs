@@ -131,8 +131,8 @@ async function createSignedInClient(label, { withAppCheck = true } = {}) {
   };
 }
 
-async function uploadTreasurePhoto(client, houseId, fileName, bytes = TINY_JPEG) {
-  const path = `houses/${houseId}/treasures/${client.uid}/${fileName}`;
+async function uploadItemPhoto(client, houseId, fileName, bytes = TINY_JPEG) {
+  const path = `houses/${houseId}/items/${client.uid}/${fileName}`;
   const ref = storageRef(client.storage, path);
   await uploadBytes(ref, bytes, { contentType: 'image/jpeg' });
   const url = await getDownloadURL(ref);
@@ -389,14 +389,14 @@ describe('Hidden History emulator integration tests', () => {
     assert.equal(getErrorMessage(joinFail), GENERIC_JOIN_DENIED_MSG);
   });
 
-  test('4. submitOrMergeTreasure validates URLs, sanitizes sources, keeps old photos, supports photoOnly, and skips deleted targets', async () => {
+  test('4. submitOrMergeItem validates URLs, sanitizes sources, keeps old photos, supports photoOnly, and skips deleted targets', async () => {
     // Reject cross-house and external URLs.
     await expectCallableError(
-      member.call('submitOrMergeTreasure', {
+      member.call('submitOrMergeItem', {
         houseId,
         lat: HOME_LAT,
         lng: HOME_LNG,
-        treasure: {
+        item: {
           title: 'Bad External Photo',
           photos: [{ url: 'https://evil.example/pic.jpg', sharpness: 80 }],
           ageAndAuthenticityScore: 30,
@@ -408,15 +408,15 @@ describe('Hidden History emulator integration tests', () => {
     );
 
     await expectCallableError(
-      member.call('submitOrMergeTreasure', {
+      member.call('submitOrMergeItem', {
         houseId,
         lat: HOME_LAT,
         lng: HOME_LNG,
-        treasure: {
+        item: {
           title: 'Cross House Photo',
           photos: [
             {
-              url: `https://firebasestorage.googleapis.com/v0/b/${STORAGE_BUCKET}/o/${encodeURIComponent(`houses/other-house/treasures/${member.uid}/stolen.jpg`)}?alt=media`,
+              url: `https://firebasestorage.googleapis.com/v0/b/${STORAGE_BUCKET}/o/${encodeURIComponent(`houses/other-house/items/${member.uid}/stolen.jpg`)}?alt=media`,
               sharpness: 80,
             },
           ],
@@ -429,12 +429,12 @@ describe('Hidden History emulator integration tests', () => {
     );
 
     // Create initial item with one valid photo and mixed grounding sources.
-    const photo1 = await uploadTreasurePhoto(owner, houseId, 'vase-1.jpg');
-    const created = await owner.call('submitOrMergeTreasure', {
+    const photo1 = await uploadItemPhoto(owner, houseId, 'vase-1.jpg');
+    const created = await owner.call('submitOrMergeItem', {
       houseId,
       lat: HOME_LAT,
       lng: HOME_LNG,
-      treasure: {
+      item: {
         title: 'Blue Ceramic Vase',
         eraGuess: '1930s',
         visualSummary: 'Glazed cobalt vase',
@@ -451,24 +451,24 @@ describe('Hidden History emulator integration tests', () => {
         ],
       },
     });
-    const treasureId = created.data.treasureId;
+    const itemId = created.data.itemId;
     assert.equal(created.data.merged, false);
     assert.equal(created.data.skippedDeleted, false);
 
-    const afterCreate = (await getDoc(doc(owner.db, 'houses', houseId, 'treasures', treasureId))).data();
-    assert.equal(afterCreate.coolnessScore, 50);
+    const afterCreate = (await getDoc(doc(owner.db, 'houses', houseId, 'items', itemId))).data();
+    assert.equal(afterCreate.historyScore, 50);
     assert.deepEqual(afterCreate.groundingSources, [
       { title: 'Good Source', url: 'https://example.org/vase' },
     ]);
 
     // Merge sharper incoming photo with higher story/score — old photo must remain in Storage & additionalPhotos.
-    const photo2 = await uploadTreasurePhoto(member, houseId, 'vase-2.jpg');
-    const upgraded = await member.call('submitOrMergeTreasure', {
+    const photo2 = await uploadItemPhoto(member, houseId, 'vase-2.jpg');
+    const upgraded = await member.call('submitOrMergeItem', {
       houseId,
       lat: HOME_LAT,
       lng: HOME_LNG,
-      treasure: {
-        matchedExistingTreasureId: treasureId,
+      item: {
+        matchedExistingItemId: itemId,
         title: 'McCoy Cobalt Vase',
         eraGuess: '1935',
         visualSummary: 'Signed McCoy pottery vase',
@@ -483,26 +483,26 @@ describe('Hidden History emulator integration tests', () => {
     assert.equal(upgraded.data.merged, true);
     assert.equal(upgraded.data.promotedSharpPhoto, true);
     assert.equal(upgraded.data.title, 'McCoy Cobalt Vase');
-    assert.equal(upgraded.data.coolnessScore, 80);
+    assert.equal(upgraded.data.historyScore, 80);
 
-    const afterUpgrade = (await getDoc(doc(owner.db, 'houses', houseId, 'treasures', treasureId))).data();
+    const afterUpgrade = (await getDoc(doc(owner.db, 'houses', houseId, 'items', itemId))).data();
     assert.equal(afterUpgrade.heroPhotoUrl, photo2.url);
     assert.equal(afterUpgrade.title, 'McCoy Cobalt Vase');
     assert.equal(afterUpgrade.eraGuess, '1935');
     assert.equal(afterUpgrade.historicalStory, 'Upgraded story after reading the stamp.');
-    assert.equal(afterUpgrade.coolnessScore, 80);
+    assert.equal(afterUpgrade.historyScore, 80);
     assert.ok(afterUpgrade.additionalPhotos.some((p) => p.url === photo1.url));
     const [photo1Exists] = await adminBucket.file(photo1.path).exists();
     assert.equal(photo1Exists, true, 'Older family photo must NOT be deleted from Storage');
 
     // photoOnly merge adds sharper photo without replacing title, story, or score.
-    const photo3 = await uploadTreasurePhoto(member, houseId, 'vase-3.jpg');
-    const photoOnlyRes = await member.call('submitOrMergeTreasure', {
+    const photo3 = await uploadItemPhoto(member, houseId, 'vase-3.jpg');
+    const photoOnlyRes = await member.call('submitOrMergeItem', {
       houseId,
       lat: HOME_LAT,
       lng: HOME_LNG,
-      treasure: {
-        matchedExistingTreasureId: treasureId,
+      item: {
+        matchedExistingItemId: itemId,
         photoOnly: true,
         title: 'Should Be Ignored',
         historicalStory: 'Should be ignored.',
@@ -514,24 +514,24 @@ describe('Hidden History emulator integration tests', () => {
     });
     assert.equal(photoOnlyRes.data.merged, true);
     assert.equal(photoOnlyRes.data.title, 'McCoy Cobalt Vase');
-    assert.equal(photoOnlyRes.data.coolnessScore, 80);
+    assert.equal(photoOnlyRes.data.historyScore, 80);
 
-    const afterPhotoOnly = (await getDoc(doc(owner.db, 'houses', houseId, 'treasures', treasureId))).data();
+    const afterPhotoOnly = (await getDoc(doc(owner.db, 'houses', houseId, 'items', itemId))).data();
     assert.equal(afterPhotoOnly.heroPhotoUrl, photo3.url);
     assert.equal(afterPhotoOnly.title, 'McCoy Cobalt Vase');
     assert.equal(afterPhotoOnly.historicalStory, 'Upgraded story after reading the stamp.');
-    assert.equal(afterPhotoOnly.coolnessScore, 80);
+    assert.equal(afterPhotoOnly.historyScore, 80);
     assert.ok(afterPhotoOnly.additionalPhotos.some((p) => p.url === photo1.url));
     assert.ok(afterPhotoOnly.additionalPhotos.some((p) => p.url === photo2.url));
 
-    // Merging into a deleted matchedExistingTreasureId skips recreate and deletes orphaned incoming upload.
-    const orphanPhoto = await uploadTreasurePhoto(member, houseId, 'orphan-after-delete.jpg');
-    const skipped = await member.call('submitOrMergeTreasure', {
+    // Merging into a deleted matchedExistingItemId skips recreate and deletes orphaned incoming upload.
+    const orphanPhoto = await uploadItemPhoto(member, houseId, 'orphan-after-delete.jpg');
+    const skipped = await member.call('submitOrMergeItem', {
       houseId,
       lat: HOME_LAT,
       lng: HOME_LNG,
-      treasure: {
-        matchedExistingTreasureId: 'non-existent-deleted-id',
+      item: {
+        matchedExistingItemId: 'non-existent-deleted-id',
         title: 'Ghost Item',
         ageAndAuthenticityScore: 25,
         conversationSparkScore: 20,
@@ -545,7 +545,7 @@ describe('Hidden History emulator integration tests', () => {
     const ghostDoc = await adminDb
       .collection('houses')
       .doc(houseId)
-      .collection('treasures')
+      .collection('items')
       .doc('non-existent-deleted-id')
       .get();
     assert.equal(ghostDoc.exists, false);
@@ -583,15 +583,15 @@ describe('Hidden History emulator integration tests', () => {
     );
   });
 
-  test('6. deleteTreasure removes document, deletes Storage photos, and decrements treasureCount', async () => {
-    const delPhoto1 = await uploadTreasurePhoto(owner, houseId, 'delete-me-1.jpg');
-    const delPhoto2 = await uploadTreasurePhoto(member, houseId, 'delete-me-2.jpg');
+  test('6. deleteItem removes document, deletes Storage photos, and decrements itemCount', async () => {
+    const delPhoto1 = await uploadItemPhoto(owner, houseId, 'delete-me-1.jpg');
+    const delPhoto2 = await uploadItemPhoto(member, houseId, 'delete-me-2.jpg');
 
-    const created = await owner.call('submitOrMergeTreasure', {
+    const created = await owner.call('submitOrMergeItem', {
       houseId,
       lat: HOME_LAT,
       lng: HOME_LNG,
-      treasure: {
+      item: {
         title: 'Temporary Clock',
         ageAndAuthenticityScore: 20,
         conversationSparkScore: 15,
@@ -602,17 +602,17 @@ describe('Hidden History emulator integration tests', () => {
         ],
       },
     });
-    const delId = created.data.treasureId;
+    const delId = created.data.itemId;
 
-    const countBefore = (await adminDb.collection('houses').doc(houseId).get()).data().treasureCount;
+    const countBefore = (await adminDb.collection('houses').doc(houseId).get()).data().itemCount;
 
-    const delRes = await member.call('deleteTreasure', { houseId, treasureId: delId });
+    const delRes = await member.call('deleteItem', { houseId, itemId: delId });
     assert.equal(delRes.data.deleted, true);
 
-    const docAfter = await adminDb.collection('houses').doc(houseId).collection('treasures').doc(delId).get();
+    const docAfter = await adminDb.collection('houses').doc(houseId).collection('items').doc(delId).get();
     assert.equal(docAfter.exists, false);
 
-    const countAfter = (await adminDb.collection('houses').doc(houseId).get()).data().treasureCount;
+    const countAfter = (await adminDb.collection('houses').doc(houseId).get()).data().itemCount;
     assert.equal(countAfter, countBefore - 1);
 
     const [p1Exists] = await adminBucket.file(delPhoto1.path).exists();
@@ -622,18 +622,18 @@ describe('Hidden History emulator integration tests', () => {
   });
 
   test('7. Firestore rules isolate house reads, block all client writes, and lock server-only collections', async () => {
-    // Non-member denied reads on house, members, treasures.
+    // Non-member denied reads on house, members, items.
     await expectRuleDenied(getDoc(doc(outsider.db, 'houses', houseId)), 'outsider get house');
     await expectRuleDenied(getDocs(collection(outsider.db, 'houses', houseId, 'members')), 'outsider list members');
-    await expectRuleDenied(getDocs(collection(outsider.db, 'houses', houseId, 'treasures')), 'outsider list treasures');
+    await expectRuleDenied(getDocs(collection(outsider.db, 'houses', houseId, 'items')), 'outsider list items');
 
     // Member allowed reads.
     const houseSnap = await getDoc(doc(member.db, 'houses', houseId));
     assert.equal(houseSnap.exists(), true);
     const membersSnap = await getDocs(collection(member.db, 'houses', houseId, 'members'));
     assert.ok(membersSnap.size >= 2);
-    const treasuresSnap = await getDocs(collection(member.db, 'houses', houseId, 'treasures'));
-    assert.ok(treasuresSnap.size >= 1);
+    const itemsSnap = await getDocs(collection(member.db, 'houses', houseId, 'items'));
+    assert.ok(itemsSnap.size >= 1);
 
     // All client writes denied everywhere.
     await expectRuleDenied(setDoc(doc(owner.db, 'houses', houseId), { nickname: 'Hacked' }), 'owner write house');
@@ -642,12 +642,12 @@ describe('Hidden History emulator integration tests', () => {
       'owner write member'
     );
     await expectRuleDenied(
-      setDoc(doc(owner.db, 'houses', houseId, 'treasures', 'client-fake'), { title: 'Fake' }),
-      'owner write treasure'
+      setDoc(doc(owner.db, 'houses', houseId, 'items', 'client-fake'), { title: 'Fake' }),
+      'owner write item'
     );
     await expectRuleDenied(
-      deleteDoc(doc(owner.db, 'houses', houseId, 'treasures', treasuresSnap.docs[0].id)),
-      'owner delete treasure'
+      deleteDoc(doc(owner.db, 'houses', houseId, 'items', itemsSnap.docs[0].id)),
+      'owner delete item'
     );
 
     // /houseSecrets and /rateLimits denied read & write for everyone.
@@ -658,7 +658,7 @@ describe('Hidden History emulator integration tests', () => {
   });
 
   test('8. Storage rules enforce membership, uid-scoped create/delete, no overwrite, and no deleting others', async () => {
-    const ownerPhoto = await uploadTreasurePhoto(owner, houseId, 'rules-check.jpg');
+    const ownerPhoto = await uploadItemPhoto(owner, houseId, 'rules-check.jpg');
 
     // Non-member denied read & create.
     await expectRuleDenied(
@@ -667,7 +667,7 @@ describe('Hidden History emulator integration tests', () => {
     );
     await expectRuleDenied(
       uploadBytes(
-        storageRef(outsider.storage, `houses/${houseId}/treasures/${outsider.uid}/nope.jpg`),
+        storageRef(outsider.storage, `houses/${houseId}/items/${outsider.uid}/nope.jpg`),
         TINY_JPEG,
         { contentType: 'image/jpeg' }
       ),
@@ -680,7 +680,7 @@ describe('Hidden History emulator integration tests', () => {
     // Member cannot create under another member's uid path.
     await expectRuleDenied(
       uploadBytes(
-        storageRef(member.storage, `houses/${houseId}/treasures/${owner.uid}/spoof.jpg`),
+        storageRef(member.storage, `houses/${houseId}/items/${owner.uid}/spoof.jpg`),
         TINY_JPEG,
         { contentType: 'image/jpeg' }
       ),
@@ -703,20 +703,20 @@ describe('Hidden History emulator integration tests', () => {
     await deleteObject(ownerPhoto.ref);
     const [existsAfter] = await adminBucket.file(ownerPhoto.path).exists();
     assert.equal(existsAfter, false);
-    // Test 8 ends above; test 9 verifies AI preferredHero and soft detail photos through submitOrMergeTreasure.
+    // Test 8 ends above; test 9 verifies AI preferredHero and soft detail photos through submitOrMergeItem.
   });
 
-  test('9. submitOrMergeTreasure honors preferredHero on existing/incoming photos and keeps soft detail photos (sharpness >= 25)', async () => {
-    const initialHero = await uploadTreasurePhoto(owner, houseId, 'pref-shot0.jpg');
-    const softPortrait = await uploadTreasurePhoto(owner, houseId, 'pref-shot1.jpg');
-    const softStamp = await uploadTreasurePhoto(owner, houseId, 'pref-stamp.jpg');
-    const busierNew = await uploadTreasurePhoto(owner, houseId, 'pref-shot2.jpg');
+  test('9. submitOrMergeItem honors preferredHero on existing/incoming photos and keeps soft detail photos (sharpness >= 25)', async () => {
+    const initialHero = await uploadItemPhoto(owner, houseId, 'pref-shot0.jpg');
+    const softPortrait = await uploadItemPhoto(owner, houseId, 'pref-shot1.jpg');
+    const softStamp = await uploadItemPhoto(owner, houseId, 'pref-stamp.jpg');
+    const busierNew = await uploadItemPhoto(owner, houseId, 'pref-shot2.jpg');
 
-    const created = await owner.call('submitOrMergeTreasure', {
+    const created = await owner.call('submitOrMergeItem', {
       houseId,
       lat: HOME_LAT,
       lng: HOME_LNG,
-      treasure: {
+      item: {
         title: 'Porcelain Tea Cup',
         eraGuess: '1940s',
         visualSummary: 'White floral teacup',
@@ -732,8 +732,8 @@ describe('Hidden History emulator integration tests', () => {
         ],
       },
     });
-    const cupId = created.data.treasureId;
-    const afterCreate = (await getDoc(doc(owner.db, 'houses', houseId, 'treasures', cupId))).data();
+    const cupId = created.data.itemId;
+    const afterCreate = (await getDoc(doc(owner.db, 'houses', houseId, 'items', cupId))).data();
     assert.equal(afterCreate.heroPhotoUrl, initialHero.url);
     assert.ok(afterCreate.additionalPhotos.some((p) => p.url === softPortrait.url));
     assert.ok(
@@ -742,12 +742,12 @@ describe('Hidden History emulator integration tests', () => {
     );
 
     // AI chooses existing additional softPortrait as preferredHero even though busierNew is sharper (78).
-    const merged = await owner.call('submitOrMergeTreasure', {
+    const merged = await owner.call('submitOrMergeItem', {
       houseId,
       lat: HOME_LAT,
       lng: HOME_LNG,
-      treasure: {
-        matchedExistingTreasureId: cupId,
+      item: {
+        matchedExistingItemId: cupId,
         title: 'Porcelain Tea Cup',
         eraGuess: '1940s',
         visualSummary: 'White floral teacup',
@@ -763,7 +763,7 @@ describe('Hidden History emulator integration tests', () => {
       },
     });
     assert.equal(merged.data.merged, true);
-    const afterMerge = (await getDoc(doc(owner.db, 'houses', houseId, 'treasures', cupId))).data();
+    const afterMerge = (await getDoc(doc(owner.db, 'houses', houseId, 'items', cupId))).data();
     assert.equal(afterMerge.heroPhotoUrl, softPortrait.url);
     assert.ok(afterMerge.additionalPhotos.some((p) => p.url === initialHero.url));
     assert.ok(afterMerge.additionalPhotos.some((p) => p.url === busierNew.url));
@@ -891,7 +891,7 @@ describe('Hidden History emulator integration tests', () => {
     assert.equal(memberCode.data.sixDigitCode, sixDigitCode);
   });
 
-  test('12. mergeFamilyHouses enforces security checks, merges treasures/members, and relocates Storage photos', async () => {
+  test('12. mergeFamilyHouses enforces security checks, merges items/members, and relocates Storage photos', async () => {
     const ownerA = await createSignedInClient('merge-owner-a');
     const memberA = await createSignedInClient('merge-member-a');
     const ownerB = await createSignedInClient('merge-owner-b');
@@ -925,13 +925,13 @@ describe('Hidden History emulator integration tests', () => {
     });
     const distantCode = distantRes.data.sixDigitCode;
 
-    const heroA = await uploadTreasurePhoto(ownerA, houseAId, 'hero-a.jpg');
-    const detailA = await uploadTreasurePhoto(ownerA, houseAId, 'detail-a.jpg');
-    await ownerA.call('submitOrMergeTreasure', {
+    const heroA = await uploadItemPhoto(ownerA, houseAId, 'hero-a.jpg');
+    const detailA = await uploadItemPhoto(ownerA, houseAId, 'detail-a.jpg');
+    await ownerA.call('submitOrMergeItem', {
       houseId: houseAId,
       lat: HOME_LAT,
       lng: HOME_LNG,
-      treasure: {
+      item: {
         title: 'Moved Brass Lantern',
         ageAndAuthenticityScore: 30,
         conversationSparkScore: 20,
@@ -943,26 +943,26 @@ describe('Hidden History emulator integration tests', () => {
       },
     });
 
-    const heroB1 = await uploadTreasurePhoto(ownerB, houseBId, 'hero-b1.jpg');
-    const heroB2 = await uploadTreasurePhoto(ownerB, houseBId, 'hero-b2.jpg');
-    await ownerB.call('submitOrMergeTreasure', {
+    const heroB1 = await uploadItemPhoto(ownerB, houseBId, 'hero-b1.jpg');
+    const heroB2 = await uploadItemPhoto(ownerB, houseBId, 'hero-b2.jpg');
+    await ownerB.call('submitOrMergeItem', {
       houseId: houseBId,
       lat: HOME_LAT,
       lng: HOME_LNG,
-      treasure: {
-        title: 'Target Treasure 1',
+      item: {
+        title: 'Target Item 1',
         ageAndAuthenticityScore: 32,
         conversationSparkScore: 22,
         historicalStoryScore: 16,
         photos: [{ url: heroB1.url, sharpness: 82, isDetail: false }],
       },
     });
-    await ownerB.call('submitOrMergeTreasure', {
+    await ownerB.call('submitOrMergeItem', {
       houseId: houseBId,
       lat: HOME_LAT,
       lng: HOME_LNG,
-      treasure: {
-        title: 'Target Treasure 2',
+      item: {
+        title: 'Target Item 2',
         ageAndAuthenticityScore: 28,
         conversationSparkScore: 18,
         historicalStoryScore: 12,
@@ -1034,7 +1034,7 @@ describe('Hidden History emulator integration tests', () => {
       lng: HOME_LNG,
     });
     assert.equal(merged.data.houseId, houseBId);
-    assert.equal(merged.data.movedTreasures, 1);
+    assert.equal(merged.data.movedItems, 1);
 
     const houseAAfter = await adminDb.collection('houses').doc(houseAId).get();
     const secretAAfter = await adminDb.collection('houseSecrets').doc(houseAId).get();
@@ -1042,7 +1042,7 @@ describe('Hidden History emulator integration tests', () => {
     assert.equal(secretAAfter.exists, false);
 
     const houseBAfter = (await adminDb.collection('houses').doc(houseBId).get()).data();
-    assert.equal(houseBAfter.treasureCount, 3);
+    assert.equal(houseBAfter.itemCount, 3);
     assert.equal(houseBAfter.memberCount, 3);
 
     const ownerAMembership = await adminDb
@@ -1064,15 +1064,15 @@ describe('Hidden History emulator integration tests', () => {
       [houseBId]
     );
 
-    const memberATreasures = await getDocs(collection(memberA.db, 'houses', houseBId, 'treasures'));
-    assert.equal(memberATreasures.size, 3);
+    const memberAItems = await getDocs(collection(memberA.db, 'houses', houseBId, 'items'));
+    assert.equal(memberAItems.size, 3);
 
-    const moved = memberATreasures.docs
+    const moved = memberAItems.docs
       .map((d) => d.data())
       .find((t) => t.title === 'Moved Brass Lantern');
-    assert.ok(moved, 'Moved treasure should exist in target house');
+    assert.ok(moved, 'Moved item should exist in target house');
 
-    const encodedTargetPrefix = encodeURIComponent(`houses/${houseBId}/treasures/`);
+    const encodedTargetPrefix = encodeURIComponent(`houses/${houseBId}/items/`);
     assert.ok(
       moved.heroPhotoUrl.includes(encodedTargetPrefix),
       `Expected heroPhotoUrl to contain ${encodedTargetPrefix}, got ${moved.heroPhotoUrl}`
@@ -1100,7 +1100,7 @@ describe('Hidden History emulator integration tests', () => {
     assert.equal(relocatedFetch.status, 200);
   });
 
-  test('13. submitOrMergeTreasure & deleteTreasure enforce membership, radius, 5-additional cap, and concurrent merge race', async () => {
+  test('13. submitOrMergeItem & deleteItem enforce membership, radius, 5-additional cap, and concurrent merge race', async () => {
     const edgeOwner = await createSignedInClient('edge-owner');
     const edgeMember = await createSignedInClient('edge-member');
     const edgeHouseRes = await edgeOwner.call('createHouse', {
@@ -1116,11 +1116,11 @@ describe('Hidden History emulator integration tests', () => {
     });
 
     await expectCallableError(
-      outsider.call('submitOrMergeTreasure', {
+      outsider.call('submitOrMergeItem', {
         houseId: edgeHouseId,
         lat: HOME_LAT,
         lng: HOME_LNG,
-        treasure: {
+        item: {
           title: 'Outsider Attempt',
           ageAndAuthenticityScore: 20,
           conversationSparkScore: 15,
@@ -1132,11 +1132,11 @@ describe('Hidden History emulator integration tests', () => {
     );
 
     await expectCallableError(
-      edgeMember.call('submitOrMergeTreasure', {
+      edgeMember.call('submitOrMergeItem', {
         houseId: edgeHouseId,
         lat: latOffsetMeters(300),
         lng: HOME_LNG,
-        treasure: {
+        item: {
           title: 'Too Far Attempt',
           ageAndAuthenticityScore: 20,
           conversationSparkScore: 15,
@@ -1150,16 +1150,16 @@ describe('Hidden History emulator integration tests', () => {
     const elevenPhotos = await Promise.all(
       Array.from({ length: 11 }, async (_, i) => {
         const sharpness = 90 - i;
-        const uploaded = await uploadTreasurePhoto(edgeOwner, edgeHouseId, `cap-${sharpness}.jpg`);
+        const uploaded = await uploadItemPhoto(edgeOwner, edgeHouseId, `cap-${sharpness}.jpg`);
         return { ...uploaded, sharpness };
       })
     );
 
-    const cappedRes = await edgeOwner.call('submitOrMergeTreasure', {
+    const cappedRes = await edgeOwner.call('submitOrMergeItem', {
       houseId: edgeHouseId,
       lat: HOME_LAT,
       lng: HOME_LNG,
-      treasure: {
+      item: {
         title: 'Eleven Photo Bowl',
         ageAndAuthenticityScore: 30,
         conversationSparkScore: 20,
@@ -1167,18 +1167,18 @@ describe('Hidden History emulator integration tests', () => {
         photos: elevenPhotos.map((p) => ({ url: p.url, sharpness: p.sharpness })),
       },
     });
-    const cappedId = cappedRes.data.treasureId;
+    const cappedId = cappedRes.data.itemId;
 
     await expectCallableError(
-      outsider.call('deleteTreasure', {
+      outsider.call('deleteItem', {
         houseId: edgeHouseId,
-        treasureId: cappedId,
+        itemId: cappedId,
       }),
       'functions/permission-denied'
     );
 
     const cappedDoc = (
-      await adminDb.collection('houses').doc(edgeHouseId).collection('treasures').doc(cappedId).get()
+      await adminDb.collection('houses').doc(edgeHouseId).collection('items').doc(cappedId).get()
     ).data();
     assert.equal(cappedDoc.heroPhotoUrl, elevenPhotos[0].url);
     assert.equal(cappedDoc.additionalPhotos.length, 5);
@@ -1192,13 +1192,13 @@ describe('Hidden History emulator integration tests', () => {
       assert.equal(exists, false, `Overflow photo sharpness=${dropped.sharpness} should be deleted`);
     }
 
-    // Concurrent merge race on the same treasure.
-    const basePhoto = await uploadTreasurePhoto(edgeOwner, edgeHouseId, 'race-base.jpg');
-    const baseRes = await edgeOwner.call('submitOrMergeTreasure', {
+    // Concurrent merge race on the same item.
+    const basePhoto = await uploadItemPhoto(edgeOwner, edgeHouseId, 'race-base.jpg');
+    const baseRes = await edgeOwner.call('submitOrMergeItem', {
       houseId: edgeHouseId,
       lat: HOME_LAT,
       lng: HOME_LNG,
-      treasure: {
+      item: {
         title: 'Race Pocket Watch',
         ageAndAuthenticityScore: 25,
         conversationSparkScore: 20,
@@ -1206,18 +1206,18 @@ describe('Hidden History emulator integration tests', () => {
         photos: [{ url: basePhoto.url, sharpness: 60, isDetail: false }],
       },
     });
-    const raceId = baseRes.data.treasureId;
+    const raceId = baseRes.data.itemId;
 
-    const pOwner = await uploadTreasurePhoto(edgeOwner, edgeHouseId, 'race-owner-detail.jpg');
-    const pMember = await uploadTreasurePhoto(edgeMember, edgeHouseId, 'race-member-hero.jpg');
+    const pOwner = await uploadItemPhoto(edgeOwner, edgeHouseId, 'race-owner-detail.jpg');
+    const pMember = await uploadItemPhoto(edgeMember, edgeHouseId, 'race-member-hero.jpg');
 
     const [ownerMerge, memberMerge] = await Promise.all([
-      edgeOwner.call('submitOrMergeTreasure', {
+      edgeOwner.call('submitOrMergeItem', {
         houseId: edgeHouseId,
         lat: HOME_LAT,
         lng: HOME_LNG,
-        treasure: {
-          matchedExistingTreasureId: raceId,
+        item: {
+          matchedExistingItemId: raceId,
           title: 'Race Pocket Watch',
           ageAndAuthenticityScore: 30,
           conversationSparkScore: 22,
@@ -1225,12 +1225,12 @@ describe('Hidden History emulator integration tests', () => {
           photos: [{ url: pOwner.url, sharpness: 75, isDetail: true }],
         },
       }),
-      edgeMember.call('submitOrMergeTreasure', {
+      edgeMember.call('submitOrMergeItem', {
         houseId: edgeHouseId,
         lat: HOME_LAT,
         lng: HOME_LNG,
-        treasure: {
-          matchedExistingTreasureId: raceId,
+        item: {
+          matchedExistingItemId: raceId,
           title: 'Race Pocket Watch',
           ageAndAuthenticityScore: 35,
           conversationSparkScore: 25,
@@ -1243,7 +1243,7 @@ describe('Hidden History emulator integration tests', () => {
     assert.equal(memberMerge.data.merged, true);
 
     const raceDoc = (
-      await adminDb.collection('houses').doc(edgeHouseId).collection('treasures').doc(raceId).get()
+      await adminDb.collection('houses').doc(edgeHouseId).collection('items').doc(raceId).get()
     ).data();
     assert.equal(raceDoc.heroPhotoUrl, pMember.url);
     assert.ok(raceDoc.additionalPhotos.some((p) => p.url === basePhoto.url));
@@ -1285,13 +1285,13 @@ describe('Hidden History emulator integration tests', () => {
     assert.deepEqual(res.data, { logged: true, count: 10 });
   });
 
-  test('15. submitOrMergeTreasure(fromPhotoUpload) allows verified member upload and preserves smooth angles while denying outsiders', async () => {
+  test('15. submitOrMergeItem(fromPhotoUpload) allows verified member upload and preserves smooth angles while denying outsiders', async () => {
     // Non-members are strictly denied even with fromPhotoUpload: true!
     await expectCallableError(
-      outsider.call('submitOrMergeTreasure', {
+      outsider.call('submitOrMergeItem', {
         houseId,
         fromPhotoUpload: true,
-        treasure: {
+        item: {
           title: 'Outsider Upload Attempt',
           ageAndAuthenticityScore: 20,
           conversationSparkScore: 15,
@@ -1304,14 +1304,14 @@ describe('Hidden History emulator integration tests', () => {
 
     // Verified member can save uploaded photo cluster without live browser lat/lng,
     // and smooth-surface secondary uploaded angles (sharpness 31 alongside sharpness 86) are preserved.
-    const upHero = await uploadTreasurePhoto(member, houseId, 'upload-hero-clean.jpg');
-    const upBusy = await uploadTreasurePhoto(member, houseId, 'upload-side-busy.jpg');
-    const upSmooth = await uploadTreasurePhoto(member, houseId, 'upload-smooth-back.jpg');
+    const upHero = await uploadItemPhoto(member, houseId, 'upload-hero-clean.jpg');
+    const upBusy = await uploadItemPhoto(member, houseId, 'upload-side-busy.jpg');
+    const upSmooth = await uploadItemPhoto(member, houseId, 'upload-smooth-back.jpg');
 
-    const uploadedSave = await member.call('submitOrMergeTreasure', {
+    const uploadedSave = await member.call('submitOrMergeItem', {
       houseId,
       fromPhotoUpload: true,
-      treasure: {
+      item: {
         title: 'Uploaded Silver Teapot',
         eraGuess: '1910s',
         visualSummary: 'Repousse silver teapot',
@@ -1329,7 +1329,7 @@ describe('Hidden History emulator integration tests', () => {
     });
     assert.equal(uploadedSave.data.merged, false);
     const savedDoc = (
-      await getDoc(doc(member.db, 'houses', houseId, 'treasures', uploadedSave.data.treasureId))
+      await getDoc(doc(member.db, 'houses', houseId, 'items', uploadedSave.data.itemId))
     ).data();
     assert.equal(savedDoc.heroPhotoUrl, upHero.url);
     assert.equal(savedDoc.additionalPhotos.length, 2);

@@ -134,7 +134,7 @@ p, li {
   flex-direction: column;
 }
 
-.app-shell-hunt {
+.app-shell-scan {
   min-block-size: 100dvh;
   display: flex;
   flex-direction: column;
@@ -149,7 +149,7 @@ p, li {
   padding-block: max(0.9rem, env(safe-area-inset-top, 0px)) calc(8.5rem + env(safe-area-inset-bottom, 0px));
 }
 
-.main-content-hunt {
+.main-content-scan {
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
@@ -676,7 +676,7 @@ p, li {
   text-wrap: pretty;
 }
 
-.hunt-padded-sheet {
+.scan-padded-sheet {
   width: 100%;
   max-inline-size: 46rem;
   margin-inline: auto;

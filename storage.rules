@@ -11,15 +11,15 @@ service firebase.storage {
         firestore.exists(/databases/(default)/documents/houses/$(houseId)/members/$(request.auth.uid));
     }
 
-    // Treasure photos are readable strictly by verified members of that house
+    // Item photos are readable strictly by verified members of that house
     // (including after driving home). New uploads are uid-scoped, create-only
     // (no overwriting another member's photo), and deletable only by the uploader
     // for failed-save cleanup.
-    match /houses/{houseId}/treasures/{allPaths=**} {
+    match /houses/{houseId}/items/{allPaths=**} {
       allow read: if isHouseMember(houseId);
     }
 
-    match /houses/{houseId}/treasures/{uploaderUid}/{fileName} {
+    match /houses/{houseId}/items/{uploaderUid}/{fileName} {
       allow create: if isHouseMember(houseId)
         && request.auth.uid == uploaderUid
         && resource == null

@@ -7,16 +7,16 @@ This document records the 25 scope-audit decisions made before connecting a live
 | # | Candidate Extra | Decision | Details |
 |---|---|---|---|
 | 1 | Practice Family House Mode | **Remove** | Deleted the simulator (`practiceSimulator.ts`), demo room pictures, `localStorage` persistence, and practice code hint (`482915`). |
-| 2 | Practice location toggle buttons (`12m` / `240m`) | **Remove** | Removed from both the house join screen and camera hunt screen. Real browser GPS is always used. |
+| 2 | Practice location toggle buttons (`12m` / `240m`) | **Remove** | Removed from both the house join screen and camera scan screen. Real browser GPS is always used. |
 | 3 | QR code invite (`qrcode` package & `?join=` URL) | **Remove** | Uninstalled `qrcode` and `@types/qrcode`; invite dialog shows only the six-digit family code and plain-English instructions. |
 | 4 | "Pause Camera" / "Start Camera Again" button | **Remove** | Removed the manual pause/resume button. |
 | 5 | Picture clarity / sharpness numbers in UI | **Remove** | Sharpness scoring still runs internally to pick the least-blurry photo, but numbers are never shown on screen. |
-| 6 | Score breakdown bars & "Why We Think This" section | **Remove** | Removed the three sub-score bars, weighting explanation blurb, and `authenticityExplanation` display/field. Only the single Coolness Points total is shown. |
+| 6 | Score breakdown bars & "Why We Think This" section | **Remove** | Removed the three sub-score bars, weighting explanation blurb, and `authenticityExplanation` display/field. Only the single internal score total was kept. |
 | 7 | "Historical References" links list | **Keep** | Kept grounding source links on the story card when provided by research. |
 | 8 | Extra story card items (photos, contributor notes) | **Keep** | Kept additional item photos, `"Also checked by:"` credits, and backup photos. |
 | 9 | Welcome page privacy section & long copy | **Remove** | Simplified to the title, one short sentence, and the Google Sign-In button. |
 | 10 | Sign Out button, joined-houses list, multi-house support | **Partial (re-enabled multi-house)** | Sign Out remains removed; multi-house support (up to 10 houses per Google account with GPS auto-open and switching from History List) was later re-enabled by explicit user request for multiple sets of grandparents. |
-| 11 | Leaderboard extras (nav count, contributor count line, duplicate hunt buttons) | **Remove** | Removed item count from the nav label, removed `"N family members helped verify"` from list rows, and removed duplicate `"Look Around for More Hidden History"` buttons. |
+| 11 | Leaderboard extras (nav count, contributor count line, duplicate scan buttons) | **Remove** | Removed item count from the nav label, removed `"N family members helped verify"` from list rows, and removed duplicate `"Look Around for More Hidden History"` buttons. |
 | 12 | Setup helper files (`provision-firebase.sh`, `.firebaserc.example`, `README.md`) | **Keep** | Kept and updated `README.md` to match the streamlined MVP. |
 | 13 | "Look Closely at the X" button in single-item guide mode | **Remove** | Replaced with a bounding box and directional pointer arrow pointing directly at the item overlay (no button press needed). |
 | 14 | "Step Closer" button (practice-only) | **Remove** | Deleted along with all other practice-mode leftovers. |

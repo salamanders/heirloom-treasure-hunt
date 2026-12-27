@@ -5,17 +5,17 @@ import type {
   BoundingBox2D,
   GroundingSource,
   HistorianResearchResult,
-  InFlightTreasureSummary,
+  InFlightItemSummary,
   ScoutResult,
-  TreasureRecord,
+  HistoryItem,
   UploadedPhotoBucket,
-} from '../types/treasure';
+} from '../types/history';
 import { getActiveModelNames, getLiveAiService, getLiveFirebaseServices } from './firebase';
 import {
   MAX_GROUNDING_SOURCES,
   clampScoreBreakdown,
   normalizeAuthenticityStatus,
-} from './treasureMerge';
+} from './historyMerge';
 import { logClientWarn } from './clientLogger';
 
 const SLOW_AI_CALL_MS = 8000;
@@ -217,16 +217,16 @@ const ACTIVE_FOCUS_RELATIONS: readonly ActiveFocusRelation[] = [
  * LIVE SCOUT + CLOSE-UP MIND-READER (gemini-helium with ThinkingLevel.MINIMAL, compact 512px frame)
  * In one fast (~1.2–1.5s) pass:
  * 1. Spots 1–4 promising heirloom items with normalized [ymin, xmin, ymax, xmax] bounding boxes.
- * 2. Matches against already-saved or currently-researching house treasures (with visualSummary) to avoid duplicates
- *    and re-anchor Coolness Points right onto objects in the room.
+ * 2. Matches against already-saved or currently-researching house items (with visualSummary) to avoid duplicates
+ *    and re-anchor rank tags right onto objects in the room.
  * 3. When `activeFocus` is provided, compares the last-captured item's 512px frame against the new frame so
  *    flipping an item upside-down (underside stamp, back label, opened lid, closer detail) automatically links
  *    to that item, while pointing at a new item or pulling back wide glides smoothly back to exploring.
  */
 export async function scoutRoomWithGemini(
   frameDataUrl: string,
-  existingTreasures: TreasureRecord[],
-  inFlightTreasures: InFlightTreasureSummary[] = [],
+  existingItems: HistoryItem[],
+  inFlightItems: InFlightItemSummary[] = [],
   activeFocus?: ActiveFocusContext | null
 ): Promise<ScoutResult> {
   const { ai, models } = await requireAiContext();
@@ -243,7 +243,7 @@ export async function scoutRoomWithGemini(
             label: Schema.string(),
             plainInstruction: Schema.string(),
             visualSummary: Schema.string(),
-            matchedExistingTreasureId: Schema.string({ nullable: true }),
+            matchedExistingItemId: Schema.string({ nullable: true }),
             closerDirection: Schema.enumString({ enum: [...CLOSER_DIRECTIONS] }),
             box2d: Schema.array({ items: Schema.number() }),
             detailBox2d: Schema.array({ items: Schema.number(), nullable: true }),
@@ -254,12 +254,12 @@ export async function scoutRoomWithGemini(
   });
 
   const catalog = [
-    ...inFlightTreasures.map((t) => ({
+    ...inFlightItems.map((t) => ({
       id: t.id,
       title: t.title,
       visualSummary: t.visualSummary.slice(0, 140),
     })),
-    ...existingTreasures.slice(0, 200).map((t) => ({
+    ...existingItems.slice(0, 200).map((t) => ({
       id: t.id,
       title: t.title,
       ...(t.visualSummary ? { visualSummary: t.visualSummary.slice(0, 140) } : {}),
@@ -289,8 +289,8 @@ export async function scoutRoomWithGemini(
     'Do not dismiss carved or old wooden furniture, or small vintage curios tucked in a drawer, as mere background.',
     'Return an empty items list ([]) if the current view is pointed only at someone\'s feet, shoes, bare hands without an heirloom, pets, ordinary wall-to-wall carpeting, plain flooring, ceiling, or modern everyday household clutter — never guess or force an item when no heirloom is there.',
     catalog.length > 0
-      ? `Known items in this house: ${JSON.stringify(catalog)}. If a spotted item in the current view is the exact same physical object as a known item (including an underside or close-up of that known item), set matchedExistingTreasureId to its exact id; otherwise set matchedExistingTreasureId to null.`
-      : 'Set matchedExistingTreasureId to null.',
+      ? `Known items in this house: ${JSON.stringify(catalog)}. If a spotted item in the current view is the exact same physical object as a known item (including an underside or close-up of that known item), set matchedExistingItemId to its exact id; otherwise set matchedExistingItemId to null.`
+      : 'Set matchedExistingItemId to null.',
     'For each item return: label (short specific name), box2d ([ymin, xmin, ymax, xmax] 0..1000 in the CURRENT LIVE CAMERA VIEW), plainInstruction (short calm step-closer direction if distant), and visualSummary (one brief factual sentence).',
     'Pick closerDirection from the enum: use "none" if this view already shows everything needed, or pick the single best follow-up angle/spot (such as underside, back, dial_or_face, lower_right, handle_or_stem, avoid_glare, joinery_or_hardware, etc.) that would help confirm maker or age. Set detailBox2d ([ymin, xmin, ymax, xmax] 0..1000) ONLY when closerDirection points to a detail area currently visible; otherwise null.',
   ];
@@ -375,7 +375,7 @@ export function parseScoutResponse(
       label?: string;
       plainInstruction?: string;
       visualSummary?: string;
-      matchedExistingTreasureId?: string | null;
+      matchedExistingItemId?: string | null;
       closerDirection?: string;
       box2d?: unknown;
       detailBox2d?: unknown;
@@ -407,10 +407,10 @@ export function parseScoutResponse(
     }
 
     const rawMatch =
-      typeof item.matchedExistingTreasureId === 'string'
-        ? item.matchedExistingTreasureId.trim()
+      typeof item.matchedExistingItemId === 'string'
+        ? item.matchedExistingItemId.trim()
         : '';
-    const matchedExistingTreasureId =
+    const matchedExistingItemId =
       rawMatch && rawMatch !== 'null' && validKnownIds.has(rawMatch) ? rawMatch : null;
     const label =
       typeof item.label === 'string' && item.label.trim().length > 0
@@ -437,7 +437,7 @@ export function parseScoutResponse(
       interestReason: visualSummary,
       visualSummary,
       preliminarySummary: visualSummary,
-      matchedExistingTreasureId,
+      matchedExistingItemId,
       needsCloserLook,
       closerHint,
       box2d,
@@ -529,7 +529,7 @@ export function parseHistorianResponse(
 }
 
 /**
- * STAGE 3 — Historical Researcher, Hero Picker & Coolness Scorer (gemini-4-neon + Google Search Grounding)
+ * STAGE 3 — Historical Researcher, Hero Picker & History Scorer (gemini-4-neon + Google Search Grounding)
  * Researches verifiable historical facts, materials, maker clues, and authenticity details using the cluster
  * of sharp captured pictures, and picks the clearest full-item portrait as `bestHeroPhotoIndex` in the same call.
  * Scoring priority: 1. Age & Authenticity (0–45), 2. Conversation Spark (0–35), 3. Historical Story (0–20).
@@ -654,7 +654,7 @@ export function parsePhotoBucketsResponse(
     groups?: Array<{
       workingTitle?: unknown;
       visualSummary?: unknown;
-      matchedExistingTreasureId?: unknown;
+      matchedExistingItemId?: unknown;
       photoIndices?: unknown;
       detailPhotoIndices?: unknown;
       heroPhotoIndex?: unknown;
@@ -701,10 +701,10 @@ export function parsePhotoBucketsResponse(
     detailSet.delete(heroPhotoIndex);
 
     const rawMatch =
-      typeof rawGroup.matchedExistingTreasureId === 'string'
-        ? rawGroup.matchedExistingTreasureId.trim()
+      typeof rawGroup.matchedExistingItemId === 'string'
+        ? rawGroup.matchedExistingItemId.trim()
         : '';
-    const matchedExistingTreasureId =
+    const matchedExistingItemId =
       rawMatch && rawMatch !== 'null' && validKnownIds.has(rawMatch) ? rawMatch : null;
 
     const workingTitle =
@@ -719,7 +719,7 @@ export function parsePhotoBucketsResponse(
     buckets.push({
       workingTitle,
       visualSummary,
-      matchedExistingTreasureId,
+      matchedExistingItemId,
       photoIndices,
       detailPhotoIndices: photoIndices.filter((idx) => detailSet.has(idx)),
       heroPhotoIndex,
@@ -731,7 +731,7 @@ export function parsePhotoBucketsResponse(
       buckets.push({
         workingTitle: 'Family Keepsake',
         visualSummary: 'Uploaded family photo',
-        matchedExistingTreasureId: null,
+        matchedExistingItemId: null,
         photoIndices: [idx],
         detailPhotoIndices: [],
         heroPhotoIndex: idx,
@@ -749,8 +749,8 @@ export function parsePhotoBucketsResponse(
  */
 export async function bucketUploadedPhotosWithGemini(params: {
   previewDataUrls: string[];
-  existingTreasures: TreasureRecord[];
-  inFlightTreasures?: InFlightTreasureSummary[];
+  existingItems: HistoryItem[];
+  inFlightItems?: InFlightItemSummary[];
 }): Promise<UploadedPhotoBucket[]> {
   const count = params.previewDataUrls.length;
   if (count === 0) {
@@ -766,7 +766,7 @@ export async function bucketUploadedPhotosWithGemini(params: {
           properties: {
             workingTitle: Schema.string(),
             visualSummary: Schema.string(),
-            matchedExistingTreasureId: Schema.string({ nullable: true }),
+            matchedExistingItemId: Schema.string({ nullable: true }),
             photoIndices: Schema.array({ items: Schema.number() }),
             detailPhotoIndices: Schema.array({ items: Schema.number() }),
             heroPhotoIndex: Schema.number(),
@@ -777,12 +777,12 @@ export async function bucketUploadedPhotosWithGemini(params: {
   });
 
   const catalog = [
-    ...(params.inFlightTreasures ?? []).map((t) => ({
+    ...(params.inFlightItems ?? []).map((t) => ({
       id: t.id,
       title: t.title,
       visualSummary: t.visualSummary.slice(0, 140),
     })),
-    ...params.existingTreasures.slice(0, 200).map((t) => ({
+    ...params.existingItems.slice(0, 200).map((t) => ({
       id: t.id,
       title: t.title,
       ...(t.visualSummary ? { visualSummary: t.visualSummary.slice(0, 140) } : {}),
@@ -803,8 +803,8 @@ export async function bucketUploadedPhotosWithGemini(params: {
     '- detailPhotoIndices: subset of photoIndices that are tight close-ups, undersides, backs, labels, or maker stamps rather than full views ([] if none).',
     '- heroPhotoIndex: the single index from photoIndices that makes the clearest, right-side-up full cover picture of the item (always prefer a clear full view over an upside-down base or tight stamp).',
     catalog.length > 0
-      ? `Known items already in this house: ${JSON.stringify(catalog)}. If a group shows the exact same physical object as a known item, set matchedExistingTreasureId to its exact id; otherwise null.`
-      : 'Set matchedExistingTreasureId to null.',
+      ? `Known items already in this house: ${JSON.stringify(catalog)}. If a group shows the exact same physical object as a known item, set matchedExistingItemId to its exact id; otherwise null.`
+      : 'Set matchedExistingItemId to null.',
   ];
 
   const parts: Array<string | ReturnType<typeof dataUrlToInlinePart>> = [promptLines.join('\n')];

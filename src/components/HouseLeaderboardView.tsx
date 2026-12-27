@@ -1,76 +1,76 @@
 import { useState } from 'react';
-import type { HouseMembership, TreasureRecord } from '../types/treasure';
-import { formatPlainDate, getAuthenticityBadgeClass } from '../services/treasureMerge';
+import type { HouseMembership, HistoryItem } from '../types/history';
+import { formatPlainDate, getAuthenticityBadgeClass } from '../services/historyMerge';
 import { BottomActionBar } from './BottomActionBar';
-import { TreasureStoryCard } from './TreasureStoryCard';
+import { HistoryStoryCard } from './HistoryStoryCard';
 
 interface HouseLeaderboardViewProps {
   houseNickname: string;
-  treasures: TreasureRecord[];
+  items: HistoryItem[];
   houses?: HouseMembership[];
   activeHouseId?: string;
   onSelectHouse?: (house: HouseMembership) => void;
   onAddAnotherHouse?: () => void;
-  onRemoveTreasure?: (treasureId: string) => Promise<void>;
+  onRemoveItem?: (itemId: string) => Promise<void>;
   onLookAround: () => void;
   onOpenUpload?: () => void;
   onOpenInvite: () => void;
-  selectedTreasureId?: string | null;
-  onSelectTreasure?: (treasureId: string) => void;
-  onCloseTreasure?: () => void;
+  selectedItemId?: string | null;
+  onSelectItem?: (itemId: string) => void;
+  onCloseItem?: () => void;
 }
 
 export function HouseLeaderboardView({
   houseNickname,
-  treasures,
+  items,
   houses,
   activeHouseId,
   onSelectHouse,
   onAddAnotherHouse,
-  onRemoveTreasure,
+  onRemoveItem,
   onLookAround,
   onOpenUpload,
   onOpenInvite,
-  selectedTreasureId,
-  onSelectTreasure,
-  onCloseTreasure,
+  selectedItemId,
+  onSelectItem,
+  onCloseItem,
 }: HouseLeaderboardViewProps) {
   const [uncontrolledSelectedId, setUncontrolledSelectedId] = useState<string | null>(null);
-  const isControlled = selectedTreasureId !== undefined;
-  const activeSelectedId = isControlled ? selectedTreasureId : uncontrolledSelectedId;
-  const selectedTreasure = treasures.find((t) => t.id === activeSelectedId) ?? null;
+  const isControlled = selectedItemId !== undefined;
+  const activeSelectedId = isControlled ? selectedItemId : uncontrolledSelectedId;
+  const selectedItem = items.find((t) => t.id === activeSelectedId) ?? null;
 
-  function selectTreasure(treasureId: string) {
-    if (onSelectTreasure) {
-      onSelectTreasure(treasureId);
+  function selectItem(itemId: string) {
+    if (onSelectItem) {
+      onSelectItem(itemId);
     }
     if (!isControlled) {
-      setUncontrolledSelectedId(treasureId);
+      setUncontrolledSelectedId(itemId);
     }
   }
 
-  function closeTreasure() {
-    if (onCloseTreasure) {
-      onCloseTreasure();
+  function closeItem() {
+    if (onCloseItem) {
+      onCloseItem();
     }
     if (!isControlled) {
       setUncontrolledSelectedId(null);
     }
   }
 
-  if (selectedTreasure) {
+  if (selectedItem) {
     return (
-      <TreasureStoryCard
-        treasure={selectedTreasure}
+      <HistoryStoryCard
+        item={selectedItem}
         primaryBottomActionLabel="History List"
-        onPrimaryBottomAction={closeTreasure}
+        onPrimaryBottomAction={closeItem}
         secondaryBottomActionLabel="Look Around"
         onSecondaryBottomAction={onLookAround}
-        onRemoveTreasure={
-          onRemoveTreasure
+        onRemoveItem={
+          onRemoveItem
             ? async () => {
-                await onRemoveTreasure(selectedTreasure.id);
-                closeTreasure();
+                await onRemoveItem(selectedItem.id);
+                closeItem();
               }
             : undefined
         }
@@ -128,13 +128,13 @@ export function HouseLeaderboardView({
           </nav>
         )}
 
-        {treasures.length === 0 ? (
+        {items.length === 0 ? (
           <div className="status-banner status-info">
             No hidden history items have been saved in this house yet.
           </div>
         ) : (
           <ol className="leaderboard-list">
-            {treasures.map((item, idx) => {
+            {items.map((item, idx) => {
               const rank = item.houseRank ?? idx + 1;
               const badgeClass = getAuthenticityBadgeClass(item.authenticityStatus);
               return (
@@ -143,7 +143,7 @@ export function HouseLeaderboardView({
                     type="button"
                     id={`leaderboard-item-${rank}`}
                     className="leaderboard-item-btn"
-                    onClick={() => selectTreasure(item.id)}
+                    onClick={() => selectItem(item.id)}
                   >
                     {item.heroPhotoUrl && (
                       <img
@@ -174,7 +174,7 @@ export function HouseLeaderboardView({
       <BottomActionBar
         actions={[
           {
-            id: 'nav-hunt-btn',
+            id: 'nav-scan-btn',
             label: 'Look Around',
             variant: 'primary',
             onClick: onLookAround,

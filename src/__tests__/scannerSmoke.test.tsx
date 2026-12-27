@@ -1,9 +1,9 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CompletedFindSummary, ScoutResult, TreasureRecord } from '../types/treasure';
+import type { CompletedFindSummary, ScoutResult, HistoryItem } from '../types/history';
 import { BackgroundResearchQueue } from '../services/backgroundResearch';
-import { rankHouseTreasures } from '../services/treasureMerge';
+import { rankHouseItems } from '../services/historyMerge';
 
 // Mutable simulated live camera state shared with mocked frame-capture hook.
 const G = 64;
@@ -126,9 +126,9 @@ vi.mock('../vision/onDeviceVision', async () => {
   };
 });
 
-import { CameraHuntView } from '../components/CameraHuntView';
+import { CameraScanView } from '../components/CameraScanView';
 
-describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
+describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
   let container: HTMLDivElement;
   let root: Root;
 
@@ -189,15 +189,15 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
           ageAndAuthenticityScore: 34,
           conversationSparkScore: 26,
           historicalStoryScore: 18,
-          coolnessScore: 78,
+          historyScore: 78,
           historicalStory: 'Early electric library lamp.',
           groundingSources: [],
         };
       },
       saveFn: async () => ({
-        treasureId: 'tr_lamp_1',
+        itemId: 'tr_lamp_1',
         title: 'Brass Library Lamp',
-        coolnessScore: 78,
+        historyScore: 78,
         merged: false,
         skippedDeleted: false,
         uploadedUrlByDataUrl: {},
@@ -231,7 +231,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
 
     await act(async () => {
       root.render(
-        <CameraHuntView
+        <CameraScanView
           user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
           house={{
             houseId: 'h1',
@@ -239,7 +239,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
             role: 'creator',
             joinedAtIso: '2026-12-25T00:00:00Z',
           }}
-          treasures={[]}
+          items={[]}
           researchQueue={queue}
           latestCompletedFind={null}
           backgroundError={null}
@@ -384,7 +384,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
 
     await act(async () => {
       root.render(
-        <CameraHuntView
+        <CameraScanView
           user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
           house={{
             houseId: 'h1',
@@ -392,7 +392,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
             role: 'creator',
             joinedAtIso: '2026-12-25T00:00:00Z',
           }}
-          treasures={[]}
+          items={[]}
           researchQueue={queue}
           latestCompletedFind={null}
           backgroundError={null}
@@ -449,15 +449,15 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
           ageAndAuthenticityScore: 30,
           conversationSparkScore: 25,
           historicalStoryScore: 15,
-          coolnessScore: 70,
+          historyScore: 70,
           historicalStory: 'Story.',
           groundingSources: [],
         };
       },
       saveFn: async ({ research }) => ({
-        treasureId: `tr_${research.title}`,
+        itemId: `tr_${research.title}`,
         title: research.title,
-        coolnessScore: 70,
+        historyScore: 70,
         merged: false,
         skippedDeleted: false,
         uploadedUrlByDataUrl: {},
@@ -526,7 +526,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
 
     await act(async () => {
       root.render(
-        <CameraHuntView
+        <CameraScanView
           user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
           house={{
             houseId: 'h1',
@@ -534,7 +534,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
             role: 'creator',
             joinedAtIso: '2026-12-25T00:00:00Z',
           }}
-          treasures={[]}
+          items={[]}
           researchQueue={queue}
           latestCompletedFind={null}
           backgroundError={null}
@@ -608,15 +608,15 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
           ageAndAuthenticityScore: 32,
           conversationSparkScore: 26,
           historicalStoryScore: 16,
-          coolnessScore: 74,
+          historyScore: 74,
           historicalStory: 'Story.',
           groundingSources: [],
         };
       },
       saveFn: async ({ research }) => ({
-        treasureId: `tr_${research.title}`,
+        itemId: `tr_${research.title}`,
         title: research.title,
-        coolnessScore: 74,
+        historyScore: 74,
         merged: false,
         skippedDeleted: false,
         uploadedUrlByDataUrl: {},
@@ -655,7 +655,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
 
     await act(async () => {
       root.render(
-        <CameraHuntView
+        <CameraScanView
           user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
           house={{
             houseId: 'h1',
@@ -663,7 +663,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
             role: 'creator',
             joinedAtIso: '2026-12-25T00:00:00Z',
           }}
-          treasures={[]}
+          items={[]}
           researchQueue={queue}
           latestCompletedFind={null}
           backgroundError={null}
@@ -727,15 +727,15 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
           ageAndAuthenticityScore: 28,
           conversationSparkScore: 22,
           historicalStoryScore: 15,
-          coolnessScore: 65,
+          historyScore: 65,
           historicalStory: 'Story.',
           groundingSources: [],
         };
       },
       saveFn: async ({ research }) => ({
-        treasureId: `tr_${research.title}`,
+        itemId: `tr_${research.title}`,
         title: research.title,
-        coolnessScore: 65,
+        historyScore: 65,
         merged: false,
         skippedDeleted: false,
         uploadedUrlByDataUrl: {},
@@ -805,7 +805,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
 
     await act(async () => {
       root.render(
-        <CameraHuntView
+        <CameraScanView
           user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
           house={{
             houseId: 'h1',
@@ -813,7 +813,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
             role: 'creator',
             joinedAtIso: '2026-12-25T00:00:00Z',
           }}
-          treasures={[]}
+          items={[]}
           researchQueue={queue}
           latestCompletedFind={null}
           backgroundError={null}
@@ -889,14 +889,14 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
         ageAndAuthenticityScore: 30,
         conversationSparkScore: 20,
         historicalStoryScore: 15,
-        coolnessScore: 65,
+        historyScore: 65,
         historicalStory: 'Story.',
         groundingSources: [],
       }),
       saveFn: async ({ research }) => ({
-        treasureId: `tr_${research.title}`,
+        itemId: `tr_${research.title}`,
         title: research.title,
-        coolnessScore: 65,
+        historyScore: 65,
         merged: false,
         skippedDeleted: false,
         uploadedUrlByDataUrl: {},
@@ -932,7 +932,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
 
     const renderView = (isActive: boolean) =>
       root.render(
-        <CameraHuntView
+        <CameraScanView
           user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
           house={{
             houseId: 'h1',
@@ -940,7 +940,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
             role: 'creator',
             joinedAtIso: '2026-12-25T00:00:00Z',
           }}
-          treasures={[]}
+          items={[]}
           researchQueue={queue}
           latestCompletedFind={null}
           backgroundError={null}
@@ -999,24 +999,24 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
     expect(container.textContent).toContain('Brass Table Lamp');
   });
 
-  it('keeps full-height chair tags well above the bottom bar, tells the user they do not need to wait, and blooms Coolness Points right on the chair if they do wait', async () => {
+  it('keeps full-height chair tags well above the bottom bar, tells the user they do not need to wait, and blooms the rank tag right on the chair if they do wait', async () => {
     const { useState } = await import('react');
 
     function ChairHarness() {
       const [latestFind, setLatestFind] = useState<{
         id: string;
         title: string;
-        coolnessScore: number;
+        historyScore: number;
         merged: boolean;
       } | null>(null);
-      const [savedTreasures, setSavedTreasures] = useState<
+      const [savedItems, setSavedItems] = useState<
         Array<{
           id: string;
           title: string;
           eraGuess: string;
           visualSummary: string;
           authenticityStatus: 'Likely Authentic Original';
-          coolnessScore: number;
+          historyScore: number;
           houseRank: number;
           heroPhotoUrl: string;
           heroPhotoSharpness: number;
@@ -1046,29 +1046,29 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
                 ageAndAuthenticityScore: 36,
                 conversationSparkScore: 28,
                 historicalStoryScore: 18,
-                coolnessScore: 82,
+                historyScore: 82,
                 historicalStory: 'Early twentieth-century American oak parlor chair.',
                 groundingSources: [],
               };
             },
             saveFn: async () => ({
-              treasureId: 'tr_chair_1',
+              itemId: 'tr_chair_1',
               title: 'Carved Oak Armchair',
-              coolnessScore: 82,
+              historyScore: 82,
               merged: false,
               skippedDeleted: false,
               uploadedUrlByDataUrl: {},
             }),
-            onTreasureSaved: ({ completedFind }) => {
+            onItemSaved: ({ completedFind }) => {
               setLatestFind(completedFind);
-              setSavedTreasures([
+              setSavedItems([
                 {
                   id: completedFind.id,
                   title: completedFind.title,
                   eraGuess: '1900s',
                   visualSummary: 'Turned oak armchair with spindle back',
                   authenticityStatus: 'Likely Authentic Original',
-                  coolnessScore: completedFind.coolnessScore,
+                  historyScore: completedFind.historyScore,
                   houseRank: 1,
                   heroPhotoUrl: 'chair.jpg',
                   heroPhotoSharpness: 68,
@@ -1086,7 +1086,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
       );
 
       return (
-        <CameraHuntView
+        <CameraScanView
           user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
           house={{
             houseId: 'h1',
@@ -1094,7 +1094,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
             role: 'creator',
             joinedAtIso: '2026-12-25T00:00:00Z',
           }}
-          treasures={savedTreasures}
+          items={savedItems}
           researchQueue={queue}
           latestCompletedFind={latestFind}
           backgroundError={null}
@@ -1168,7 +1168,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
       await vi.advanceTimersByTimeAsync(12_000);
     });
 
-    // Right when research finishes, the floating tag shows #1 inline with the title (NEVER "Coolness Points")
+    // Right when research finishes, the floating tag shows #1 inline with the title (NEVER numeric ranking points)
     // AND the bottom bar announces "Added to List: Carved Oak Armchair"!
     const pillAfterFinish = container.querySelector('.world-tag-pill') as HTMLButtonElement;
     expect(pillAfterFinish.classList.contains('world-tag-completed')).toBe(true);
@@ -1181,9 +1181,9 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
 
   it('attaches underside #2 clue photo without camera-shake amnesia and passes 2-photo cluster with hero selection', async () => {
     const saveSpy = vi.fn(async () => ({
-      treasureId: 'tr_bowl_1',
+      itemId: 'tr_bowl_1',
       title: 'McCoy Blue Pottery Bowl',
-      coolnessScore: 84,
+      historyScore: 84,
       merged: false,
       skippedDeleted: false,
       uploadedUrlByDataUrl: {},
@@ -1202,7 +1202,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
           ageAndAuthenticityScore: 35,
           conversationSparkScore: 28,
           historicalStoryScore: 21,
-          coolnessScore: 84,
+          historyScore: 84,
           bestHeroPhotoIndex: 0,
           historicalStory: 'Mid-century Brush-McCoy stoneware bowl.',
           groundingSources: [],
@@ -1246,7 +1246,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
 
     await act(async () => {
       root.render(
-        <CameraHuntView
+        <CameraScanView
           user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
           house={{
             houseId: 'h1',
@@ -1254,7 +1254,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
             role: 'creator',
             joinedAtIso: '2026-12-25T00:00:00Z',
           }}
-          treasures={[]}
+          items={[]}
           researchQueue={queue}
           latestCompletedFind={null}
           backgroundError={null}
@@ -1380,7 +1380,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
 
       await act(async () => {
         root.render(
-          <CameraHuntView
+          <CameraScanView
             user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
             house={{
               houseId: 'h1',
@@ -1388,7 +1388,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
               role: 'creator',
               joinedAtIso: '2026-12-25T00:00:00Z',
             }}
-            treasures={[]}
+            items={[]}
             researchQueue={queue}
             latestCompletedFind={null}
             backgroundError={null}
@@ -1528,7 +1528,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
 
     await act(async () => {
       root.render(
-        <CameraHuntView
+        <CameraScanView
           user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
           house={{
             houseId: 'h1',
@@ -1536,7 +1536,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
             role: 'creator',
             joinedAtIso: '2026-12-25T00:00:00Z',
           }}
-          treasures={[]}
+          items={[]}
           researchQueue={queue}
           latestCompletedFind={null}
           backgroundError={null}
@@ -1552,7 +1552,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
 
     const shell = container.querySelector('.camera-fullscreen-shell') as HTMLElement;
     expect(shell.hidden).toBe(true);
-    expect(container.querySelector('.hunt-padded-sheet h1')?.textContent).toBe(
+    expect(container.querySelector('.scan-padded-sheet h1')?.textContent).toBe(
       'You Are Outside the 150-Meter House Boundary'
     );
     expect(container.textContent).toContain('340 meters');
@@ -1577,7 +1577,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
 
     await act(async () => {
       root.render(
-        <CameraHuntView
+        <CameraScanView
           user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
           house={{
             houseId: 'h1',
@@ -1585,7 +1585,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
             role: 'creator',
             joinedAtIso: '2026-12-25T00:00:00Z',
           }}
-          treasures={[]}
+          items={[]}
           researchQueue={queue}
           latestCompletedFind={null}
           backgroundError={null}
@@ -1607,7 +1607,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
     );
   });
 
-  it('surfaces background research errors, clears them on next tap, and downgrades live tag when a saved item is deleted from treasures', async () => {
+  it('surfaces background research errors, clears them on next tap, and downgrades live tag when a saved item is deleted from items', async () => {
     const { useState } = await import('react');
     const {
       createActionableError,
@@ -1619,18 +1619,18 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
       const [latestFind, setLatestFind] = useState<{
         id: string;
         title: string;
-        coolnessScore: number;
+        historyScore: number;
         merged: boolean;
       } | null>(null);
       const [bgError, setBgError] = useState<ReturnType<typeof createActionableError> | null>(null);
-      const [savedTreasures, setSavedTreasures] = useState<
+      const [savedItems, setSavedItems] = useState<
         Array<{
           id: string;
           title: string;
           eraGuess: string;
           visualSummary: string;
           authenticityStatus: 'Likely Authentic Original';
-          coolnessScore: number;
+          historyScore: number;
           houseRank: number;
           heroPhotoUrl: string;
           heroPhotoSharpness: number;
@@ -1645,7 +1645,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
       >([]);
 
       deleteSavedItemFromFirestoreOnly = (id: string) => {
-        setSavedTreasures((prev) => prev.filter((t) => t.id !== id));
+        setSavedItems((prev) => prev.filter((t) => t.id !== id));
       };
 
       const [queue] = useState(
@@ -1669,29 +1669,29 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
                 ageAndAuthenticityScore: 34,
                 conversationSparkScore: 26,
                 historicalStoryScore: 20,
-                coolnessScore: 80,
+                historyScore: 80,
                 historicalStory: 'Late Victorian sterling spoon.',
                 groundingSources: [],
               };
             },
             saveFn: async () => ({
-              treasureId: 'tr_spoon',
+              itemId: 'tr_spoon',
               title: 'Silver Spoon',
-              coolnessScore: 80,
+              historyScore: 80,
               merged: false,
               skippedDeleted: false,
               uploadedUrlByDataUrl: {},
             }),
-            onTreasureSaved: ({ completedFind }) => {
+            onItemSaved: ({ completedFind }) => {
               setLatestFind(completedFind);
-              setSavedTreasures([
+              setSavedItems([
                 {
                   id: completedFind.id,
                   title: completedFind.title,
                   eraGuess: '1890s',
                   visualSummary: 'Sterling silver monogrammed spoon',
                   authenticityStatus: 'Likely Authentic Original',
-                  coolnessScore: completedFind.coolnessScore,
+                  historyScore: completedFind.historyScore,
                   houseRank: 1,
                   heroPhotoUrl: 'spoon.jpg',
                   heroPhotoSharpness: 68,
@@ -1722,7 +1722,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
       );
 
       return (
-        <CameraHuntView
+        <CameraScanView
           user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
           house={{
             houseId: 'h1',
@@ -1730,7 +1730,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
             role: 'creator',
             joinedAtIso: '2026-12-25T00:00:00Z',
           }}
-          treasures={savedTreasures}
+          items={savedItems}
           researchQueue={queue}
           latestCompletedFind={latestFind}
           backgroundError={bgError}
@@ -1845,7 +1845,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
     const enqueuedTitles: string[] = [];
 
     function LivingRoomHarness() {
-      const [savedTreasures, setSavedTreasures] = useState<TreasureRecord[]>([]);
+      const [savedItems, setSavedItems] = useState<HistoryItem[]>([]);
       const [latestFind, setLatestFind] = useState<CompletedFindSummary | null>(null);
       const [queue] = useState(
         () =>
@@ -1865,23 +1865,23 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
                 ageAndAuthenticityScore: isCompass ? 38 : 30,
                 conversationSparkScore: isCompass ? 30 : 24,
                 historicalStoryScore: isCompass ? 20 : 18,
-                coolnessScore: score,
+                historyScore: score,
                 historicalStory: `Story of ${workingTitle}.`,
                 groundingSources: [],
               };
             },
             saveFn: async ({ research }) => ({
-              treasureId: `tr_${research.title}`,
+              itemId: `tr_${research.title}`,
               title: research.title,
-              coolnessScore: research.coolnessScore,
+              historyScore: research.historyScore,
               merged: false,
               skippedDeleted: false,
               uploadedUrlByDataUrl: {},
             }),
-            onTreasureSaved: ({ completedFind }) => {
+            onItemSaved: ({ completedFind }) => {
               setLatestFind(completedFind);
-              setSavedTreasures((prev) =>
-                rankHouseTreasures([
+              setSavedItems((prev) =>
+                rankHouseItems([
                   ...prev.filter((t) => t.id !== completedFind.id),
                   {
                     id: completedFind.id,
@@ -1889,7 +1889,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
                     eraGuess: completedFind.title === 'Pocket Compass' ? '1910s' : '1920s',
                     visualSummary: completedFind.title,
                     authenticityStatus: 'Likely Authentic Original',
-                    coolnessScore: completedFind.coolnessScore,
+                    historyScore: completedFind.historyScore,
                     houseRank: 1,
                     heroPhotoUrl: `${completedFind.id}.jpg`,
                     heroPhotoSharpness: 68,
@@ -1908,7 +1908,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
       );
 
       return (
-        <CameraHuntView
+        <CameraScanView
           user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
           house={{
             houseId: 'h1',
@@ -1916,7 +1916,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
             role: 'creator',
             joinedAtIso: '2026-12-25T00:00:00Z',
           }}
-          treasures={savedTreasures}
+          items={savedItems}
           researchQueue={queue}
           latestCompletedFind={latestFind}
           backgroundError={null}
@@ -2032,7 +2032,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
                 label: 'Pocket Compass',
                 plainInstruction: 'Already saved',
                 interestReason: 'Brass compass',
-                matchedExistingTreasureId: 'tr_Pocket Compass',
+                matchedExistingItemId: 'tr_Pocket Compass',
                 box2d: [120, 40, 880, 620], // 44% area, saved -> must NOT hijack auto-lock
               },
               {
@@ -2040,7 +2040,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
                 label: 'Carved Mantel Clock',
                 plainInstruction: 'Already saved',
                 interestReason: 'Antique clock',
-                matchedExistingTreasureId: 'tr_Carved Mantel Clock',
+                matchedExistingItemId: 'tr_Carved Mantel Clock',
                 box2d: [240, 640, 520, 880],
               },
               {
@@ -2177,14 +2177,14 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
 
     let researchCalls = 0;
     const saveCalls: Array<{
-      matchedExistingTreasureId: string | null;
+      matchedExistingItemId: string | null;
       photoOnly?: boolean;
       sharpness: number;
       title: string;
     }> = [];
 
     function JunkDrawerHarness() {
-      const [savedTreasures, setSavedTreasures] = useState<TreasureRecord[]>([]);
+      const [savedItems, setSavedItems] = useState<HistoryItem[]>([]);
       const [latestFind, setLatestFind] = useState<CompletedFindSummary | null>(null);
       const [queue] = useState(
         () =>
@@ -2201,36 +2201,36 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
                 ageAndAuthenticityScore: 30,
                 conversationSparkScore: 22,
                 historicalStoryScore: 16,
-                coolnessScore: workingTitle === 'Brass Skeleton Key' ? 76 : 68,
+                historyScore: workingTitle === 'Brass Skeleton Key' ? 76 : 68,
                 historicalStory: `Story of ${workingTitle}.`,
                 groundingSources: [],
               };
             },
-            saveFn: async ({ matchedExistingTreasureId, research, photos, photoOnly }) => {
+            saveFn: async ({ matchedExistingItemId, research, photos, photoOnly }) => {
               const sharpness = photos[0]?.sharpness ?? 0;
               saveCalls.push({
-                matchedExistingTreasureId,
+                matchedExistingItemId,
                 photoOnly,
                 sharpness,
                 title: research.title,
               });
-              const treasureId =
-                matchedExistingTreasureId ??
+              const itemId =
+                matchedExistingItemId ??
                 (research.title === 'Brass Skeleton Key' ? 'tr_key' : 'tr_postcard');
               return {
-                treasureId,
+                itemId,
                 title: research.title,
-                coolnessScore: research.coolnessScore,
-                merged: Boolean(matchedExistingTreasureId),
+                historyScore: research.historyScore,
+                merged: Boolean(matchedExistingItemId),
                 skippedDeleted: false,
                 uploadedUrlByDataUrl: {},
               };
             },
-            onTreasureSaved: ({ completedFind }) => {
+            onItemSaved: ({ completedFind }) => {
               setLatestFind(completedFind);
-              setSavedTreasures((prev) => {
+              setSavedItems((prev) => {
                 const existing = prev.find((t) => t.id === completedFind.id);
-                const nextRecord: TreasureRecord = existing
+                const nextRecord: HistoryItem = existing
                   ? {
                       ...existing,
                       heroPhotoSharpness: Math.max(
@@ -2244,7 +2244,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
                       eraGuess: '1910s',
                       visualSummary: completedFind.title,
                       authenticityStatus: 'Likely Authentic Original',
-                      coolnessScore: completedFind.coolnessScore,
+                      historyScore: completedFind.historyScore,
                       houseRank: 1,
                       heroPhotoUrl: `${completedFind.id}.jpg`,
                       heroPhotoSharpness:
@@ -2257,7 +2257,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
                       contributors: [],
                       groundingSources: [],
                     };
-                return rankHouseTreasures([
+                return rankHouseItems([
                   ...prev.filter((t) => t.id !== completedFind.id),
                   nextRecord,
                 ]);
@@ -2267,7 +2267,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
       );
 
       return (
-        <CameraHuntView
+        <CameraScanView
           user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
           house={{
             houseId: 'h1',
@@ -2275,7 +2275,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
             role: 'creator',
             joinedAtIso: '2026-12-25T00:00:00Z',
           }}
-          treasures={savedTreasures}
+          items={savedItems}
           researchQueue={queue}
           latestCompletedFind={latestFind}
           backgroundError={null}
@@ -2331,7 +2331,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
             label: 'Brass Skeleton Key',
             plainInstruction: 'Already saved',
             interestReason: 'Vintage skeleton key',
-            matchedExistingTreasureId: 'tr_key',
+            matchedExistingItemId: 'tr_key',
             box2d: [580, 100, 800, 380],
           },
           {
@@ -2414,7 +2414,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
     expect(researchCalls).toBe(2);
     expect(
       saveCalls.some(
-        (s) => s.matchedExistingTreasureId === 'tr_key' && s.photoOnly === true && s.sharpness === 80
+        (s) => s.matchedExistingItemId === 'tr_key' && s.photoOnly === true && s.sharpness === 80
       )
     ).toBe(true);
   });
@@ -2458,10 +2458,10 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
 
     await act(async () => {
       root.render(
-        <CameraHuntView
+        <CameraScanView
           user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
           house={houseRose}
-          treasures={[]}
+          items={[]}
           researchQueue={queue}
           latestCompletedFind={null}
           backgroundError={null}
@@ -2493,7 +2493,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
       root.render(
         <HouseLeaderboardView
           houseNickname={houseRose.nickname}
-          treasures={[]}
+          items={[]}
           houses={[houseRose, houseJoe]}
           activeHouseId={houseRose.houseId}
           onSelectHouse={onSelectHouse}

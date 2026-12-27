@@ -3,19 +3,19 @@ import type {
   Coordinates,
   HistorianResearchResult,
   HouseMembership,
-  InFlightTreasureSummary,
+  InFlightItemSummary,
   UserProfile,
-} from '../types/treasure';
+} from '../types/history';
 import { logClientError } from './clientLogger';
 import { getActiveModelNames } from './firebase';
 import {
   requestBrowserCoordinates,
-  saveOrMergeHouseTreasure,
-  type SaveTreasureResult,
+  saveOrMergeHouseItem,
+  type SaveItemResult,
 } from './houseService';
-import { filterSharpPhotoSet } from './treasureMerge';
+import { filterSharpPhotoSet } from './historyMerge';
 
-export interface CapturedHuntPhoto {
+export interface CapturedScanPhoto {
   dataUrl: string;
   uploadedUrl?: string;
   sharpness: number;
@@ -27,15 +27,15 @@ export type JobSettledOutcome =
   | { status: 'saved'; completedFind: CompletedFindSummary }
   | { status: 'error'; error: unknown };
 
-export interface EnqueueTreasureResearchInput {
+export interface EnqueueHistoryResearchInput {
   user: UserProfile;
   house: HouseMembership;
   workingTitle: string;
   visualSummary: string;
   preliminarySummary: string;
-  matchedExistingTreasureId: string | null;
-  initialPhoto?: CapturedHuntPhoto;
-  initialPhotos?: CapturedHuntPhoto[];
+  matchedExistingItemId: string | null;
+  initialPhoto?: CapturedScanPhoto;
+  initialPhotos?: CapturedScanPhoto[];
   needsCloserLook?: boolean;
   photoOnly?: boolean;
   fromPhotoUpload?: boolean;
@@ -58,13 +58,13 @@ export interface BackgroundResearchQueueDeps {
     user: UserProfile;
     house: HouseMembership;
     coords: Coordinates | null;
-    matchedExistingTreasureId: string | null;
+    matchedExistingItemId: string | null;
     research: HistorianResearchResult;
-    photos: CapturedHuntPhoto[];
+    photos: CapturedScanPhoto[];
     photoOnly?: boolean;
     fromPhotoUpload?: boolean;
-  }) => Promise<SaveTreasureResult>;
-  onTreasureSaved?: (result: {
+  }) => Promise<SaveItemResult>;
+  onItemSaved?: (result: {
     jobId: string;
     completedFind: CompletedFindSummary;
   }) => void;
@@ -78,15 +78,15 @@ interface ResearchJobState {
   workingTitle: string;
   visualSummary: string;
   preliminarySummary: string;
-  matchedExistingTreasureId: string | null;
-  photos: CapturedHuntPhoto[];
+  matchedExistingItemId: string | null;
+  photos: CapturedScanPhoto[];
   photoOnly: boolean;
   fromPhotoUpload: boolean;
   settledListeners: Array<(outcome: JobSettledOutcome) => void>;
   revision: number;
   queuedRevision: number;
   runningRevision: number;
-  savedTreasureId: string | null;
+  savedItemId: string | null;
   completedAtMs: number | null;
   failed: boolean;
   delayTimer: ReturnType<typeof setTimeout> | null;
@@ -100,14 +100,14 @@ const PHOTO_ONLY_PLACEHOLDER_RESEARCH: HistorianResearchResult = {
   ageAndAuthenticityScore: 0,
   conversationSparkScore: 0,
   historicalStoryScore: 0,
-  coolnessScore: 0,
+  historyScore: 0,
   historicalStory: '',
   groundingSources: [],
 };
 
 /**
  * Runs deep historical research (Stage 3 Gemini + Google Search Grounding + Storage/Firestore save)
- * asynchronously in the background so the live camera hunt never blocks or freezes.
+ * asynchronously in the background so the live camera scan never blocks or freezes.
  *
  * - For sharper overview photos of an already-saved item (`photoOnly: true`): skips Stage 3 and quota
  *   completely and saves only the new photo.
@@ -125,7 +125,7 @@ export class BackgroundResearchQueue {
   private readonly checkQuotaFn?: BackgroundResearchQueueDeps['checkQuotaFn'];
   private readonly getCoordsFn: NonNullable<BackgroundResearchQueueDeps['getCoordsFn']>;
   private readonly saveFn: NonNullable<BackgroundResearchQueueDeps['saveFn']>;
-  private readonly onTreasureSaved?: BackgroundResearchQueueDeps['onTreasureSaved'];
+  private readonly onItemSaved?: BackgroundResearchQueueDeps['onItemSaved'];
   private readonly onJobError?: BackgroundResearchQueueDeps['onJobError'];
 
   private readonly jobs = new Map<string, ResearchJobState>();
@@ -159,8 +159,8 @@ export class BackgroundResearchQueue {
       });
     this.checkQuotaFn = deps.checkQuotaFn;
     this.getCoordsFn = deps.getCoordsFn ?? requestBrowserCoordinates;
-    this.saveFn = deps.saveFn ?? saveOrMergeHouseTreasure;
-    this.onTreasureSaved = deps.onTreasureSaved;
+    this.saveFn = deps.saveFn ?? saveOrMergeHouseItem;
+    this.onItemSaved = deps.onItemSaved;
     this.onJobError = deps.onJobError;
   }
 
@@ -217,7 +217,7 @@ export class BackgroundResearchQueue {
     }
   }
 
-  enqueue(input: EnqueueTreasureResearchInput): string {
+  enqueue(input: EnqueueHistoryResearchInput): string {
     this.pruneExpiredCompleted();
 
     const incomingPhotos = (
@@ -228,9 +228,9 @@ export class BackgroundResearchQueue {
           : []
     ).filter((p) => Boolean(p.dataUrl));
 
-    // If matchedExistingTreasureId points to an already in-flight job, attach photo(s) instead of duplicating.
-    if (input.matchedExistingTreasureId && this.jobs.has(input.matchedExistingTreasureId)) {
-      const existingJob = this.jobs.get(input.matchedExistingTreasureId)!;
+    // If matchedExistingItemId points to an already in-flight job, attach photo(s) instead of duplicating.
+    if (input.matchedExistingItemId && this.jobs.has(input.matchedExistingItemId)) {
+      const existingJob = this.jobs.get(input.matchedExistingItemId)!;
       if (input.onJobSettled) {
         existingJob.settledListeners.push(input.onJobSettled);
       }
@@ -254,7 +254,7 @@ export class BackgroundResearchQueue {
     }
 
     const jobId = `pending_${this.now()}_${this.nextSeq++}`;
-    const photoOnly = input.photoOnly === true && Boolean(input.matchedExistingTreasureId);
+    const photoOnly = input.photoOnly === true && Boolean(input.matchedExistingItemId);
     const job: ResearchJobState = {
       jobId,
       user: input.user,
@@ -262,7 +262,7 @@ export class BackgroundResearchQueue {
       workingTitle: input.workingTitle,
       visualSummary: input.visualSummary || input.workingTitle,
       preliminarySummary: input.preliminarySummary || input.visualSummary || input.workingTitle,
-      matchedExistingTreasureId: input.matchedExistingTreasureId,
+      matchedExistingItemId: input.matchedExistingItemId,
       photos: incomingPhotos,
       photoOnly,
       fromPhotoUpload: input.fromPhotoUpload === true,
@@ -270,7 +270,7 @@ export class BackgroundResearchQueue {
       revision: 1,
       queuedRevision: 0,
       runningRevision: 0,
-      savedTreasureId: null,
+      savedItemId: null,
       completedAtMs: null,
       failed: false,
       delayTimer: null,
@@ -308,9 +308,9 @@ export class BackgroundResearchQueue {
   /**
    * Attaches a follow-up photo (either a close-up detail/underside stamp with `isDetail: true`,
    * or a closer/clearer full-item portrait with `isDetail: false`) to an in-flight or recently
-   * completed tag job without creating a second treasure entry.
+   * completed tag job without creating a second history entry.
    */
-  attachCloseUpPhoto(jobId: string, photo: CapturedHuntPhoto): boolean {
+  attachCloseUpPhoto(jobId: string, photo: CapturedScanPhoto): boolean {
     const job = this.jobs.get(jobId);
     if (!job || !photo.dataUrl) {
       return false;
@@ -335,8 +335,8 @@ export class BackgroundResearchQueue {
     job.photoOnly = false;
     job.completedAtMs = null;
     job.failed = false;
-    if (job.savedTreasureId) {
-      job.matchedExistingTreasureId = job.savedTreasureId;
+    if (job.savedItemId) {
+      job.matchedExistingItemId = job.savedItemId;
     }
 
     const nextRev = job.revision + 1;
@@ -349,9 +349,9 @@ export class BackgroundResearchQueue {
     return this.jobs.has(jobId);
   }
 
-  getSavedTreasureId(jobId: string | null | undefined): string | null {
+  getSavedItemId(jobId: string | null | undefined): string | null {
     if (!jobId) return null;
-    return this.jobs.get(jobId)?.savedTreasureId ?? null;
+    return this.jobs.get(jobId)?.savedItemId ?? null;
   }
 
   isActivelyRunningJobId(id: string | null | undefined): boolean {
@@ -368,9 +368,9 @@ export class BackgroundResearchQueue {
     return this.now() - job.completedAtMs <= this.recentDedupeGraceMs;
   }
 
-  getInFlightCatalog(): InFlightTreasureSummary[] {
+  getInFlightCatalog(): InFlightItemSummary[] {
     this.pruneExpiredCompleted();
-    const out: InFlightTreasureSummary[] = [];
+    const out: InFlightItemSummary[] = [];
     for (const job of this.jobs.values()) {
       if (job.failed) continue;
       if (
@@ -378,11 +378,11 @@ export class BackgroundResearchQueue {
         this.now() - job.completedAtMs <= this.recentDedupeGraceMs
       ) {
         out.push({
-          id: job.savedTreasureId ?? job.jobId,
+          id: job.savedItemId ?? job.jobId,
           title: job.workingTitle,
           visualSummary: job.visualSummary,
         });
-        if (job.savedTreasureId && job.savedTreasureId !== job.jobId) {
+        if (job.savedItemId && job.savedItemId !== job.jobId) {
           out.push({
             id: job.jobId,
             title: job.workingTitle,
@@ -394,13 +394,13 @@ export class BackgroundResearchQueue {
     return out;
   }
 
-  forgetTreasure(idOrJobId: string): void {
+  forgetItem(idOrJobId: string): void {
     if (!idOrJobId) return;
     for (const [jobId, job] of this.jobs.entries()) {
       if (
         jobId === idOrJobId ||
-        job.savedTreasureId === idOrJobId ||
-        job.matchedExistingTreasureId === idOrJobId
+        job.savedItemId === idOrJobId ||
+        job.matchedExistingItemId === idOrJobId
       ) {
         if (job.delayTimer) {
           clearTimeout(job.delayTimer);
@@ -476,7 +476,7 @@ export class BackgroundResearchQueue {
 
   private async executeRevision(job: ResearchJobState, myRevision: number): Promise<void> {
     job.runningRevision = myRevision;
-    const isPhotoOnly = job.photoOnly && Boolean(job.savedTreasureId ?? job.matchedExistingTreasureId);
+    const isPhotoOnly = job.photoOnly && Boolean(job.savedItemId ?? job.matchedExistingItemId);
     const filterOpts = job.fromPhotoUpload ? { keepAllUploaded: true } : undefined;
     const crispPhotos = isPhotoOnly
       ? job.photos.filter((p) => Boolean(p.dataUrl) && !p.uploadedUrl)
@@ -530,19 +530,19 @@ export class BackgroundResearchQueue {
         heroIdx < crispPhotos.length &&
         !crispPhotos[heroIdx].isDetail;
 
-      const photosForSave: CapturedHuntPhoto[] = hasValidChosenHero
+      const photosForSave: CapturedScanPhoto[] = hasValidChosenHero
         ? crispPhotos.map((photo, idx) => ({
             ...photo,
             preferredHero: idx === heroIdx,
           }))
         : crispPhotos;
 
-      const targetMatchId = job.savedTreasureId ?? job.matchedExistingTreasureId;
+      const targetMatchId = job.savedItemId ?? job.matchedExistingItemId;
       const saved = await this.saveFn({
         user: job.user,
         house: job.house,
         coords,
-        matchedExistingTreasureId: targetMatchId,
+        matchedExistingItemId: targetMatchId,
         research,
         photos: photosForSave,
         ...(isPhotoOnly ? { photoOnly: true } : {}),
@@ -564,18 +564,18 @@ export class BackgroundResearchQueue {
         return;
       }
 
-      job.savedTreasureId = saved.treasureId;
-      job.matchedExistingTreasureId = saved.treasureId;
+      job.savedItemId = saved.itemId;
+      job.matchedExistingItemId = saved.itemId;
       job.completedAtMs = this.now();
 
       const completedFind: CompletedFindSummary = {
-        id: saved.treasureId,
+        id: saved.itemId,
         title: saved.title,
-        coolnessScore: saved.coolnessScore,
+        historyScore: saved.historyScore,
         merged: saved.merged,
       };
 
-      this.onTreasureSaved?.({
+      this.onItemSaved?.({
         jobId: job.jobId,
         completedFind,
       });

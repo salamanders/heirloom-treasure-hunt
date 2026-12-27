@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import type {
   HouseMembership,
-  InFlightTreasureSummary,
-  TreasureRecord,
+  InFlightItemSummary,
+  HistoryItem,
   UploadedPhotoBucket,
   UserProfile,
-} from '../types/treasure';
+} from '../types/history';
 import { bucketUploadedPhotosWithGemini } from '../services/aiCascade';
 import type {
   BackgroundResearchQueue,
-  CapturedHuntPhoto,
+  CapturedScanPhoto,
 } from '../services/backgroundResearch';
 import { logClientError } from '../services/clientLogger';
 import {
@@ -21,14 +21,14 @@ import {
   toActionableError,
   type ActionableError,
 } from '../services/plainErrors';
-import { MAX_UPLOAD_PHOTOS } from '../services/treasureMerge';
+import { MAX_UPLOAD_PHOTOS } from '../services/historyMerge';
 
 interface UploadPhotosDialogDeps {
   preparePhotoFn?: (file: File, index: number) => Promise<PreparedUploadedPhoto>;
   bucketPhotosFn?: (params: {
     previewDataUrls: string[];
-    existingTreasures: TreasureRecord[];
-    inFlightTreasures?: InFlightTreasureSummary[];
+    existingItems: HistoryItem[];
+    inFlightItems?: InFlightItemSummary[];
   }) => Promise<UploadedPhotoBucket[]>;
 }
 
@@ -38,7 +38,7 @@ interface UploadPhotosDialogProps {
   batchKey: number;
   user: UserProfile;
   house: HouseMembership;
-  existingTreasures: TreasureRecord[];
+  existingItems: HistoryItem[];
   researchQueue: BackgroundResearchQueue;
   onPickDifferentPhotos: () => void;
   onViewLeaderboard: () => void;
@@ -70,7 +70,7 @@ export function UploadPhotosDialog({
   batchKey,
   user,
   house,
-  existingTreasures,
+  existingItems,
   researchQueue,
   onPickDifferentPhotos,
   onViewLeaderboard,
@@ -83,11 +83,11 @@ export function UploadPhotosDialog({
   const latestPropsRef = useRef({
     user,
     house,
-    existingTreasures,
+    existingItems,
     researchQueue,
     deps,
   });
-  latestPropsRef.current = { user, house, existingTreasures, researchQueue, deps };
+  latestPropsRef.current = { user, house, existingItems, researchQueue, deps };
 
   const [phase, setPhase] = useState<UploadPhase>('idle');
   const [preparedCount, setPreparedCount] = useState(0);
@@ -180,7 +180,7 @@ export function UploadPhotosDialog({
     const {
       user: activeUser,
       house: activeHouse,
-      existingTreasures: knownTreasures,
+      existingItems: knownItems,
       researchQueue: queue,
       deps: customDeps,
     } = latestPropsRef.current;
@@ -200,8 +200,8 @@ export function UploadPhotosDialog({
       setPhase('grouping');
       const buckets = await bucketFn({
         previewDataUrls: prepared.map((p) => p.previewDataUrl),
-        existingTreasures: knownTreasures,
-        inFlightTreasures: queue.getInFlightCatalog(),
+        existingItems: knownItems,
+        inFlightItems: queue.getInFlightCatalog(),
       });
       if (runIdRef.current !== myRunId) return;
 
@@ -226,7 +226,7 @@ export function UploadPhotosDialog({
       let remaining = buckets.length;
       buckets.forEach((bucket, bIdx) => {
         const detailSet = new Set(bucket.detailPhotoIndices);
-        const clusterPhotos: CapturedHuntPhoto[] = bucket.photoIndices.map((pIdx) => {
+        const clusterPhotos: CapturedScanPhoto[] = bucket.photoIndices.map((pIdx) => {
           const src = prepared[pIdx];
           const isHero = pIdx === bucket.heroPhotoIndex;
           return {
@@ -244,7 +244,7 @@ export function UploadPhotosDialog({
           workingTitle: bucket.workingTitle,
           visualSummary: bucket.visualSummary,
           preliminarySummary: bucket.visualSummary,
-          matchedExistingTreasureId: bucket.matchedExistingTreasureId,
+          matchedExistingItemId: bucket.matchedExistingItemId,
           initialPhotos: clusterPhotos,
           fromPhotoUpload: true,
           onJobSettled: (outcome) => {

@@ -16,7 +16,7 @@ import {
   decryptHouseCode,
   effectiveHouseRadiusMeters,
   evaluateRateLimit,
-  extractHouseTreasureStoragePath,
+  extractHouseItemStoragePath,
   generateSixDigitCode,
   haversineDistanceMeters,
   isValidLatitude,
@@ -30,11 +30,11 @@ import {
   MAX_GROUNDING_SOURCES,
   clampScoreBreakdown,
   filterSharpPhotoSet,
-  mergeTreasurePhotos,
+  mergeItemPhotos,
   normalizeAuthenticityStatus,
   poolAndSortPhotos,
   sanitizeGroundingSources,
-} from './treasureRules';
+} from './historyRules';
 
 initializeApp();
 const db = getFirestore();
@@ -285,7 +285,7 @@ async function deleteDroppedStoragePhotos(urls: string[], houseId: string): Prom
   const bucket = getDefaultBucket();
   const allowEmulator = process.env.FUNCTIONS_EMULATOR === 'true';
   const tasks = urls.map(async (url) => {
-    const objPath = extractHouseTreasureStoragePath(
+    const objPath = extractHouseItemStoragePath(
       url,
       houseId,
       allowEmulator ? { allowEmulator: true } : undefined
@@ -366,7 +366,7 @@ export const createHouse = onCall(
       createdByName: user.displayName,
       createdAt: now,
       updatedAt: now,
-      treasureCount: 0,
+      itemCount: 0,
       memberCount: 1,
     });
 
@@ -604,15 +604,15 @@ export const verifyScanProximity = onCall(
 );
 
 /**
- * Creates a new treasure or merges into an existing one (promoting the sharpest photo)
+ * Creates a new item or merges into an existing one (promoting the sharpest photo)
  * while strictly verifying membership and (for live camera scans) <= 150m live GPS proximity.
  * Pools all captured photos of the item uniformly without separate clue-photo fields.
  */
-export const submitOrMergeTreasure = onCall(
+export const submitOrMergeItem = onCall(
   { enforceAppCheck: true, region: 'us-central1' },
   async (request) => {
     const user = requireSignedIn(request.auth);
-    const { houseId, lat, lng, accuracyMeters, treasure, fromPhotoUpload } = request.data ?? {};
+    const { houseId, lat, lng, accuracyMeters, item: incomingItem, fromPhotoUpload } = request.data ?? {};
     const isPhotoUpload = fromPhotoUpload === true;
     const photoFilterOpts = isPhotoUpload ? { keepAllUploaded: true } : undefined;
 
@@ -622,8 +622,8 @@ export const submitOrMergeTreasure = onCall(
         typeof houseId !== 'string' ||
         houseId.length < 4 ||
         houseId.includes('/') ||
-        !treasure ||
-        typeof treasure !== 'object'
+        !incomingItem ||
+        typeof incomingItem !== 'object'
       ) {
         throw new HttpsError('invalid-argument', 'Missing hidden history details.');
       }
@@ -642,7 +642,7 @@ export const submitOrMergeTreasure = onCall(
     } else {
       const coords = requireValidCoordinates(lat, lng);
 
-      if (typeof houseId !== 'string' || !treasure || typeof treasure !== 'object') {
+      if (typeof houseId !== 'string' || !incomingItem || typeof incomingItem !== 'object') {
         throw new HttpsError('invalid-argument', 'Missing hidden history details.');
       }
 
@@ -669,24 +669,24 @@ export const submitOrMergeTreasure = onCall(
       }
     }
 
-    const authenticityStatus = normalizeAuthenticityStatus(treasure.authenticityStatus);
-    const { coolnessScore } = clampScoreBreakdown(
+    const authenticityStatus = normalizeAuthenticityStatus(incomingItem.authenticityStatus);
+    const { historyScore } = clampScoreBreakdown(
       {
-        ageAndAuthenticityScore: treasure.ageAndAuthenticityScore,
-        conversationSparkScore: treasure.conversationSparkScore,
-        historicalStoryScore: treasure.historicalStoryScore,
+        ageAndAuthenticityScore: incomingItem.ageAndAuthenticityScore,
+        conversationSparkScore: incomingItem.conversationSparkScore,
+        historicalStoryScore: incomingItem.historicalStoryScore,
       },
-      treasure.coolnessScore
+      incomingItem.historyScore
     );
     const safeGroundingSources = sanitizeGroundingSources(
-      treasure.groundingSources,
+      incomingItem.groundingSources,
       MAX_GROUNDING_SOURCES
     );
 
     const allowEmulator = process.env.FUNCTIONS_EMULATOR === 'true';
     const expectedBucket = allowEmulator ? undefined : getDefaultBucket().name;
     const assertHousePhotoUrl = (url: string) => {
-      if (!extractHouseTreasureStoragePath(url, houseId, { expectedBucket, allowEmulator })) {
+      if (!extractHouseItemStoragePath(url, houseId, { expectedBucket, allowEmulator })) {
         throw new HttpsError(
           'invalid-argument',
           'One of the pictures does not belong to this family house.'
@@ -695,8 +695,8 @@ export const submitOrMergeTreasure = onCall(
     };
 
     const incomingPhotos: PooledPhoto[] = [];
-    if (Array.isArray(treasure.photos)) {
-      for (const item of treasure.photos) {
+    if (Array.isArray(incomingItem.photos)) {
+      for (const item of incomingItem.photos) {
         if (!item || typeof item !== 'object') continue;
         const url = typeof item.url === 'string' ? item.url.trim() : '';
         if (!url) continue;
@@ -712,17 +712,17 @@ export const submitOrMergeTreasure = onCall(
       }
     }
 
-    const photoOnly = treasure.photoOnly === true;
+    const photoOnly = incomingItem.photoOnly === true;
     const nowIso = new Date().toISOString();
 
     const matchedId =
-      typeof treasure.matchedExistingTreasureId === 'string' &&
-      treasure.matchedExistingTreasureId.trim().length > 0
-        ? treasure.matchedExistingTreasureId.trim()
+      typeof incomingItem.matchedExistingItemId === 'string' &&
+      incomingItem.matchedExistingItemId.trim().length > 0
+        ? incomingItem.matchedExistingItemId.trim()
         : null;
 
     if (matchedId) {
-      const existingRef = houseRef.collection('treasures').doc(matchedId);
+      const existingRef = houseRef.collection('items').doc(matchedId);
       const mergedResult = await db.runTransaction(async (tx) => {
         const snap = await tx.get(existingRef);
         if (!snap.exists) {
@@ -763,7 +763,7 @@ export const submitOrMergeTreasure = onCall(
           additional: keptAdditional,
           droppedIncoming,
           promotedSharpPhoto: shouldPromotePhoto,
-        } = mergeTreasurePhotos(existingHero, existingAdditional, incomingPhotos, photoFilterOpts);
+        } = mergeItemPhotos(existingHero, existingAdditional, incomingPhotos, photoFilterOpts);
 
         // Only newly incoming blurry/overflow photos can ever be dropped; existing family photos are preserved.
         const droppedUrls = droppedIncoming.map((p) => p.url);
@@ -781,24 +781,24 @@ export const submitOrMergeTreasure = onCall(
           });
         }
 
-        const existingScore = Number(existing.coolnessScore) || 0;
+        const existingScore = Number(existing.historyScore) || 0;
         const hasNewDetailPhoto = incomingPhotos.some(
           (p) => p.isDetail === true && !existingUrlSet.has(p.url)
         );
         const upgradeStory =
           !photoOnly &&
-          coolnessScore > 0 &&
-          (coolnessScore >= existingScore ||
+          historyScore > 0 &&
+          (historyScore >= existingScore ||
             hasNewDetailPhoto ||
             incomingPhotos.length > 1 ||
             existingScore === 0);
 
         const finalTitle = upgradeStory
-          ? (typeof treasure.title === 'string' && treasure.title.trim()
-              ? treasure.title.trim().slice(0, 120)
+          ? (typeof incomingItem.title === 'string' && incomingItem.title.trim()
+              ? incomingItem.title.trim().slice(0, 120)
               : String(existing.title ?? 'Family Heirloom'))
           : String(existing.title ?? 'Family Heirloom');
-        const finalScore = upgradeStory ? coolnessScore : existingScore;
+        const finalScore = upgradeStory ? historyScore : existingScore;
 
         const updatedFields: Record<string, unknown> = {
           heroPhotoUrl: bestPhoto?.url ?? String(existing.heroPhotoUrl ?? ''),
@@ -812,19 +812,19 @@ export const submitOrMergeTreasure = onCall(
         if (upgradeStory) {
           updatedFields.title = finalTitle;
           updatedFields.eraGuess =
-            typeof treasure.eraGuess === 'string' && treasure.eraGuess.trim()
-              ? treasure.eraGuess.trim().slice(0, 80)
+            typeof incomingItem.eraGuess === 'string' && incomingItem.eraGuess.trim()
+              ? incomingItem.eraGuess.trim().slice(0, 80)
               : String(existing.eraGuess ?? 'Date being researched');
           updatedFields.visualSummary =
-            typeof treasure.visualSummary === 'string'
-              ? treasure.visualSummary.trim().slice(0, 300)
+            typeof incomingItem.visualSummary === 'string'
+              ? incomingItem.visualSummary.trim().slice(0, 300)
               : String(existing.visualSummary ?? '');
           updatedFields.authenticityStatus = authenticityStatus;
-          updatedFields.coolnessScore = finalScore;
+          updatedFields.historyScore = finalScore;
           updatedFields.historicalStory = String(
-            treasure.historicalStory ?? existing.historicalStory
+            incomingItem.historicalStory ?? existing.historicalStory
           ).slice(0, 3000);
-          updatedFields.groundingSources = Array.isArray(treasure.groundingSources)
+          updatedFields.groundingSources = Array.isArray(incomingItem.groundingSources)
             ? safeGroundingSources
             : sanitizeGroundingSources(existing.groundingSources, 10);
         }
@@ -832,12 +832,12 @@ export const submitOrMergeTreasure = onCall(
         tx.update(existingRef, updatedFields);
         return {
           skippedDeleted: false as const,
-          treasureId: matchedId,
+          itemId: matchedId,
           merged: true,
           promotedSharpPhoto: shouldPromotePhoto,
           droppedUrls,
           title: finalTitle,
-          coolnessScore: finalScore,
+          historyScore: finalScore,
         };
       });
 
@@ -847,22 +847,22 @@ export const submitOrMergeTreasure = onCall(
 
       if (mergedResult.skippedDeleted) {
         return {
-          treasureId: matchedId,
+          itemId: matchedId,
           merged: false,
           promotedSharpPhoto: false,
           skippedDeleted: true,
           title: '',
-          coolnessScore: 0,
+          historyScore: 0,
         };
       }
 
       return {
-        treasureId: mergedResult.treasureId,
+        itemId: mergedResult.itemId,
         merged: mergedResult.merged,
         promotedSharpPhoto: mergedResult.promotedSharpPhoto,
         skippedDeleted: false,
         title: mergedResult.title,
-        coolnessScore: mergedResult.coolnessScore,
+        historyScore: mergedResult.historyScore,
       };
     }
 
@@ -871,22 +871,22 @@ export const submitOrMergeTreasure = onCall(
     const bestPhoto = kept[0];
     const keptAdditional = kept.slice(1);
     const droppedNewUrls = dropped.map((p) => p.url);
-    const newTitle = String(treasure.title ?? 'Family Heirloom').slice(0, 120);
+    const newTitle = String(incomingItem.title ?? 'Family Heirloom').slice(0, 120);
 
-    const newRef = houseRef.collection('treasures').doc();
+    const newRef = houseRef.collection('items').doc();
     const batch = db.batch();
     batch.set(newRef, {
       id: newRef.id,
       title: newTitle,
-      eraGuess: String(treasure.eraGuess ?? 'Date being researched').slice(0, 80),
-      visualSummary: String(treasure.visualSummary ?? '').slice(0, 300),
+      eraGuess: String(incomingItem.eraGuess ?? 'Date being researched').slice(0, 80),
+      visualSummary: String(incomingItem.visualSummary ?? '').slice(0, 300),
       authenticityStatus,
-      coolnessScore,
+      historyScore,
       heroPhotoUrl: bestPhoto?.url ?? '',
       heroPhotoSharpness: bestPhoto?.sharpness ?? 0,
       heroPhotoIsDetail: bestPhoto?.isDetail === true,
       additionalPhotos: keptAdditional,
-      historicalStory: String(treasure.historicalStory ?? '').slice(0, 3000),
+      historicalStory: String(incomingItem.historicalStory ?? '').slice(0, 3000),
       discoveredByUid: user.uid,
       discoveredByName: user.displayName,
       discoveredAtIso: nowIso,
@@ -903,7 +903,7 @@ export const submitOrMergeTreasure = onCall(
       updatedAt: FieldValue.serverTimestamp(),
     });
     batch.update(houseRef, {
-      treasureCount: FieldValue.increment(1),
+      itemCount: FieldValue.increment(1),
       updatedAt: FieldValue.serverTimestamp(),
     });
     await batch.commit();
@@ -913,33 +913,33 @@ export const submitOrMergeTreasure = onCall(
     }
 
     return {
-      treasureId: newRef.id,
+      itemId: newRef.id,
       merged: false,
       promotedSharpPhoto: true,
       skippedDeleted: false,
       title: newTitle,
-      coolnessScore,
+      historyScore,
     };
   }
 );
 
 /**
- * Deletes a saved treasure and all of its Storage photos.
+ * Deletes a saved item and all of its Storage photos.
  * Allowed for any verified member of the family house from anywhere (no 150m GPS check required).
  */
-export const deleteTreasure = onCall(
+export const deleteItem = onCall(
   { enforceAppCheck: true, region: 'us-central1' },
   async (request) => {
     const user = requireSignedIn(request.auth);
-    const { houseId: rawHouseId, treasureId: rawTreasureId } = request.data ?? {};
+    const { houseId: rawHouseId, itemId: rawItemId } = request.data ?? {};
     const houseId = typeof rawHouseId === 'string' ? rawHouseId.trim() : '';
-    const treasureId = typeof rawTreasureId === 'string' ? rawTreasureId.trim() : '';
+    const itemId = typeof rawItemId === 'string' ? rawItemId.trim() : '';
 
     if (
       houseId.length < 4 ||
-      treasureId.length < 2 ||
+      itemId.length < 2 ||
       houseId.includes('/') ||
-      treasureId.includes('/')
+      itemId.includes('/')
     ) {
       throw new HttpsError('invalid-argument', 'Missing item details.');
     }
@@ -953,17 +953,17 @@ export const deleteTreasure = onCall(
       );
     }
 
-    const treasureRef = houseRef.collection('treasures').doc(treasureId);
+    const itemRef = houseRef.collection('items').doc(itemId);
     const txResult = await db.runTransaction(async (tx) => {
-      const [treasureSnap, houseSnap] = await Promise.all([
-        tx.get(treasureRef),
+      const [itemSnap, houseSnap] = await Promise.all([
+        tx.get(itemRef),
         tx.get(houseRef),
       ]);
-      if (!treasureSnap.exists) {
+      if (!itemSnap.exists) {
         return { deleted: false, photoUrls: [] as string[] };
       }
 
-      const data = treasureSnap.data() ?? {};
+      const data = itemSnap.data() ?? {};
       const photoUrls: string[] = [];
       if (typeof data.heroPhotoUrl === 'string' && data.heroPhotoUrl.trim().length > 0) {
         photoUrls.push(data.heroPhotoUrl.trim());
@@ -981,11 +981,11 @@ export const deleteTreasure = onCall(
         }
       }
 
-      tx.delete(treasureRef);
+      tx.delete(itemRef);
       if (houseSnap.exists) {
-        const currentCount = Number(houseSnap.data()?.treasureCount) || 0;
+        const currentCount = Number(houseSnap.data()?.itemCount) || 0;
         tx.update(houseRef, {
-          treasureCount: Math.max(0, currentCount - 1),
+          itemCount: Math.max(0, currentCount - 1),
           updatedAt: FieldValue.serverTimestamp(),
         });
       }
@@ -999,7 +999,7 @@ export const deleteTreasure = onCall(
 
     return {
       deleted: txResult.deleted,
-      treasureId,
+      itemId,
     };
   }
 );
@@ -1136,38 +1136,38 @@ export const mergeFamilyHouses = onCall(
       otherHouseSnap,
       currentMembersSnap,
       otherMembersSnap,
-      currentTreasuresSnap,
-      otherTreasuresSnap,
+      currentItemsSnap,
+      otherItemsSnap,
     ] = await Promise.all([
       db.collection('houses').doc(currentHouseId).get(),
       db.collection('houses').doc(otherHouseId).get(),
       db.collection('houses').doc(currentHouseId).collection('members').get(),
       db.collection('houses').doc(otherHouseId).collection('members').get(),
-      db.collection('houses').doc(currentHouseId).collection('treasures').get(),
-      db.collection('houses').doc(otherHouseId).collection('treasures').get(),
+      db.collection('houses').doc(currentHouseId).collection('items').get(),
+      db.collection('houses').doc(otherHouseId).collection('items').get(),
     ]);
 
     if (!currentHouseSnap.exists || !otherHouseSnap.exists) {
       throw new HttpsError('not-found', 'One of the two family houses could not be loaded.');
     }
 
-    // Keep whichever house already has more treasures (on tie, keep the other house if current has 0).
+    // Keep whichever house already has more items (on tie, keep the other house if current has 0).
     const keepOther =
-      otherTreasuresSnap.size > currentTreasuresSnap.size ||
-      (otherTreasuresSnap.size === currentTreasuresSnap.size && currentTreasuresSnap.size === 0);
+      otherItemsSnap.size > currentItemsSnap.size ||
+      (otherItemsSnap.size === currentItemsSnap.size && currentItemsSnap.size === 0);
 
     const targetHouseId = keepOther ? otherHouseId : currentHouseId;
     const sourceHouseId = keepOther ? currentHouseId : otherHouseId;
     const targetHouseData = keepOther ? otherHouseSnap.data()! : currentHouseSnap.data()!;
     const targetMembersSnap = keepOther ? otherMembersSnap : currentMembersSnap;
     const sourceMembersSnap = keepOther ? currentMembersSnap : otherMembersSnap;
-    const targetTreasuresSnap = keepOther ? otherTreasuresSnap : currentTreasuresSnap;
-    const sourceTreasuresSnap = keepOther ? currentTreasuresSnap : otherTreasuresSnap;
+    const targetItemsSnap = keepOther ? otherItemsSnap : currentItemsSnap;
+    const sourceItemsSnap = keepOther ? currentItemsSnap : otherItemsSnap;
 
     const targetNickname = String(targetHouseData.nickname ?? 'Family House');
     const targetHouseRef = db.collection('houses').doc(targetHouseId);
     const sourceHouseRef = db.collection('houses').doc(sourceHouseId);
-    const targetTreasureIds = new Set(targetTreasuresSnap.docs.map((d) => d.id));
+    const targetItemIds = new Set(targetItemsSnap.docs.map((d) => d.id));
     const targetMemberRoles = new Map<string, string>();
     for (const d of targetMembersSnap.docs) {
       targetMemberRoles.set(d.id, String(d.data().role ?? 'member'));
@@ -1219,7 +1219,7 @@ export const mergeFamilyHouses = onCall(
     };
 
     const relocatePhotoUrl = async (url: string): Promise<string> => {
-      const srcPath = extractHouseTreasureStoragePath(url, sourceHouseId, {
+      const srcPath = extractHouseItemStoragePath(url, sourceHouseId, {
         expectedBucket,
         allowEmulator,
       });
@@ -1250,7 +1250,7 @@ export const mergeFamilyHouses = onCall(
     const writeOps: Array<(batch: FirebaseFirestore.WriteBatch) => void> = [];
     const now = FieldValue.serverTimestamp();
 
-    for (const tDoc of sourceTreasuresSnap.docs) {
+    for (const tDoc of sourceItemsSnap.docs) {
       const tData = { ...tDoc.data() };
       if (typeof tData.heroPhotoUrl === 'string' && tData.heroPhotoUrl) {
         tData.heroPhotoUrl = await relocatePhotoUrl(tData.heroPhotoUrl);
@@ -1268,10 +1268,10 @@ export const mergeFamilyHouses = onCall(
         tData.additionalPhotos = nextAdditional;
       }
 
-      const newRef = targetTreasureIds.has(tDoc.id)
-        ? targetHouseRef.collection('treasures').doc()
-        : targetHouseRef.collection('treasures').doc(tDoc.id);
-      targetTreasureIds.add(newRef.id);
+      const newRef = targetItemIds.has(tDoc.id)
+        ? targetHouseRef.collection('items').doc()
+        : targetHouseRef.collection('items').doc(tDoc.id);
+      targetItemIds.add(newRef.id);
       tData.id = newRef.id;
       tData.updatedAt = now;
 
@@ -1312,11 +1312,11 @@ export const mergeFamilyHouses = onCall(
       writeOps.push((batch) => batch.delete(mDoc.ref));
     }
 
-    const totalTreasures = targetTreasuresSnap.size + sourceTreasuresSnap.size;
+    const totalItems = targetItemsSnap.size + sourceItemsSnap.size;
     const totalMembers = targetMemberRoles.size;
     writeOps.push((batch) =>
       batch.update(targetHouseRef, {
-        treasureCount: totalTreasures,
+        itemCount: totalItems,
         memberCount: totalMembers,
         updatedAt: now,
       })
@@ -1342,7 +1342,7 @@ export const mergeFamilyHouses = onCall(
       nickname: targetNickname,
       role: callerRole,
       sixDigitCode: targetSixDigitCode,
-      movedTreasures: sourceTreasuresSnap.size,
+      movedItems: sourceItemsSnap.size,
     };
   }
 );

@@ -15,17 +15,17 @@ import {
   fetchHouseInviteCode,
   getUserHouse,
   getUserHouses,
-  removeHouseTreasure,
+  removeHouseItem,
   reserveHouseResearchQuota,
   resolveStartingHouse,
-  subscribeToHouseTreasures,
+  subscribeToHouseItems,
 } from '../../src/services/houseService';
 import type {
   HistorianResearchResult,
   HouseMembership,
-  TreasureRecord,
+  HistoryItem,
   UserProfile,
-} from '../../src/types/treasure';
+} from '../../src/types/history';
 
 const PROJECT_ID = 'demo-heirloom-test';
 const HOME_COORDS = { lat: 37.7749, lng: -122.4194 };
@@ -57,7 +57,7 @@ function makeResearchResult(params: {
   historicalStory: string;
   bestHeroPhotoIndex?: number;
 }): HistorianResearchResult {
-  const coolnessScore = params.age + params.spark + params.story;
+  const historyScore = params.age + params.spark + params.story;
   return {
     title: params.title,
     eraGuess: params.eraGuess,
@@ -66,7 +66,7 @@ function makeResearchResult(params: {
     ageAndAuthenticityScore: params.age,
     conversationSparkScore: params.spark,
     historicalStoryScore: params.story,
-    coolnessScore,
+    historyScore,
     historicalStory: params.historicalStory,
     groundingSources: [{ title: 'Family Archive', url: 'https://example.org/archive' }],
     ...(params.bestHeroPhotoIndex !== undefined
@@ -79,10 +79,10 @@ describe('Real client-to-emulator save & live re-ranking flow', () => {
   let user: UserProfile;
   let house: HouseMembership;
   let unsubscribe: (() => void) | null = null;
-  let latestSnapshot: TreasureRecord[] = [];
+  let latestSnapshot: HistoryItem[] = [];
   const snapshotWaiters: Array<{
-    predicate: (items: TreasureRecord[]) => boolean;
-    resolve: (items: TreasureRecord[]) => void;
+    predicate: (items: HistoryItem[]) => boolean;
+    resolve: (items: HistoryItem[]) => void;
     reject: (err: Error) => void;
     timer: ReturnType<typeof setTimeout>;
   }> = [];
@@ -92,7 +92,7 @@ describe('Real client-to-emulator save & live re-ranking flow', () => {
       : null
     : null = null;
 
-  function notifySnapshot(items: TreasureRecord[]) {
+  function notifySnapshot(items: HistoryItem[]) {
     latestSnapshot = items;
     for (let i = snapshotWaiters.length - 1; i >= 0; i--) {
       const waiter = snapshotWaiters[i];
@@ -105,10 +105,10 @@ describe('Real client-to-emulator save & live re-ranking flow', () => {
   }
 
   function waitForSnapshot(
-    predicate: (items: TreasureRecord[]) => boolean,
+    predicate: (items: HistoryItem[]) => boolean,
     label: string,
     timeoutMs = 15_000
-  ): Promise<TreasureRecord[]> {
+  ): Promise<HistoryItem[]> {
     if (predicate(latestSnapshot)) {
       return Promise.resolve(latestSnapshot);
     }
@@ -122,7 +122,7 @@ describe('Real client-to-emulator save & live re-ranking flow', () => {
               latestSnapshot.map((i) => ({
                 id: i.id,
                 title: i.title,
-                coolnessScore: i.coolnessScore,
+                historyScore: i.historyScore,
                 houseRank: i.houseRank,
                 additionalPhotos: i.additionalPhotos.length,
               }))
@@ -175,7 +175,7 @@ describe('Real client-to-emulator save & live re-ranking flow', () => {
     const inviteCode = await fetchHouseInviteCode(house.houseId, HOME_COORDS);
     expect(inviteCode).toBe(house.sixDigitCode);
 
-    unsubscribe = subscribeToHouseTreasures(house.houseId, notifySnapshot);
+    unsubscribe = subscribeToHouseItems(house.houseId, notifySnapshot);
   }, 30_000);
 
   afterAll(async () => {
@@ -247,7 +247,7 @@ describe('Real client-to-emulator save & live re-ranking flow', () => {
           historicalStory: 'Classic pre-war lithographed toy train.',
         });
       },
-      onTreasureSaved: ({ jobId, completedFind }) => {
+      onItemSaved: ({ jobId, completedFind }) => {
         savedEvents.push({
           jobId,
           id: completedFind.id,
@@ -267,7 +267,7 @@ describe('Real client-to-emulator save & live re-ranking flow', () => {
       workingTitle: 'Brass Compass',
       visualSummary: 'Aged brass pocket compass',
       preliminarySummary: 'Brass compass on shelf',
-      matchedExistingTreasureId: null,
+      matchedExistingItemId: null,
       initialPhoto: { dataUrl: compassPhoto1, sharpness: 78, isDetail: false },
     });
 
@@ -278,7 +278,7 @@ describe('Real client-to-emulator save & live re-ranking flow', () => {
     expect(jobErrors).toEqual([]);
     const compassInitial = snap1[0];
     expect(compassInitial.houseRank).toBe(1);
-    expect(compassInitial.coolnessScore).toBe(62);
+    expect(compassInitial.historyScore).toBe(62);
     const compassInitialHeroUrl = compassInitial.heroPhotoUrl;
     const compassFetch = await fetch(compassInitialHeroUrl);
     expect(compassFetch.status).toBe(200);
@@ -290,7 +290,7 @@ describe('Real client-to-emulator save & live re-ranking flow', () => {
       workingTitle: '1890s Mantle Clock',
       visualSummary: 'Carved wooden mantle clock',
       preliminarySummary: 'Mantle clock on fireplace',
-      matchedExistingTreasureId: null,
+      matchedExistingItemId: null,
       initialPhoto: { dataUrl: clockPhoto, sharpness: 82, isDetail: false },
     });
     queue.enqueue({
@@ -299,7 +299,7 @@ describe('Real client-to-emulator save & live re-ranking flow', () => {
       workingTitle: 'Tin Toy Train',
       visualSummary: 'Painted tin locomotive',
       preliminarySummary: 'Tin toy train on sideboard',
-      matchedExistingTreasureId: null,
+      matchedExistingItemId: null,
       initialPhoto: { dataUrl: trainPhoto, sharpness: 80, isDetail: false },
     });
 
@@ -308,7 +308,7 @@ describe('Real client-to-emulator save & live re-ranking flow', () => {
       'three items saved'
     );
     expect(jobErrors).toEqual([]);
-    expect(snap3.map((i) => [i.houseRank, i.title, i.coolnessScore])).toEqual([
+    expect(snap3.map((i) => [i.houseRank, i.title, i.historyScore])).toEqual([
       [1, '1890s Mantle Clock', 88],
       [2, 'Tin Toy Train', 74],
       [3, 'Brass Compass', 62],
@@ -325,12 +325,12 @@ describe('Real client-to-emulator save & live re-ranking flow', () => {
     const snapUpgraded = await waitForSnapshot(
       (items) =>
         items.length === 3 &&
-        items.some((i) => i.title === 'Brass Compass' && i.coolnessScore === 95),
+        items.some((i) => i.title === 'Brass Compass' && i.historyScore === 95),
       'compass upgraded to 95'
     );
     expect(jobErrors).toEqual([]);
     expect(snapUpgraded).toHaveLength(3);
-    expect(snapUpgraded.map((i) => [i.houseRank, i.title, i.coolnessScore])).toEqual([
+    expect(snapUpgraded.map((i) => [i.houseRank, i.title, i.historyScore])).toEqual([
       [1, 'Brass Compass', 95],
       [2, '1890s Mantle Clock', 88],
       [3, 'Tin Toy Train', 74],
@@ -341,7 +341,7 @@ describe('Real client-to-emulator save & live re-ranking flow', () => {
     expect(compassUpgraded.heroPhotoUrl).toBe(compassInitialHeroUrl);
     expect(compassUpgraded.additionalPhotos).toHaveLength(1);
     expect(compassUpgraded.additionalPhotos[0].isDetail).toBe(true);
-    // onSnapshot fires on Firestore commit before the callable HTTP response triggers onTreasureSaved.
+    // onSnapshot fires on Firestore commit before the callable HTTP response triggers onItemSaved.
     const deadline = Date.now() + 5_000;
     while (!savedEvents.some((e) => e.jobId === compassJobId && e.merged)) {
       if (Date.now() > deadline) {
@@ -352,16 +352,16 @@ describe('Real client-to-emulator save & live re-ranking flow', () => {
     expect(savedEvents.some((e) => e.jobId === compassJobId && e.merged)).toBe(true);
 
     // 4. Remove Brass Compass -> Clock re-ranks back to #1 and Train to #2
-    await removeHouseTreasure({
+    await removeHouseItem({
       houseId: house.houseId,
-      treasureId: compassUpgraded.id,
+      itemId: compassUpgraded.id,
     });
 
     const snapAfterDelete = await waitForSnapshot(
       (items) => items.length === 2,
       'after deleting compass'
     );
-    expect(snapAfterDelete.map((i) => [i.houseRank, i.title, i.coolnessScore])).toEqual([
+    expect(snapAfterDelete.map((i) => [i.houseRank, i.title, i.historyScore])).toEqual([
       [1, '1890s Mantle Clock', 88],
       [2, 'Tin Toy Train', 74],
     ]);

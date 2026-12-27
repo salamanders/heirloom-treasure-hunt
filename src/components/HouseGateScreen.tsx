@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import type { HouseMembership, UserProfile } from '../types/treasure';
+import type { HouseMembership, UserProfile } from '../types/history';
 import { formatActionableError, type ActionableError } from '../services/plainErrors';
 
 interface HouseGateScreenProps {

@@ -1,17 +1,17 @@
 import type {
   AuthenticityStatus,
-  TreasureRecord,
-} from '../types/treasure';
+  HistoryItem,
+} from '../types/history';
 import {
   MAX_ADDITIONAL_PHOTOS,
   MAX_GROUNDING_SOURCES,
   MAX_UPLOAD_PHOTOS,
   clampScoreBreakdown,
   filterSharpPhotoSet,
-  mergeTreasurePhotos,
+  mergeItemPhotos,
   normalizeAuthenticityStatus,
   sanitizeGroundingSources,
-} from '../../functions/src/treasureRules';
+} from '../../functions/src/historyRules';
 
 export {
   MAX_ADDITIONAL_PHOTOS,
@@ -19,7 +19,7 @@ export {
   MAX_UPLOAD_PHOTOS,
   clampScoreBreakdown,
   filterSharpPhotoSet,
-  mergeTreasurePhotos,
+  mergeItemPhotos,
   normalizeAuthenticityStatus,
   sanitizeGroundingSources,
 };
@@ -32,10 +32,10 @@ export function getAuthenticityBadgeClass(status: AuthenticityStatus): string {
   return 'authenticity-badge badge-clues';
 }
 
-export function rankHouseTreasures(treasures: TreasureRecord[]): TreasureRecord[] {
-  const sorted = [...treasures].sort((a, b) => {
-    if (b.coolnessScore !== a.coolnessScore) {
-      return b.coolnessScore - a.coolnessScore;
+export function rankHouseItems(items: HistoryItem[]): HistoryItem[] {
+  const sorted = [...items].sort((a, b) => {
+    if (b.historyScore !== a.historyScore) {
+      return b.historyScore - a.historyScore;
     }
     return b.discoveredAtIso.localeCompare(a.discoveredAtIso);
   });
@@ -46,11 +46,11 @@ export function rankHouseTreasures(treasures: TreasureRecord[]): TreasureRecord[
   }));
 }
 
-export function removeTreasureFromList(
-  existingList: TreasureRecord[],
-  treasureId: string
-): TreasureRecord[] {
-  return rankHouseTreasures(existingList.filter((t) => t.id !== treasureId));
+export function removeItemFromList(
+  existingList: HistoryItem[],
+  itemId: string
+): HistoryItem[] {
+  return rankHouseItems(existingList.filter((t) => t.id !== itemId));
 }
 
 export function formatPlainDate(isoString: string): string {

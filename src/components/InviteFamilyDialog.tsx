@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { HouseMembership } from '../types/treasure';
+import type { HouseMembership } from '../types/history';
 import {
   fetchHouseInviteCode,
   mergeTwoFamilyHouses,
