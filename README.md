@@ -1,9 +1,20 @@
 # Hidden History
 
-A **zero-icon, completely silent, hands-free** Progressive Web App (PWA) for family members to wander around their house together, point their phone cameras at heirlooms, follow gentle visual close-up guidance, and read the stories and conversation questions behind each find.
+**Hidden History** is a silent, zero-icon, hands-free web app for families to wander a parent's or grandparent's house together, point a phone at shelves and drawers, and uncover the history and family stories behind everyday heirlooms.
 
-> Resale price and collector market value are **never** shown or counted.
-> **Ranking (`#1`, `#2`, `#3`...)** uses an internal score focused on age and authenticity first, then family conversation spark, then historical story (numeric ranking points are never shown in the UI). Reproductions with great stories can still rank high!
+### Key Features
+
+- **Hands-Free "Magic Glasses" Camera (or Photo Upload)**: Spots multiple items at once on live video; lean closer (or upload up to 20 photos) and it auto-captures sharp frames, survives hand shake while you flip an item over, and coaches where hidden maker's marks live.
+- **Built for Older Eyes, Ears, and Hands**: Completely silent, zero icons or slang, large plain-English buttons, and nothing that disappears before you finish reading.
+- **Stories Over Dollar Signs**: Grounded historical research and family conversation starters, ranked `#1`, `#2`, `#3` by age, authenticity, and story spark — resale value is **never** shown or counted (and reproductions with great stories can still rank high).
+- **Private Physical-House List**: Shared family History List gated by Google Sign-In, a 6-digit house code, and a 150-meter on-site GPS check (no street addresses stored; readable anywhere after driving home).
+
+### Why Not Just Teach Grandparents the Gemini App?
+
+- **Zero prompting, shutter tapping, or voice chatter**: No typing questions, snapping one photo at a time, or having AI voice talk over a living-room conversation (or trip up low hearing).
+- **One shared family keepsake, not a buried chat log**: Every find lands on a persistent house list the whole family builds together and keeps after going home, instead of vanishing into one person's private chat thread.
+- **No awkward estate-sale vibe**: General AI chats default to antique appraisals and eBay prices; Hidden History strips out dollar values and prompts family stories while everyone is still in the room.
+- **Grandparent-proof UX**: No cryptic icons, no chat boxes, and no mode traps if someone never reads instructions.
 
 ## MVP Scope & Architecture
 
