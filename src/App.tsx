@@ -362,6 +362,17 @@ function App() {
         .then(async (loadedHouses) => {
           if (!active) return;
           setHouses(loadedHouses);
+          if (loadedHouses.length === 0) {
+            setActiveHouse(null);
+            replaceHistoryView('house-gate', null);
+            return;
+          }
+          if (loadedHouses.length === 1 && !(await houseHasFewItems(loadedHouses[0].houseId))) {
+            if (!active) return;
+            setActiveHouse(loadedHouses[0]);
+            replaceHistoryView('leaderboard', null);
+            return;
+          }
           const resolved = await resolveStartingHouse(loadedHouses);
           if (!active) return;
           if (resolved) {

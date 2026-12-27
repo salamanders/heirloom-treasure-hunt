@@ -189,8 +189,12 @@ describe('List-first home, <5-item scanner shortcut, and swipe-right back hierar
   });
 
   it('opens on History List with 5+ items and always returns to List from Detail or Camera', async () => {
+    vi.mocked(resolveStartingHouse).mockClear();
     mockState.hasFewItems = false;
     await mountApp();
+
+    // Skips blocking GPS check when the single house already has 5+ items.
+    expect(resolveStartingHouse).not.toHaveBeenCalled();
 
     // Home is History List at depth 0.
     expect(window.history.state).toMatchObject({
