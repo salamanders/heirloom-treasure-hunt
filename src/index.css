@@ -836,53 +836,6 @@ dialog.upload-dialog {
   border-radius: 999px;
 }
 
-.upload-flagged-strip {
-  display: flex;
-  gap: 0.5rem;
-  overflow-x: auto;
-  padding-block-end: 0.25rem;
-}
-
-.upload-flagged-card {
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-  padding: 0.4rem 0.6rem 0.4rem 0.4rem;
-  border-radius: 12px;
-  border: 2px solid var(--border-soft);
-  background-color: var(--paper-bg);
-  flex: 0 0 auto;
-}
-
-.upload-flagged-thumb {
-  inline-size: 3.5rem;
-  block-size: 2.75rem;
-  object-fit: cover;
-  border-radius: 8px;
-  border: 1.5px solid var(--border-strong);
-  flex: 0 0 auto;
-}
-
-.upload-flagged-copy {
-  display: flex;
-  flex-direction: column;
-  min-inline-size: 0;
-}
-
-.upload-flagged-name {
-  font-size: 0.95rem;
-  font-weight: 700;
-  line-height: 1.2;
-  color: var(--ink);
-}
-
-.upload-flagged-reason {
-  font-size: 0.9rem;
-  font-weight: 700;
-  line-height: 1.2;
-  color: var(--ochre);
-}
-
 .upload-bucket-list {
   list-style: none;
   padding: 0;

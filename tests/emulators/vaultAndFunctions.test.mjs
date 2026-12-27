@@ -1285,55 +1285,8 @@ describe('Hidden History emulator integration tests', () => {
     assert.deepEqual(res.data, { logged: true, count: 10 });
   });
 
-  test('15. verifyPhotoLocations checks EXIF coords without leaking house anchor, and submitOrMergeTreasure(fromPhotoUpload) allows member upload from home while denying outsiders', async () => {
-    await expectCallableError(
-      outsider.call('verifyPhotoLocations', {
-        houseId,
-        photos: [{ id: 'p0', lat: HOME_LAT, lng: HOME_LNG }],
-      }),
-      'functions/permission-denied'
-    );
-
-    const twentyOne = Array.from({ length: 21 }, (_, idx) => ({
-      id: `p_${idx}`,
-      lat: HOME_LAT,
-      lng: HOME_LNG,
-    }));
-    await expectCallableError(
-      member.call('verifyPhotoLocations', {
-        houseId,
-        photos: twentyOne,
-      }),
-      'functions/invalid-argument'
-    );
-
-    const mixedCheck = await member.call('verifyPhotoLocations', {
-      houseId,
-      photos: [
-        { id: 'at_house', lat: latOffsetMeters(25), lng: HOME_LNG },
-        { id: 'far_away', lat: latOffsetMeters(900), lng: HOME_LNG },
-        { id: 'no_exif', lat: null, lng: null },
-      ],
-    });
-    assert.equal(mixedCheck.data.allMatched, false);
-    assert.equal(mixedCheck.data.maxRadiusMeters, 150);
-    assert.equal('anchorLat' in mixedCheck.data, false);
-    assert.equal('anchorLng' in mixedCheck.data, false);
-    assert.equal(mixedCheck.data.results[0].status, 'matched');
-    assert.equal(mixedCheck.data.results[0].matchesHouse, true);
-    assert.equal(mixedCheck.data.results[1].status, 'outside_house');
-    assert.equal(mixedCheck.data.results[1].matchesHouse, false);
-    assert.ok(mixedCheck.data.results[1].distanceMeters >= 850);
-    assert.equal(mixedCheck.data.results[2].status, 'missing_gps');
-    assert.equal(mixedCheck.data.results[2].matchesHouse, false);
-
-    const allMatchedCheck = await member.call('verifyPhotoLocations', {
-      houseId,
-      photos: [{ id: 'at_house_1', lat: latOffsetMeters(12), lng: HOME_LNG }],
-    });
-    assert.equal(allMatchedCheck.data.allMatched, true);
-
-    // Non-members are still strictly denied even with fromPhotoUpload: true!
+  test('15. submitOrMergeTreasure(fromPhotoUpload) allows verified member upload and preserves smooth angles while denying outsiders', async () => {
+    // Non-members are strictly denied even with fromPhotoUpload: true!
     await expectCallableError(
       outsider.call('submitOrMergeTreasure', {
         houseId,

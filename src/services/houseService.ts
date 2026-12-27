@@ -22,10 +22,8 @@ import type {
   Coordinates,
   HistorianResearchResult,
   HouseMembership,
-  PhotoLocationCheckInput,
   TreasureRecord,
   UserProfile,
-  VerifyPhotoLocationsResponse,
 } from '../types/treasure';
 import { getLiveFirebaseServices } from './firebase';
 import { rankHouseTreasures } from './treasureMerge';
@@ -321,23 +319,6 @@ export async function checkScanProximity(
     lat: coords.lat,
     lng: coords.lng,
     ...(coords.accuracyMeters !== undefined ? { accuracyMeters: coords.accuracyMeters } : {}),
-  });
-}
-
-/**
- * Checks EXIF GPS coordinates from 1..20 selected photos against the house's
- * 150-meter boundary on the server before running AI bucketing or uploading.
- */
-export async function checkHousePhotoLocations(
-  houseId: string,
-  photos: PhotoLocationCheckInput[]
-): Promise<VerifyPhotoLocationsResponse> {
-  return callCloudFunction<
-    { houseId: string; photos: PhotoLocationCheckInput[] },
-    VerifyPhotoLocationsResponse
-  >('verifyPhotoLocations', {
-    houseId,
-    photos,
   });
 }
 

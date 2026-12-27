@@ -2,11 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import type {
   HouseMembership,
   InFlightTreasureSummary,
-  PhotoLocationCheckInput,
   TreasureRecord,
   UploadedPhotoBucket,
   UserProfile,
-  VerifyPhotoLocationsResponse,
 } from '../types/treasure';
 import { bucketUploadedPhotosWithGemini } from '../services/aiCascade';
 import type {
@@ -14,10 +12,7 @@ import type {
   CapturedHuntPhoto,
 } from '../services/backgroundResearch';
 import { logClientError } from '../services/clientLogger';
-import { checkHousePhotoLocations } from '../services/houseService';
 import {
-  extractUploadedPhotosGps,
-  formatPhotoDistancePlain,
   prepareUploadedPhoto,
   type PreparedUploadedPhoto,
 } from '../services/photoUploadProcessor';
@@ -25,11 +20,6 @@ import { toPlainEnglishError } from '../services/plainErrors';
 import { MAX_UPLOAD_PHOTOS } from '../services/treasureMerge';
 
 interface UploadPhotosDialogDeps {
-  extractGpsFn?: (files: File[]) => Promise<PhotoLocationCheckInput[]>;
-  checkLocationsFn?: (
-    houseId: string,
-    photos: PhotoLocationCheckInput[]
-  ) => Promise<VerifyPhotoLocationsResponse>;
   preparePhotoFn?: (file: File, index: number) => Promise<PreparedUploadedPhoto>;
   bucketPhotosFn?: (params: {
     previewDataUrls: string[];
@@ -55,20 +45,11 @@ interface UploadPhotosDialogProps {
 type UploadPhase =
   | 'idle'
   | 'over-limit'
-  | 'checking-location'
-  | 'location-warning'
   | 'preparing'
   | 'grouping'
   | 'researching'
   | 'done'
   | 'error';
-
-interface FlaggedRawPhoto {
-  batchNum: number;
-  fileName: string;
-  previewUrl: string;
-  reasonText: string;
-}
 
 interface BucketProgressRow {
   id: string;
@@ -94,7 +75,6 @@ export function UploadPhotosDialog({
 }: UploadPhotosDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const runIdRef = useRef(0);
-  const objectUrlsRef = useRef<string[]>([]);
 
   const latestPropsRef = useRef({
     user,
@@ -106,25 +86,13 @@ export function UploadPhotosDialog({
   latestPropsRef.current = { user, house, existingTreasures, researchQueue, deps };
 
   const [phase, setPhase] = useState<UploadPhase>('idle');
-  const [maxRadiusMeters, setMaxRadiusMeters] = useState(150);
-  const [outsideCount, setOutsideCount] = useState(0);
-  const [missingCount, setMissingCount] = useState(0);
-  const [flaggedPhotos, setFlaggedPhotos] = useState<FlaggedRawPhoto[]>([]);
   const [preparedCount, setPreparedCount] = useState(0);
   const [bucketRows, setBucketRows] = useState<BucketProgressRow[]>([]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  function revokeFlaggedObjectUrls() {
-    for (const url of objectUrlsRef.current) {
-      URL.revokeObjectURL(url);
-    }
-    objectUrlsRef.current = [];
-  }
-
   useEffect(() => {
     return () => {
       runIdRef.current += 1;
-      revokeFlaggedObjectUrls();
     };
   }, []);
 
@@ -140,7 +108,6 @@ export function UploadPhotosDialog({
   }, [open]);
 
   async function startBucketingAndResearch(batchFiles: File[], myRunId: number) {
-    revokeFlaggedObjectUrls();
     setPhase('preparing');
     setPreparedCount(0);
     setBucketRows([]);
@@ -265,89 +232,20 @@ export function UploadPhotosDialog({
 
     runIdRef.current += 1;
     const myRunId = runIdRef.current;
-    revokeFlaggedObjectUrls();
     setErrorMessage(null);
     setBucketRows([]);
-    setFlaggedPhotos([]);
-    setOutsideCount(0);
-    setMissingCount(0);
 
     if (files.length > MAX_UPLOAD_PHOTOS) {
       setPhase('over-limit');
       return;
     }
 
-    setPhase('checking-location');
-
-    const { house: activeHouse, deps: customDeps } = latestPropsRef.current;
-    const extractGps = customDeps?.extractGpsFn ?? extractUploadedPhotosGps;
-    const checkLocations = customDeps?.checkLocationsFn ?? checkHousePhotoLocations;
-
-    (async () => {
-      try {
-        const gpsInputs = await extractGps(files);
-        if (runIdRef.current !== myRunId) return;
-
-        const checkRes = await checkLocations(activeHouse.houseId, gpsInputs);
-        if (runIdRef.current !== myRunId) return;
-
-        if (checkRes.allMatched) {
-          await startBucketingAndResearch(files, myRunId);
-          return;
-        }
-
-        let outside = 0;
-        let missing = 0;
-        const flagged: FlaggedRawPhoto[] = [];
-
-        checkRes.results.forEach((res, idx) => {
-          if (res.matchesHouse) return;
-          const file = files[idx];
-          if (!file) return;
-          if (res.status === 'outside_house') {
-            outside += 1;
-          } else {
-            missing += 1;
-          }
-          const previewUrl = URL.createObjectURL(file);
-          objectUrlsRef.current.push(previewUrl);
-          flagged.push({
-            batchNum: idx + 1,
-            fileName: file.name || '',
-            previewUrl,
-            reasonText:
-              res.status === 'outside_house'
-                ? formatPhotoDistancePlain(res.distanceMeters)
-                : 'No saved location',
-          });
-        });
-
-        setMaxRadiusMeters(Math.round(checkRes.maxRadiusMeters || 150));
-        setOutsideCount(outside);
-        setMissingCount(missing);
-        setFlaggedPhotos(flagged);
-        setPhase('location-warning');
-      } catch (err) {
-        if (runIdRef.current !== myRunId) return;
-        logClientError('checkHousePhotoLocations', err, {
-          houseId: activeHouse.houseId,
-          fileCount: files.length,
-        });
-        setErrorMessage(
-          toPlainEnglishError(
-            err,
-            'Could not verify the photo locations right now. Please check your connection and try again.'
-          )
-        );
-        setPhase('error');
-      }
-    })();
+    void startBucketingAndResearch(files, myRunId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [batchKey, open]);
 
   function handleDismiss() {
     runIdRef.current += 1;
-    revokeFlaggedObjectUrls();
     onClose();
   }
 
@@ -371,10 +269,6 @@ export function UploadPhotosDialog({
   let headingText = `Upload Photos to ${house.nickname}`;
   if (phase === 'over-limit') {
     headingText = 'Too Many Photos Selected';
-  } else if (phase === 'checking-location') {
-    headingText = `Checking ${files.length} Photo${files.length === 1 ? '' : 's'}...`;
-  } else if (phase === 'location-warning') {
-    headingText = 'Check Photo Location';
   } else if (phase === 'preparing') {
     headingText = `Preparing Photos (${preparedCount} of ${files.length})...`;
   } else if (phase === 'grouping') {
@@ -398,7 +292,6 @@ export function UploadPhotosDialog({
           dialogRef.current.returnValue = '';
         }
         runIdRef.current += 1;
-        revokeFlaggedObjectUrls();
         onClose();
       }}
     >
@@ -425,93 +318,6 @@ export function UploadPhotosDialog({
             <button
               type="button"
               id="btn-upload-cancel-limit"
-              className="btn btn-secondary bottom-bar-btn"
-              onClick={handleDismiss}
-            >
-              Cancel
-            </button>
-          </nav>
-        </div>
-      )}
-
-      {phase === 'checking-location' && (
-        <div className="stack-sm">
-          <progress className="upload-progress" aria-label="Checking photo locations" />
-          <p className="field-hint">
-            Checking whether photo locations match {house.nickname}...
-          </p>
-          <nav aria-label="Cancel check" className="bottom-bar-actions">
-            <button
-              type="button"
-              id="btn-upload-cancel-check"
-              className="btn btn-secondary bottom-bar-btn"
-              onClick={handleDismiss}
-            >
-              Cancel
-            </button>
-          </nav>
-        </div>
-      )}
-
-      {phase === 'location-warning' && (
-        <div className="stack-sm">
-          <div role="alert" className="status-banner status-warn upload-banner-compact">
-            {outsideCount > 0 && (
-              <p style={{ margin: 0 }}>
-                {outsideCount} of {files.length} photo{files.length === 1 ? '' : 's'} taken more
-                than {maxRadiusMeters} meters from {house.nickname}.
-              </p>
-            )}
-            {missingCount > 0 && (
-              <p style={{ margin: outsideCount > 0 ? '0.25rem 0 0' : 0 }}>
-                {missingCount} of {files.length} photo{files.length === 1 ? '' : 's'} missing a
-                saved location.
-              </p>
-            )}
-          </div>
-
-          {flaggedPhotos.length > 0 && (
-            <div className="upload-flagged-strip" aria-label="Photos with location warnings">
-              {flaggedPhotos.map((item) => (
-                <div key={item.batchNum} className="upload-flagged-card">
-                  <img
-                    src={item.previewUrl}
-                    alt={`Photo ${item.batchNum}`}
-                    className="upload-flagged-thumb"
-                  />
-                  <div className="upload-flagged-copy">
-                    <span className="upload-flagged-name">
-                      Photo {item.batchNum}
-                      {item.fileName ? ` (${item.fileName})` : ''}
-                    </span>
-                    <span className="upload-flagged-reason">{item.reasonText}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <nav aria-label="Location warning choices" className="bottom-bar-actions">
-            <button
-              type="button"
-              id="btn-upload-anyway"
-              className="btn btn-primary bottom-bar-btn"
-              onClick={() => void startBucketingAndResearch(files, runIdRef.current)}
-            >
-              Upload Anyway
-            </button>
-            <button
-              type="button"
-              id="btn-upload-pick-again"
-              className="btn btn-secondary bottom-bar-btn"
-              onClick={onPickDifferentPhotos}
-              autoFocus
-            >
-              Pick Again
-            </button>
-            <button
-              type="button"
-              id="btn-upload-cancel-warn"
               className="btn btn-secondary bottom-bar-btn"
               onClick={handleDismiss}
             >

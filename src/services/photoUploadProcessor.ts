@@ -1,5 +1,3 @@
-import exifr from 'exifr';
-import type { PhotoLocationCheckInput } from '../types/treasure';
 import { computeLaplacianSharpness } from '../vision/frameAnalyzer';
 import { PlainEnglishError } from './plainErrors';
 
@@ -9,43 +7,6 @@ export interface PreparedUploadedPhoto {
   fullDataUrl: string;
   previewDataUrl: string;
   sharpness: number;
-}
-
-function isValidLatLng(lat: unknown, lng: unknown): lat is number {
-  return (
-    typeof lat === 'number' &&
-    typeof lng === 'number' &&
-    Number.isFinite(lat) &&
-    Number.isFinite(lng) &&
-    lat >= -90 &&
-    lat <= 90 &&
-    lng >= -180 &&
-    lng <= 180
-  );
-}
-
-/**
- * Extracts EXIF GPS coordinates locally from 1..20 raw image files before any
- * AI call or Cloud Storage upload runs. Missing or stripped EXIF resolves to null.
- */
-export async function extractUploadedPhotosGps(
-  files: File[]
-): Promise<PhotoLocationCheckInput[]> {
-  return Promise.all(
-    files.map(async (file, idx) => {
-      const id = `photo_${idx}`;
-      try {
-        const buffer = await file.arrayBuffer();
-        const gps = await exifr.gps(buffer);
-        if (gps && isValidLatLng(gps.latitude, gps.longitude)) {
-          return { id, lat: gps.latitude, lng: gps.longitude };
-        }
-      } catch {
-        // Missing or unreadable EXIF block -> treat as missing GPS
-      }
-      return { id, lat: null, lng: null };
-    })
-  );
 }
 
 async function decodeImageSource(
@@ -174,15 +135,4 @@ export async function prepareUploadedPhoto(
   } finally {
     decoded.cleanup();
   }
-}
-
-export function formatPhotoDistancePlain(distanceMeters?: number): string {
-  if (typeof distanceMeters !== 'number' || !Number.isFinite(distanceMeters)) {
-    return 'More than 150 meters away';
-  }
-  if (distanceMeters >= 1609) {
-    const miles = Math.round((distanceMeters / 1609.34) * 10) / 10;
-    return miles === 1 ? '1 mile from house' : `${miles} miles from house`;
-  }
-  return `${Math.round(distanceMeters)} meters from house`;
 }

@@ -28,7 +28,6 @@ import {
 } from './security';
 import {
   MAX_GROUNDING_SOURCES,
-  MAX_UPLOAD_PHOTOS,
   clampScoreBreakdown,
   filterSharpPhotoSet,
   mergeTreasurePhotos,
@@ -600,87 +599,6 @@ export const verifyScanProximity = onCall(
       allowed,
       distanceMeters: Math.round(distance),
       maxRadiusMeters,
-    };
-  }
-);
-
-/**
- * Checks EXIF GPS coordinates from 1..20 selected photos against the house's
- * 150m boundary on the server without ever exposing anchorLat/anchorLng to clients.
- */
-export const verifyPhotoLocations = onCall(
-  { enforceAppCheck: true, region: 'us-central1' },
-  async (request) => {
-    const user = requireSignedIn(request.auth);
-    const { houseId: rawHouseId, photos } = request.data ?? {};
-    if (typeof rawHouseId !== 'string' || rawHouseId.trim().length < 4 || rawHouseId.includes('/')) {
-      throw new HttpsError('invalid-argument', 'Missing family house.');
-    }
-    const houseId = rawHouseId.trim();
-    if (!Array.isArray(photos) || photos.length === 0 || photos.length > MAX_UPLOAD_PHOTOS) {
-      throw new HttpsError(
-        'invalid-argument',
-        `Please choose between 1 and ${MAX_UPLOAD_PHOTOS} photos at one time.`
-      );
-    }
-
-    const houseRef = db.collection('houses').doc(houseId);
-    const memberSnap = await houseRef.collection('members').doc(user.uid).get();
-    if (!memberSnap.exists) {
-      throw new HttpsError(
-        'permission-denied',
-        'You must join this house with the six-digit family code first.'
-      );
-    }
-
-    const secretSnap = await db.collection('houseSecrets').doc(houseId).get();
-    if (!secretSnap.exists) {
-      throw new HttpsError('not-found', 'House location record not found.');
-    }
-    const secret = secretSnap.data()!;
-    const anchorLat = Number(secret.anchorLat);
-    const anchorLng = Number(secret.anchorLng);
-    const maxRadiusMeters = resolveMaxHouseRadiusMeters(secret.maxRadiusMeters);
-
-    const results = photos.map((entry: unknown, idx: number) => {
-      const obj = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
-      const id =
-        typeof obj.id === 'string' && obj.id.trim().length > 0
-          ? obj.id.trim().slice(0, 80)
-          : `photo_${idx}`;
-      const rawLat = obj.lat;
-      const rawLng = obj.lng;
-      if (rawLat === null || rawLat === undefined || rawLng === null || rawLng === undefined) {
-        return {
-          id,
-          status: 'missing_gps' as const,
-          matchesHouse: false,
-        };
-      }
-      if (
-        typeof rawLat !== 'number' ||
-        typeof rawLng !== 'number' ||
-        !isValidLatitude(rawLat) ||
-        !isValidLongitude(rawLng)
-      ) {
-        throw new HttpsError('invalid-argument', 'One of the photo locations could not be read.');
-      }
-      const distanceMeters = Math.round(
-        haversineDistanceMeters(anchorLat, anchorLng, rawLat, rawLng)
-      );
-      const matchesHouse = distanceMeters <= maxRadiusMeters;
-      return {
-        id,
-        status: matchesHouse ? ('matched' as const) : ('outside_house' as const),
-        matchesHouse,
-        distanceMeters,
-      };
-    });
-
-    return {
-      maxRadiusMeters,
-      allMatched: results.every((r) => r.matchesHouse),
-      results,
     };
   }
 );
