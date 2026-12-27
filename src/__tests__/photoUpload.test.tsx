@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UploadPhotosDialog } from '../components/UploadPhotosDialog';
 import { parsePhotoBucketsResponse } from '../services/aiCascade';
 import { BackgroundResearchQueue } from '../services/backgroundResearch';
-import { formatPhotoDistancePlain } from '../services/photoUploadProcessor';
+import { extractUploadedPhotosGps, formatPhotoDistancePlain } from '../services/photoUploadProcessor';
 import { filterSharpPhotoSet, mergeTreasurePhotos } from '../services/treasureMerge';
 
 describe('Photo upload bucketing, hero selection, and pre-AI GPS warning', () => {
@@ -410,5 +410,93 @@ describe('Photo upload bucketing, hero selection, and pre-AI GPS warning', () =>
     expect(container.textContent).not.toContain('Check Photo Location');
     expect(container.textContent).toContain("Saved 1 Item to Grandma Rose's House");
     expect(container.textContent).toContain('Brass Pocket Compass');
+  });
+
+  it('extracts EXIF GPS even when preceded by >120 KB of UltraHDR header segments and returns null when stripped', async () => {
+    const makeSegment = (marker: number, payload: Uint8Array): Uint8Array<ArrayBuffer> => {
+      const seg = new Uint8Array(4 + payload.length);
+      seg[0] = 0xff;
+      seg[1] = marker;
+      const view = new DataView(seg.buffer);
+      view.setUint16(2, payload.length + 2, false);
+      seg.set(payload, 4);
+      return seg;
+    };
+
+    const gpsOffset = 26;
+    const latOffset = gpsOffset + 54;
+    const lonOffset = latOffset + 24;
+    const exifPayload = new Uint8Array(6 + lonOffset + 24);
+    exifPayload.set([0x45, 0x78, 0x69, 0x66, 0x00, 0x00], 0); // "Exif\0\0"
+    const tiff = new DataView(exifPayload.buffer, 6);
+    tiff.setUint16(0, 0x4949, false); // "II" little-endian
+    tiff.setUint16(2, 42, true);
+    tiff.setUint32(4, 8, true);
+    tiff.setUint16(8, 1, true);
+    tiff.setUint16(10, 0x8825, true); // GPSInfo tag
+    tiff.setUint16(12, 4, true);
+    tiff.setUint32(14, 1, true);
+    tiff.setUint32(18, gpsOffset, true);
+    tiff.setUint32(22, 0, true);
+
+    let p = gpsOffset;
+    tiff.setUint16(p, 4, true);
+    p += 2;
+    // GPSLatitudeRef = 'N'
+    tiff.setUint16(p, 1, true);
+    tiff.setUint16(p + 2, 2, true);
+    tiff.setUint32(p + 4, 2, true);
+    exifPayload[6 + p + 8] = 0x4e;
+    p += 12;
+    // GPSLatitude = 37 deg 46 min 30 sec
+    tiff.setUint16(p, 2, true);
+    tiff.setUint16(p + 2, 5, true);
+    tiff.setUint32(p + 4, 3, true);
+    tiff.setUint32(p + 8, latOffset, true);
+    p += 12;
+    // GPSLongitudeRef = 'W'
+    tiff.setUint16(p, 3, true);
+    tiff.setUint16(p + 2, 2, true);
+    tiff.setUint32(p + 4, 2, true);
+    exifPayload[6 + p + 8] = 0x57;
+    p += 12;
+    // GPSLongitude = 122 deg 25 min 10 sec
+    tiff.setUint16(p, 4, true);
+    tiff.setUint16(p + 2, 5, true);
+    tiff.setUint32(p + 4, 3, true);
+    tiff.setUint32(p + 8, lonOffset, true);
+    p += 12;
+    tiff.setUint32(p, 0, true);
+
+    tiff.setUint32(latOffset, 37, true);
+    tiff.setUint32(latOffset + 4, 1, true);
+    tiff.setUint32(latOffset + 8, 46, true);
+    tiff.setUint32(latOffset + 12, 1, true);
+    tiff.setUint32(latOffset + 16, 30, true);
+    tiff.setUint32(latOffset + 20, 1, true);
+
+    tiff.setUint32(lonOffset, 122, true);
+    tiff.setUint32(lonOffset + 4, 1, true);
+    tiff.setUint32(lonOffset + 8, 25, true);
+    tiff.setUint32(lonOffset + 12, 1, true);
+    tiff.setUint32(lonOffset + 16, 10, true);
+    tiff.setUint32(lonOffset + 20, 1, true);
+
+    const padSeg = makeSegment(0xe2, new Uint8Array(60000));
+    const exifSeg = makeSegment(0xe1, exifPayload);
+    const ultraHdrFile = new File(
+      [new Uint8Array([0xff, 0xd8]), padSeg, padSeg, exifSeg, new Uint8Array([0xff, 0xd9])],
+      'ultrahdr.jpg',
+      { type: 'image/jpeg' }
+    );
+    const strippedFile = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], 'stripped.jpg', {
+      type: 'image/jpeg',
+    });
+
+    const coords = await extractUploadedPhotosGps([ultraHdrFile, strippedFile]);
+    expect(coords[0].id).toBe('photo_0');
+    expect(coords[0].lat).toBeCloseTo(37.775, 3);
+    expect(coords[0].lng).toBeCloseTo(-122.4194, 3);
+    expect(coords[1]).toEqual({ id: 'photo_1', lat: null, lng: null });
   });
 });

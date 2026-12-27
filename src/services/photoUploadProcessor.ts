@@ -35,7 +35,8 @@ export async function extractUploadedPhotosGps(
     files.map(async (file, idx) => {
       const id = `photo_${idx}`;
       try {
-        const gps = await exifr.gps(file);
+        const buffer = await file.arrayBuffer();
+        const gps = await exifr.gps(buffer);
         if (gps && isValidLatLng(gps.latitude, gps.longitude)) {
           return { id, lat: gps.latitude, lng: gps.longitude };
         }
