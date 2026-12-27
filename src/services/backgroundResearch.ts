@@ -132,6 +132,19 @@ export class BackgroundResearchQueue {
   private readonly pendingQueue: Array<{ jobId: string; revision: number }> = [];
   private activeWorkers = 0;
   private nextSeq = 1;
+  private wakeLockWanted = false;
+  private wakeLockSentinel: WakeLockSentinel | null = null;
+  private wakeLockRequesting = false;
+  private visibilityListenerBound = false;
+  private readonly handleVisibilityChange = () => {
+    if (
+      this.wakeLockWanted &&
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'visible'
+    ) {
+      void this.acquireWakeLock();
+    }
+  };
 
   constructor(deps: BackgroundResearchQueueDeps) {
     this.maxConcurrency = Math.max(1, deps.maxConcurrency ?? 2);
@@ -149,6 +162,59 @@ export class BackgroundResearchQueue {
     this.saveFn = deps.saveFn ?? saveOrMergeHouseTreasure;
     this.onTreasureSaved = deps.onTreasureSaved;
     this.onJobError = deps.onJobError;
+  }
+
+  private async acquireWakeLock(): Promise<void> {
+    if (
+      !this.wakeLockWanted ||
+      this.wakeLockSentinel ||
+      this.wakeLockRequesting ||
+      typeof navigator === 'undefined' ||
+      !('wakeLock' in navigator) ||
+      (typeof document !== 'undefined' && document.visibilityState !== 'visible')
+    ) {
+      return;
+    }
+    this.wakeLockRequesting = true;
+    try {
+      const lock = await navigator.wakeLock.request('screen');
+      if (!this.wakeLockWanted) {
+        await lock.release().catch(() => {});
+        return;
+      }
+      this.wakeLockSentinel = lock;
+      lock.addEventListener('release', () => {
+        if (this.wakeLockSentinel === lock) {
+          this.wakeLockSentinel = null;
+        }
+      });
+    } catch {
+      // Ignore if wake lock is unsupported or declined by battery saver.
+    } finally {
+      this.wakeLockRequesting = false;
+    }
+  }
+
+  private syncWakeLock(): void {
+    const needed = this.activeWorkers > 0 || this.pendingQueue.length > 0;
+    this.wakeLockWanted = needed;
+    if (needed) {
+      if (!this.visibilityListenerBound && typeof document !== 'undefined') {
+        this.visibilityListenerBound = true;
+        document.addEventListener('visibilitychange', this.handleVisibilityChange);
+      }
+      void this.acquireWakeLock();
+      return;
+    }
+    if (this.visibilityListenerBound && typeof document !== 'undefined') {
+      this.visibilityListenerBound = false;
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+    const current = this.wakeLockSentinel;
+    this.wakeLockSentinel = null;
+    if (current) {
+      void current.release().catch(() => {});
+    }
   }
 
   enqueue(input: EnqueueTreasureResearchInput): string {
@@ -386,6 +452,7 @@ export class BackgroundResearchQueue {
         this.pump();
       });
     }
+    this.syncWakeLock();
   }
 
   private rememberUploadedUrls(

@@ -107,6 +107,66 @@ export function UploadPhotosDialog({
     }
   }, [open]);
 
+  const keepScreenAwake =
+    open && (phase === 'preparing' || phase === 'grouping' || phase === 'researching');
+
+  useEffect(() => {
+    if (!keepScreenAwake || typeof navigator === 'undefined' || !('wakeLock' in navigator)) {
+      return;
+    }
+
+    let active = true;
+    let sentinel: WakeLockSentinel | null = null;
+
+    const acquire = async () => {
+      if (
+        !active ||
+        sentinel ||
+        (typeof document !== 'undefined' && document.visibilityState !== 'visible')
+      ) {
+        return;
+      }
+      try {
+        const lock = await navigator.wakeLock.request('screen');
+        if (!active) {
+          await lock.release().catch(() => {});
+          return;
+        }
+        sentinel = lock;
+        lock.addEventListener('release', () => {
+          if (sentinel === lock) {
+            sentinel = null;
+          }
+        });
+      } catch {
+        // Ignore when browser denies wake lock (e.g. battery saver or background tab).
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void acquire();
+      }
+    };
+
+    void acquire();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    return () => {
+      active = false;
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+      const current = sentinel;
+      sentinel = null;
+      if (current) {
+        void current.release().catch(() => {});
+      }
+    };
+  }, [keepScreenAwake]);
+
   async function startBucketingAndResearch(batchFiles: File[], myRunId: number) {
     setPhase('preparing');
     setPreparedCount(0);
@@ -338,6 +398,12 @@ export function UploadPhotosDialog({
             max={100}
             aria-label="Photo upload and research progress"
           />
+
+          {(phase === 'preparing' || phase === 'grouping' || phase === 'researching') && (
+            <p className="status-banner status-info upload-banner-compact">
+              Please keep your phone open on this page until saving finishes.
+            </p>
+          )}
 
           {(phase === 'preparing' || phase === 'grouping') && (
             <p className="field-hint">

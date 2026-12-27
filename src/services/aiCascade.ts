@@ -23,7 +23,7 @@ const SCOUT_PRIMARY_TIMEOUT_MS = 12_000;
 const SCOUT_FALLBACK_TIMEOUT_MS = 10_000;
 const BUCKET_PRIMARY_TIMEOUT_MS = 35_000;
 const BUCKET_FALLBACK_TIMEOUT_MS = 25_000;
-const HISTORIAN_TIMEOUT_MS = 60_000;
+const HISTORIAN_TIMEOUT_MS = 120_000;
 
 function createCodedAiError(code: string, message: string): Error {
   const err = new Error(message) as Error & { code: string };

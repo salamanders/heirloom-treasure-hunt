@@ -288,5 +288,121 @@ describe('Photo upload bucketing, hero selection, and multi-item research', () =
     expect(container.textContent).toContain("Saved 2 Items to Grandma Rose's House");
     expect(container.textContent).toContain('Researched Silver Teapot');
     expect(container.textContent).toContain('Researched Slag Glass Lamp');
+    expect(container.textContent).not.toContain(
+      'Please keep your phone open on this page until saving finishes.'
+    );
+  });
+
+  it('holds a screen wake lock and shows the keep-open notice while researching, then releases both when saving finishes', async () => {
+    const releaseMock = vi.fn(async () => {});
+    const requestWakeLockMock = vi.fn(async () => ({
+      released: false,
+      type: 'screen' as const,
+      release: releaseMock,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(() => true),
+      onrelease: null,
+    }));
+
+    Object.defineProperty(navigator, 'wakeLock', {
+      configurable: true,
+      value: { request: requestWakeLockMock },
+    });
+
+    let finishResearch!: () => void;
+    const researchGate = new Promise<void>((resolve) => {
+      finishResearch = resolve;
+    });
+
+    try {
+      const files = [new File(['a'], 'IMG_6001.JPG', { type: 'image/jpeg' })];
+      const queue = new BackgroundResearchQueue({
+        researchFn: async ({ workingTitle }) => {
+          await researchGate;
+          return {
+            title: workingTitle,
+            eraGuess: '1920s',
+            visualSummary: workingTitle,
+            authenticityStatus: 'Likely Authentic Original',
+            ageAndAuthenticityScore: 36,
+            conversationSparkScore: 24,
+            historicalStoryScore: 15,
+            coolnessScore: 75,
+            historicalStory: 'Story.',
+            groundingSources: [],
+          };
+        },
+        saveFn: async ({ research }) => ({
+          treasureId: 'tr_cradle_1',
+          title: research.title,
+          coolnessScore: research.coolnessScore,
+          merged: false,
+          skippedDeleted: false,
+          uploadedUrlByDataUrl: {},
+        }),
+      });
+
+      await act(async () => {
+        root.render(
+          <UploadPhotosDialog
+            open={true}
+            files={files}
+            batchKey={1}
+            user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
+            house={{
+              houseId: 'h1',
+              nickname: "Grandma Rose's House",
+              role: 'creator',
+              joinedAtIso: '2026-12-25T00:00:00Z',
+            }}
+            existingTreasures={[]}
+            researchQueue={queue}
+            onPickDifferentPhotos={() => {}}
+            onViewLeaderboard={() => {}}
+            onClose={() => {}}
+            deps={{
+              preparePhotoFn: async (file, index) => ({
+                index,
+                fileName: file.name,
+                fullDataUrl: 'data:image/jpeg;base64,full_0',
+                previewDataUrl: 'data:image/jpeg;base64,prev_0',
+                sharpness: 74,
+              }),
+              bucketPhotosFn: async () => [
+                {
+                  workingTitle: 'Wooden Rocking Cradle',
+                  visualSummary: 'Carved wooden cradle',
+                  matchedExistingTreasureId: null,
+                  photoIndices: [0],
+                  detailPhotoIndices: [],
+                  heroPhotoIndex: 0,
+                },
+              ],
+            }}
+          />
+        );
+        await new Promise((r) => setTimeout(r, 30));
+      });
+
+      expect(requestWakeLockMock).toHaveBeenCalledWith('screen');
+      expect(container.textContent).toContain('Researching 1 Item (0 of 1)...');
+      expect(container.textContent).toContain(
+        'Please keep your phone open on this page until saving finishes.'
+      );
+
+      await act(async () => {
+        finishResearch();
+        await new Promise((r) => setTimeout(r, 40));
+      });
+
+      expect(container.textContent).toContain("Saved 1 Item to Grandma Rose's House");
+      expect(container.textContent).not.toContain(
+        'Please keep your phone open on this page until saving finishes.'
+      );
+      expect(releaseMock).toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(navigator, 'wakeLock');
+    }
   });
 });

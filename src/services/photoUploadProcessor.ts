@@ -79,7 +79,7 @@ function renderScaledCanvas(
 }
 
 /**
- * Decodes a single uploaded image file, renders a 1280px JPEG for Stage 3 research
+ * Decodes a single uploaded image file, renders a 960px JPEG for Stage 3 research
  * and Cloud Storage (stripping raw EXIF metadata), a compact 512px JPEG for fast
  * multi-photo AI bucketing, and computes Laplacian sharpness.
  */
@@ -101,7 +101,7 @@ export async function prepareUploadedPhoto(
       decoded.source,
       decoded.width,
       decoded.height,
-      1280
+      960
     );
     const { canvas: previewCanvas } = renderScaledCanvas(
       decoded.source,
@@ -128,7 +128,7 @@ export async function prepareUploadedPhoto(
     return {
       index,
       fileName: file.name || `Photo ${index + 1}`,
-      fullDataUrl: fullCanvas.toDataURL('image/jpeg', 0.86),
+      fullDataUrl: fullCanvas.toDataURL('image/jpeg', 0.84),
       previewDataUrl: previewCanvas.toDataURL('image/jpeg', 0.76),
       sharpness,
     };
