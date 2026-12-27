@@ -9,7 +9,7 @@ export interface OverlayBox {
   hideLabelPill?: boolean;
 }
 
-export function drawRoundedRect(
+function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
@@ -31,7 +31,7 @@ export function drawRoundedRect(
  * Draws a calm, Google-Maps-style pointer arrow strictly inside screen margins.
  * Zero audio or flashing.
  */
-export function drawPointerArrow(
+function drawPointerArrow(
   ctx: CanvasRenderingContext2D,
   fromX: number,
   fromY: number,
@@ -84,7 +84,7 @@ export function drawPointerArrow(
   ctx.restore();
 }
 
-export function drawOverlays(
+function drawOverlays(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,

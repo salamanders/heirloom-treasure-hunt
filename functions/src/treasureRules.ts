@@ -10,10 +10,10 @@ export interface ScoreBreakdown {
   coolnessScore: number;           // 1..100 total, ZERO resale value influence
 }
 
-export const MIN_OVERVIEW_HERO_SHARPNESS = 25;
-export const MIN_DETAIL_PHOTO_SHARPNESS = 25;
-export const MIN_ADDITIONAL_PHOTO_SHARPNESS = 45;
-export const MAX_ADDITIONAL_SHARPNESS_DROP = 12;
+const MIN_OVERVIEW_HERO_SHARPNESS = 25;
+const MIN_DETAIL_PHOTO_SHARPNESS = 25;
+const MIN_ADDITIONAL_PHOTO_SHARPNESS = 45;
+const MAX_ADDITIONAL_SHARPNESS_DROP = 12;
 export const MAX_ADDITIONAL_PHOTOS = 5;
 export const MAX_GROUNDING_SOURCES = 10;
 
@@ -88,7 +88,7 @@ export function normalizeAuthenticityStatus(value: unknown): AuthenticityStatus 
   return 'Needs More Clues';
 }
 
-export function isKeepableAdditionalPhoto(
+function isKeepableAdditionalPhoto(
   photoSharpness: number,
   heroSharpness: number,
   isDetail?: boolean

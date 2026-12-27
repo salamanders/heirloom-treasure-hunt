@@ -37,7 +37,7 @@ interface PositionedWorldTag {
  * multi-line pills well clear of the bottom guidance bar (top <= 68%) and side edges,
  * and placing full-height items (like a chair filling the screen) comfortably inside the box.
  */
-export function layoutFloatingWorldTags(tags: FloatingWorldTag[]): PositionedWorldTag[] {
+function layoutFloatingWorldTags(tags: FloatingWorldTag[]): PositionedWorldTag[] {
   const placed: PositionedWorldTag[] = [];
   for (const tag of tags) {
     const [ymin, xmin, ymax, xmax] = tag.box2d;

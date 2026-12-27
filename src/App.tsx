@@ -35,7 +35,7 @@ const SCREEN_TITLES: Record<AppScreen, string> = {
   leaderboard: "Our Family's Hidden History List | Hidden History",
 };
 
-export function App() {
+function App() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [screen, setScreen] = useState<AppScreen>('welcome');

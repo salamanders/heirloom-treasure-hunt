@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "test": "vitest",
     "test:emulators": "npm --prefix functions run build && npx -y firebase-tools@15 emulators:exec --only auth,firestore,storage,functions --project demo-heirloom-test 'node --test tests/emulators/vaultAndFunctions.test.mjs && VITEST_EMULATORS=1 VITE_FIREBASE_API_KEY=demo-api-key VITE_FIREBASE_AUTH_DOMAIN=demo-heirloom-test.firebaseapp.com VITE_FIREBASE_PROJECT_ID=demo-heirloom-test VITE_FIREBASE_STORAGE_BUCKET=demo-heirloom-test.appspot.com VITE_FIREBASE_APP_ID=1:000000000000:web:emulator VITE_RECAPTCHA_SITE_KEY= npx vitest run --environment node tests/emulators/clientSaveFlow.test.ts'",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "knip": "knip"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.5.0",
@@ -24,6 +25,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",
     "jsdom": "^31.3.0",
+    "knip": "^6.58.0",
     "typescript": "^7.1.2",
     "vite": "^8.4.6",
     "vitest": "^5.1.2"

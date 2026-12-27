@@ -1,9 +1,9 @@
 import { httpsCallable } from 'firebase/functions';
 import { getLiveFirebaseServices } from './firebase';
 
-export type DiagnosticLevel = 'error' | 'warn';
+type DiagnosticLevel = 'error' | 'warn';
 
-export interface DiagnosticEvent {
+interface DiagnosticEvent {
   level: DiagnosticLevel;
   context: string;
   message: string;
@@ -13,7 +13,7 @@ export interface DiagnosticEvent {
   clientTime: string;
 }
 
-export interface DiagnosticBatchPayload {
+interface DiagnosticBatchPayload {
   events: DiagnosticEvent[];
   env: {
     ua: string;
@@ -22,7 +22,7 @@ export interface DiagnosticBatchPayload {
   };
 }
 
-export interface DiagnosticBatcherOptions {
+interface DiagnosticBatcherOptions {
   dedupeWindowMs?: number;
   debounceMs?: number;
   maxEventsPerBatch?: number;
@@ -50,7 +50,7 @@ function defaultEnv(): DiagnosticBatchPayload['env'] {
   };
 }
 
-export class DiagnosticBatcher {
+class DiagnosticBatcher {
   private readonly dedupeWindowMs: number;
   private readonly debounceMs: number;
   private readonly maxEventsPerBatch: number;

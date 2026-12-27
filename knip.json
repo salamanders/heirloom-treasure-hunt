@@ -1,0 +1,9 @@
+{
+  "ignoreBinaries": ["firebase"],
+  "workspaces": {
+    ".": {
+      "entry": ["tests/emulators/*.test.{mjs,ts}"]
+    },
+    "functions": {}
+  }
+}

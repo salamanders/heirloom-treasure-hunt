@@ -2,9 +2,9 @@ import type { ImageEmbedder } from '@mediapipe/tasks-vision';
 import { logClientWarn } from '../services/clientLogger';
 
 // Verified HTTP 200 with Access-Control-Allow-Origin: * on Dec 24, 2026.
-export const MEDIAPIPE_WASM_BASE =
+const MEDIAPIPE_WASM_BASE =
   'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
-export const MOBILENET_EMBEDDER_MODEL_URL =
+const MOBILENET_EMBEDDER_MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/image_embedder/mobilenet_v3_small/float32/1/mobilenet_v3_small.tflite';
 
 export const MIN_VISUAL_DETAIL_SCORE = 5.0;

@@ -70,14 +70,14 @@ export interface HistorianResearchResult {
   bestHeroPhotoIndex?: number;
 }
 
-export interface TreasureContributor {
+interface TreasureContributor {
   uid: string;
   name: string;
   contributedAt: string;
   note: string;
 }
 
-export interface TreasurePhoto {
+interface TreasurePhoto {
   url: string;
   sharpness: number;
   takenByName: string;

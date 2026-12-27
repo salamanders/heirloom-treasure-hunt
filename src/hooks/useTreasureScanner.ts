@@ -49,8 +49,8 @@ const MIN_SCOUT_SHARPNESS = 20;
 const ACTIVE_FOCUS_TTL_MS = 45_000;
 const MAX_FOCUS_CLUSTER_PHOTOS = 6;
 
-export const INITIAL_GUIDE_HEADING = 'Looking Around the Room';
-export const INITIAL_GUIDE_TEXT =
+const INITIAL_GUIDE_HEADING = 'Looking Around the Room';
+const INITIAL_GUIDE_TEXT =
   'Point your camera steadily at a shelf, wall, drawer, or piece of furniture to spot hidden history around you.';
 
 interface ActiveFocusSession {

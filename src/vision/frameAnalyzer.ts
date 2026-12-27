@@ -437,7 +437,7 @@ export function getBoxAreaRatio(box: BoundingBox2D): number {
   return (w * h) / 1_000_000;
 }
 
-export function getBoxCenterOffsetFromMiddle(box: BoundingBox2D): number {
+function getBoxCenterOffsetFromMiddle(box: BoundingBox2D): number {
   const [ymin, xmin, ymax, xmax] = box;
   const cy = (ymin + ymax) / 2;
   const cx = (xmin + xmax) / 2;
@@ -481,7 +481,7 @@ export function computeCoverCropRect(
  * Only draw a pointer arrow for small, off-center targets.
  * Suppresses arrows when an item already fills a large share of the frame or sits near the middle.
  */
-export function shouldShowPointerArrow(box: BoundingBox2D): boolean {
+function shouldShowPointerArrow(box: BoundingBox2D): boolean {
   if (getBoxAreaRatio(box) >= 0.22) {
     return false;
   }

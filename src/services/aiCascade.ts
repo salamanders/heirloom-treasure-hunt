@@ -154,7 +154,7 @@ function parseStageJson(
   return parsed;
 }
 
-export const CLOSER_DIRECTIONS = [
+const CLOSER_DIRECTIONS = [
   'none',
   'closer',
   'super_close',
@@ -177,9 +177,9 @@ export const CLOSER_DIRECTIONS = [
   'hold_steadier',
 ] as const;
 
-export type CloserDirectionCode = (typeof CLOSER_DIRECTIONS)[number];
+type CloserDirectionCode = (typeof CLOSER_DIRECTIONS)[number];
 
-export const CLOSER_DIRECTION_HINTS: Record<Exclude<CloserDirectionCode, 'none'>, string> = {
+const CLOSER_DIRECTION_HINTS: Record<Exclude<CloserDirectionCode, 'none'>, string> = {
   closer: 'Lean a little closer for a clearer detail shot, or keep looking around.',
   super_close: 'Move very close to capture the fine surface details, or keep looking around.',
   avoid_glare: 'Tilt slightly to avoid glare on the glass or shiny surface, or keep looking around.',
@@ -201,7 +201,7 @@ export const CLOSER_DIRECTION_HINTS: Record<Exclude<CloserDirectionCode, 'none'>
   hold_steadier: 'Hold steady a moment longer for an extra-sharp close-up, or keep looking around.',
 };
 
-export const ACTIVE_FOCUS_RELATIONS: readonly ActiveFocusRelation[] = [
+const ACTIVE_FOCUS_RELATIONS: readonly ActiveFocusRelation[] = [
   'none',
   'same_item_new_clue',
   'same_item_better_overview',

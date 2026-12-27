@@ -149,7 +149,7 @@ export async function signInWithGoogle(): Promise<UserProfile> {
   return toUserProfile(result.user);
 }
 
-export function extractJoinedAtIso(rawJoinedAt: unknown): string {
+function extractJoinedAtIso(rawJoinedAt: unknown): string {
   if (typeof rawJoinedAt === 'string' && rawJoinedAt.trim().length > 0) {
     return rawJoinedAt.trim();
   }

@@ -37,7 +37,7 @@ export interface FirebaseModelNames {
 
 // Default stable Firebase AI Logic model names (current as of Dec 2026).
 // Remote Config overrides these without needing a code redeploy.
-export const DEFAULT_MODEL_NAMES: FirebaseModelNames = {
+const DEFAULT_MODEL_NAMES: FirebaseModelNames = {
   stage1Scout: 'gemini-3.5-flash-lite',
   stage2Coach: 'gemini-helium',
   stage3Historian: 'gemini-4-neon',

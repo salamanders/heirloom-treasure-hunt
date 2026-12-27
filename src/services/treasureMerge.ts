@@ -4,32 +4,21 @@ import type {
 } from '../types/treasure';
 import {
   MAX_ADDITIONAL_PHOTOS,
-  MAX_ADDITIONAL_SHARPNESS_DROP,
   MAX_GROUNDING_SOURCES,
-  MIN_ADDITIONAL_PHOTO_SHARPNESS,
   clampScoreBreakdown,
   filterSharpPhotoSet,
-  isKeepableAdditionalPhoto,
   mergeTreasurePhotos,
   normalizeAuthenticityStatus,
-  poolAndSortPhotos,
   sanitizeGroundingSources,
-  type GroundingSourceRule,
-  type ScoreBreakdown,
 } from '../../functions/src/treasureRules';
 
-export type { GroundingSourceRule, ScoreBreakdown };
 export {
   MAX_ADDITIONAL_PHOTOS,
-  MAX_ADDITIONAL_SHARPNESS_DROP,
   MAX_GROUNDING_SOURCES,
-  MIN_ADDITIONAL_PHOTO_SHARPNESS,
   clampScoreBreakdown,
   filterSharpPhotoSet,
-  isKeepableAdditionalPhoto,
   mergeTreasurePhotos,
   normalizeAuthenticityStatus,
-  poolAndSortPhotos,
   sanitizeGroundingSources,
 };
 
