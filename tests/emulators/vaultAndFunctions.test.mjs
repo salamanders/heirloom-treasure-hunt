@@ -44,7 +44,7 @@ const requireFromFunctions = createRequire(
   new URL('../../functions/package.json', import.meta.url)
 );
 const { initializeApp: initAdminApp, deleteApp: deleteAdminApp } = requireFromFunctions('firebase-admin/app');
-const { FieldValue, getFirestore: getAdminFirestore } = requireFromFunctions('firebase-admin/firestore');
+const { getFirestore: getAdminFirestore } = requireFromFunctions('firebase-admin/firestore');
 const { getStorage: getAdminStorage } = requireFromFunctions('firebase-admin/storage');
 
 const adminApp = initAdminApp({
@@ -658,11 +658,6 @@ describe('Hidden History emulator integration tests', () => {
   });
 
   test('8. Storage rules enforce membership, uid-scoped create/delete, no overwrite, and no deleting others', async () => {
-    const legacyPath = `houses/${houseId}/treasures/legacy-photo.jpg`;
-    await adminBucket.file(legacyPath).save(Buffer.from(TINY_JPEG), {
-      contentType: 'image/jpeg',
-    });
-
     const ownerPhoto = await uploadTreasurePhoto(owner, houseId, 'rules-check.jpg');
 
     // Non-member denied read & create.
@@ -679,8 +674,7 @@ describe('Hidden History emulator integration tests', () => {
       'outsider create storage'
     );
 
-    // Member can read both legacy and uid-scoped photos.
-    assert.ok(await getDownloadURL(storageRef(member.storage, legacyPath)));
+    // Member can read uid-scoped photos.
     assert.ok(await getDownloadURL(storageRef(member.storage, ownerPhoto.path)));
 
     // Member cannot create under another member's uid path.
@@ -870,7 +864,7 @@ describe('Hidden History emulator integration tests', () => {
     assert.equal(deniedFar.data.allowed, false);
   });
 
-  test('11. getHouseInviteCode enforces membership, 150m radius, and backfills missing legacy encryptedCode', async () => {
+  test('11. getHouseInviteCode enforces membership and 150m radius', async () => {
     await expectCallableError(
       outsider.call('getHouseInviteCode', {
         houseId,
@@ -895,33 +889,6 @@ describe('Hidden History emulator integration tests', () => {
       lng: HOME_LNG,
     });
     assert.equal(memberCode.data.sixDigitCode, sixDigitCode);
-
-    const legacyOwner = await createSignedInClient('legacy-owner');
-    const legacyCreated = await legacyOwner.call('createHouse', {
-      nickname: 'Legacy Vault House',
-      lat: HOME_LAT,
-      lng: HOME_LNG,
-    });
-    const legacyHouseId = legacyCreated.data.houseId;
-    await adminDb.collection('houseSecrets').doc(legacyHouseId).update({
-      encryptedCode: FieldValue.delete(),
-    });
-
-    const backfilledRes = await legacyOwner.call('getHouseInviteCode', {
-      houseId: legacyHouseId,
-      lat: HOME_LAT,
-      lng: HOME_LNG,
-    });
-    const backfilledCode = backfilledRes.data.sixDigitCode;
-    assert.match(backfilledCode, /^\d{6}$/);
-
-    const legacyJoiner = await createSignedInClient('legacy-joiner');
-    const joinedLegacy = await legacyJoiner.call('joinHouse', {
-      sixDigitCode: backfilledCode,
-      lat: HOME_LAT,
-      lng: HOME_LNG,
-    });
-    assert.equal(joinedLegacy.data.houseId, legacyHouseId);
   });
 
   test('12. mergeFamilyHouses enforces security checks, merges treasures/members, and relocates Storage photos', async () => {

@@ -675,14 +675,3 @@ export function cropNormalizedBoxWithSharpness(
 
   return { dataUrl: cropCanvas.toDataURL('image/jpeg', 0.88), sharpness };
 }
-
-/**
- * Extracts a padded JPEG crop from a canvas using Gemini normalized [ymin, xmin, ymax, xmax] (0..1000) coordinates.
- */
-export function cropNormalizedBoxToDataUrl(
-  sourceCanvas: HTMLCanvasElement,
-  box: BoundingBox2D,
-  paddingRatio: number = 0.14
-): string {
-  return cropNormalizedBoxWithSharpness(sourceCanvas, box, paddingRatio).dataUrl;
-}

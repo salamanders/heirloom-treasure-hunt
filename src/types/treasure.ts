@@ -120,7 +120,6 @@ export interface TreasureRecord {
   contributors: TreasureContributor[];
   groundingSources: GroundingSource[];
   houseRank?: number;
-  mergedNotice?: string;
 }
 
 export interface CompletedFindSummary {
@@ -161,5 +160,4 @@ export type HuntStage =
   | 'scouting'
   | 'guide-closer'
   | 'tagged-live'
-  | 'crop-picker'
   | 'outside-house-blocked';

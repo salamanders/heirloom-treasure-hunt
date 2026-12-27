@@ -450,8 +450,7 @@ p, li {
   background-color: #1F1915;
 }
 
-.camera-video,
-.camera-frozen-photo {
+.camera-video {
   position: absolute;
   inset: 0;
   inline-size: 100%;
@@ -667,67 +666,6 @@ p, li {
   padding-block: max(0.9rem, env(safe-area-inset-top, 0px)) calc(8.5rem + env(safe-area-inset-bottom, 0px));
 }
 
-
-/* Multi-Item Cropped Photo Card Picker */
-.crop-picker-section {
-  container: picker / inline-size;
-}
-
-.crop-picker-grid {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 1rem;
-  margin-block: 1rem 1.25rem;
-}
-
-@container picker (inline-size >= 30rem) {
-  .crop-picker-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-.crop-choice-button {
-  min-inline-size: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 0.65rem;
-  background-color: var(--paper-elevated);
-  border: 2px solid var(--border-soft);
-  border-radius: 12px;
-  padding: 0.85rem;
-  cursor: pointer;
-  text-align: start;
-  color: var(--ink);
-  font-family: var(--font-body);
-  transition: background-color 300ms var(--ease-calm), border-color 300ms var(--ease-calm);
-}
-
-.crop-choice-button:hover {
-  background-color: var(--paper-muted);
-  border-color: var(--terracotta);
-}
-
-.crop-choice-photo {
-  inline-size: 100%;
-  aspect-ratio: 4 / 3;
-  object-fit: contain;
-  background-color: var(--paper-bg);
-  border-radius: 10px;
-  border: 1px solid var(--border-soft);
-}
-
-.crop-choice-label {
-  font-family: var(--font-heading);
-  font-size: 1.3rem;
-  font-weight: 700;
-  color: var(--ink);
-}
-
-.crop-choice-reason {
-  font-size: 1.05rem;
-  color: var(--ink-soft);
-}
 
 /* Score & Story Display */
 .hero-photo {

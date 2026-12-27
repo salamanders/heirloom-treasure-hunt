@@ -80,12 +80,6 @@ export function TreasureStoryCard({
         className="calm-reveal"
         aria-labelledby="story-card-title"
       >
-        {treasure.mergedNotice && (
-          <div role="status" className="status-banner status-good">
-            {treasure.mergedNotice}
-          </div>
-        )}
-
         <div className="story-badge-row">
           <span className={getAuthenticityBadgeClass(treasure.authenticityStatus)}>
             {treasure.authenticityStatus}

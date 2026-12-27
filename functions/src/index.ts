@@ -15,7 +15,6 @@ import {
   computeCodeLookupKey,
   decryptHouseCode,
   effectiveHouseRadiusMeters,
-  encryptHouseCode,
   evaluateRateLimit,
   extractHouseTreasureStoragePath,
   generateSixDigitCode,
@@ -681,14 +680,6 @@ export const submitOrMergeTreasure = onCall(
           ...(item.preferredHero === true ? { preferredHero: true } : {}),
         });
       }
-    } else if (typeof treasure.heroPhotoUrl === 'string' && treasure.heroPhotoUrl.trim().length > 0) {
-      const heroUrl = treasure.heroPhotoUrl.trim();
-      assertHousePhotoUrl(heroUrl);
-      incomingPhotos.push({
-        url: heroUrl,
-        sharpness: Math.max(0, Math.min(100, Number(treasure.heroPhotoSharpness) || 0)),
-        takenByName: user.displayName,
-      });
     }
 
     const photoOnly = treasure.photoOnly === true;
@@ -985,8 +976,7 @@ export const deleteTreasure = onCall(
 
 /**
  * Returns the 6-digit invite code strictly to an existing house member currently
- * within 150 meters of the house. Backfills encryptedCode for legacy houses created
- * before this feature existed.
+ * within 150 meters of the house.
  */
 export const getHouseInviteCode = onCall(
   { enforceAppCheck: true, secrets: [HOUSE_CODE_PEPPER], region: 'us-central1' },
@@ -995,7 +985,7 @@ export const getHouseInviteCode = onCall(
     const { houseId, lat, lng, accuracyMeters } = request.data ?? {};
     const coords = requireValidCoordinates(lat, lng);
 
-    const { secretRef, secret, distance, maxRadiusMeters } = await loadMemberHouseDistance({
+    const { secret, distance, maxRadiusMeters } = await loadMemberHouseDistance({
       houseId,
       uid: user.uid,
       coords,
@@ -1015,17 +1005,13 @@ export const getHouseInviteCode = onCall(
       typeof secret.encryptedCode === 'string'
         ? decryptHouseCode(secret.encryptedCode, pepper)
         : null;
-    if (existingCode) {
-      return { sixDigitCode: existingCode };
+    if (!existingCode) {
+      throw new HttpsError(
+        'not-found',
+        'The six-digit code for this house could not be loaded.'
+      );
     }
-
-    // Legacy backfill for houses created before encryptedCode existed.
-    const freshCode = generateSixDigitCode();
-    await secretRef.update({
-      ...buildHouseCodeSecretFields(freshCode, pepper),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    return { sixDigitCode: freshCode };
+    return { sixDigitCode: existingCode };
   }
 );
 
@@ -1147,7 +1133,6 @@ export const mergeFamilyHouses = onCall(
     const sourceMembersSnap = keepOther ? currentMembersSnap : otherMembersSnap;
     const targetTreasuresSnap = keepOther ? otherTreasuresSnap : currentTreasuresSnap;
     const sourceTreasuresSnap = keepOther ? currentTreasuresSnap : otherTreasuresSnap;
-    const targetSecret = keepOther ? otherSecret : currentSecret;
 
     const targetNickname = String(targetHouseData.nickname ?? 'Family House');
     const targetHouseRef = db.collection('houses').doc(targetHouseId);
@@ -1319,18 +1304,7 @@ export const mergeFamilyHouses = onCall(
       );
     }
 
-    // Ensure target house has a retrievable encryptedCode.
-    let targetSixDigitCode =
-      typeof targetSecret.encryptedCode === 'string'
-        ? decryptHouseCode(targetSecret.encryptedCode, pepper)
-        : null;
-    if (!targetSixDigitCode) {
-      targetSixDigitCode = keepOther ? codeB : codeA;
-      await db.collection('houseSecrets').doc(targetHouseId).update({
-        encryptedCode: encryptHouseCode(targetSixDigitCode, pepper),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-    }
+    const targetSixDigitCode = keepOther ? codeB : codeA;
 
     const callerRole = targetMemberRoles.get(user.uid) === 'creator' ? 'creator' : 'member';
     return {

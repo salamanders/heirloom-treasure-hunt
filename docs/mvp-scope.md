@@ -13,7 +13,7 @@ This document records the 25 scope-audit decisions made before connecting a live
 | 5 | Picture clarity / sharpness numbers in UI | **Remove** | Sharpness scoring still runs internally to pick the least-blurry photo, but numbers are never shown on screen. |
 | 6 | Score breakdown bars & "Why We Think This" section | **Remove** | Removed the three sub-score bars, weighting explanation blurb, and `authenticityExplanation` display/field. Only the single Coolness Points total is shown. |
 | 7 | "Historical References" links list | **Keep** | Kept grounding source links on the story card when provided by research. |
-| 8 | Extra story card items (photos, contributor notes, merged notice) | **Keep** | Kept additional item photos, `"Also checked by:"` credits, backup photos, and the merged-find notice banner. |
+| 8 | Extra story card items (photos, contributor notes) | **Keep** | Kept additional item photos, `"Also checked by:"` credits, and backup photos. |
 | 9 | Welcome page privacy section & long copy | **Remove** | Simplified to the title, one short sentence, and the Google Sign-In button. |
 | 10 | Sign Out button, joined-houses list, multi-house support | **Partial (re-enabled multi-house)** | Sign Out remains removed; multi-house support (up to 10 houses per Google account with GPS auto-open and switching from History List) was later re-enabled by explicit user request for multiple sets of grandparents. |
 | 11 | Leaderboard extras (nav count, contributor count line, duplicate hunt buttons) | **Remove** | Removed item count from the nav label, removed `"N family members helped verify"` from list rows, and removed duplicate `"Look Around for More Hidden History"` buttons. |
@@ -21,7 +21,7 @@ This document records the 25 scope-audit decisions made before connecting a live
 | 13 | "Look Closely at the X" button in single-item guide mode | **Remove** | Replaced with a bounding box and directional pointer arrow pointing directly at the item overlay (no button press needed). |
 | 14 | "Step Closer" button (practice-only) | **Remove** | Deleted along with all other practice-mode leftovers. |
 | 15 | Explicit "I Cannot Reach That Part" skip button | **Remove (implied)** | Handled automatically: moving closer captures the next sharp picture; staying put without reaching it automatically researches using the picture(s) already captured. |
-| 16 | "None of These — Keep Looking Around" button on crop picker | **Keep** | Kept as a borderline escape hatch when multiple cropped photos appear together. |
+| 16 | "None of These — Keep Looking Around" button on crop picker | **Remove** | Deleted `MultiItemCropPicker` and `crop-picker` stage once live floating world tags replaced the frozen picker screen. |
 | 17 | Resting-phone 90s auto-sleep | **Keep** | Uses both camera frame stillness (zero permission popups) and passive `devicemotion` (gyroscope/accelerometer) deltas when supplied by the browser. |
 | 18 | Skipping repeat views via perceptual hash | **Keep** | Part of quota-safe frame deduplication so unchanged scenes are not re-sent to Gemini. |
 | 19 | Remote Config model-name overrides | **Keep** | Lets Gemini model IDs be swapped without redeploying the web app. |

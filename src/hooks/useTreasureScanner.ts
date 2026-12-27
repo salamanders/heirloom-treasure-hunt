@@ -148,7 +148,6 @@ export function useTreasureScanner({
   stageRef.current = stage;
   const [guidanceHeading, setGuidanceHeading] = useState(INITIAL_GUIDE_HEADING);
   const [guidanceText, setGuidanceText] = useState(INITIAL_GUIDE_TEXT);
-  const [scoutCandidates, setScoutCandidates] = useState<ScoutCandidate[]>([]);
   const [capturedPhotos, setCapturedPhotos] = useState<CapturedPreviewPhoto[]>([]);
   const [floatingTags, setFloatingTags] = useState<FloatingWorldTag[]>([]);
   const floatingTagsRef = useRef<FloatingWorldTag[]>([]);
@@ -1147,8 +1146,6 @@ export function useTreasureScanner({
           return { ...item, cropDataUrl, cropSharpness };
         });
 
-        setScoutCandidates(withCrops);
-
         const liveFocus = activeFocusRef.current;
         const relation = result.activeFocusRelation ?? 'none';
 
@@ -1448,7 +1445,7 @@ export function useTreasureScanner({
         return;
       }
       const currentStage = stageRef.current;
-      if (currentStage === 'outside-house-blocked' || currentStage === 'crop-picker') {
+      if (currentStage === 'outside-house-blocked') {
         return;
       }
 
@@ -1608,33 +1605,6 @@ export function useTreasureScanner({
     [focusOnCandidate]
   );
 
-  const handleSelectCropCandidate = useCallback(
-    (candidate: ScoutCandidate) => {
-      focusOnCandidate(
-        candidate,
-        candidate.cropDataUrl
-          ? {
-              dataUrl: candidate.cropDataUrl,
-              scoutFrameUrl: candidate.cropDataUrl,
-              sharpness: candidate.cropSharpness ?? 0,
-            }
-          : undefined
-      );
-    },
-    [focusOnCandidate]
-  );
-
-  const handleSkipCropPicker = useCallback(() => {
-    flowTokenRef.current += 1;
-    setScoutCandidates([]);
-    clearScoutSceneMemory();
-    guidanceLockedUntilRef.current = 0;
-    clearAllTrackingAndFocus();
-    setStage('scouting');
-    setGuidanceHeading(INITIAL_GUIDE_HEADING);
-    setGuidanceText('Point your camera at another spot in the room.');
-  }, [clearAllTrackingAndFocus, clearScoutSceneMemory]);
-
   const repaintCurrentOverlays = useCallback(() => {
     if (liveOverlayBoxesRef.current.length > 0) {
       paintOverlay(liveOverlayBoxesRef.current, showPrimaryArrowRef.current);
@@ -1648,7 +1618,6 @@ export function useTreasureScanner({
     capturedPhotos,
     floatingTags,
     overlaysVisible,
-    scoutCandidates,
     errorBanner,
     handlePageHiddenReset,
     wakeAndResetScanStateAfterSleep,
@@ -1656,8 +1625,6 @@ export function useTreasureScanner({
     handleProximityAllowed,
     handleProximityError,
     handleSelectFloatingTag,
-    handleSelectCropCandidate,
-    handleSkipCropPicker,
     repaintCurrentOverlays,
   };
 }

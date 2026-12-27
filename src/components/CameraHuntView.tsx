@@ -11,7 +11,6 @@ import { useCameraStream } from '../hooks/useCameraStream';
 import { useHouseProximity } from '../hooks/useHouseProximity';
 import { useTreasureScanner } from '../hooks/useTreasureScanner';
 import { BottomActionBar } from './BottomActionBar';
-import { MultiItemCropPicker } from './MultiItemCropPicker';
 
 interface CameraHuntViewProps {
   user: UserProfile;
@@ -120,8 +119,7 @@ export function CameraHuntView({
     [scanner.floatingTags]
   );
 
-  const isSheetStage =
-    scanner.stage === 'outside-house-blocked' || scanner.stage === 'crop-picker';
+  const isSheetStage = scanner.stage === 'outside-house-blocked';
   const activeError = scanner.errorBanner || backgroundError;
 
   return (
@@ -281,44 +279,34 @@ export function CameraHuntView({
             </div>
           )}
 
-          {scanner.stage === 'outside-house-blocked' ? (
-            <>
-              <section>
-                <h1>You Are Outside the 150-Meter House Boundary</h1>
-                <p>{scanner.guidanceText}</p>
-                <p>
-                  Reading your family&apos;s already-saved items still works from
-                  anywhere—even after you drive home.
-                </p>
-              </section>
-              <BottomActionBar
-                actions={[
-                  {
-                    id: 'btn-outside-view-list',
-                    label: 'History List',
-                    variant: 'primary',
-                    onClick: onViewLeaderboard,
-                  },
-                  ...(onSwitchOrAddHouse
-                    ? [
-                        {
-                          id: 'btn-outside-switch-house',
-                          label: 'Join or Start Another House',
-                          variant: 'secondary' as const,
-                          onClick: onSwitchOrAddHouse,
-                        },
-                      ]
-                    : []),
-                ]}
-              />
-            </>
-          ) : scanner.stage === 'crop-picker' ? (
-            <MultiItemCropPicker
-              candidates={scanner.scoutCandidates}
-              onSelectCandidate={scanner.handleSelectCropCandidate}
-              onSkipAndKeepLooking={scanner.handleSkipCropPicker}
-            />
-          ) : null}
+          <section>
+            <h1>You Are Outside the 150-Meter House Boundary</h1>
+            <p>{scanner.guidanceText}</p>
+            <p>
+              Reading your family&apos;s already-saved items still works from
+              anywhere—even after you drive home.
+            </p>
+          </section>
+          <BottomActionBar
+            actions={[
+              {
+                id: 'btn-outside-view-list',
+                label: 'History List',
+                variant: 'primary',
+                onClick: onViewLeaderboard,
+              },
+              ...(onSwitchOrAddHouse
+                ? [
+                    {
+                      id: 'btn-outside-switch-house',
+                      label: 'Join or Start Another House',
+                      variant: 'secondary' as const,
+                      onClick: onSwitchOrAddHouse,
+                    },
+                  ]
+                : []),
+            ]}
+          />
         </div>
       )}
     </>
