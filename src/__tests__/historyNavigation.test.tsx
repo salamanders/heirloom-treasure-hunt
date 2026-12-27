@@ -38,56 +38,60 @@ const mockTreasures: TreasureRecord[] = [
 ];
 
 const mockState = {
+  matchedByGps: true,
   allOutside: false,
+  hasFewTreasures: false,
   removeCalls: [] as string[],
 };
 
-vi.mock('../services/houseService', () => ({
-  createFamilyHouse: vi.fn(),
-  getUserHouses: vi.fn(async () => [mockHouse]),
-  joinFamilyHouse: vi.fn(),
-  removeHouseTreasure: vi.fn(async ({ treasureId }: { treasureId: string }) => {
-    mockState.removeCalls.push(treasureId);
-  }),
-  requestBrowserCoordinates: vi.fn(async () => ({ lat: 37.77, lng: -122.41 })),
-  reserveHouseResearchQuota: vi.fn(),
-  saveOrMergeHouseTreasure: vi.fn(),
-  resolveStartingHouse: vi.fn(async () => ({
-    house: mockHouse,
-    allOutside: mockState.allOutside,
-  })),
-  signInWithGoogle: vi.fn(),
-  subscribeToAuth: vi.fn((cb: (user: UserProfile | null) => void) => {
-    cb(mockUser);
-    return () => {};
-  }),
-  subscribeToHouseTreasures: vi.fn((_houseId: string, cb: (items: TreasureRecord[]) => void) => {
-    cb(mockTreasures);
-    return () => {};
-  }),
-}));
+vi.mock('../services/houseService', async () => {
+  const actual = await vi.importActual<typeof import('../services/houseService')>(
+    '../services/houseService'
+  );
+  return {
+    ...actual,
+    createFamilyHouse: vi.fn(),
+    getUserHouses: vi.fn(async () => [mockHouse]),
+    houseHasFewTreasures: vi.fn(async () => mockState.hasFewTreasures),
+    joinFamilyHouse: vi.fn(),
+    removeHouseTreasure: vi.fn(async ({ treasureId }: { treasureId: string }) => {
+      mockState.removeCalls.push(treasureId);
+    }),
+    requestBrowserCoordinates: vi.fn(async () => ({ lat: 37.77, lng: -122.41 })),
+    reserveHouseResearchQuota: vi.fn(),
+    saveOrMergeHouseTreasure: vi.fn(),
+    resolveStartingHouse: vi.fn(async () => ({
+      house: mockHouse,
+      matchedByGps: mockState.matchedByGps,
+      allOutside: mockState.allOutside,
+    })),
+    signInWithGoogle: vi.fn(),
+    subscribeToAuth: vi.fn((cb: (user: UserProfile | null) => void) => {
+      cb(mockUser);
+      return () => {};
+    }),
+    subscribeToHouseTreasures: vi.fn((_houseId: string, cb: (items: TreasureRecord[]) => void) => {
+      cb(mockTreasures);
+      return () => {};
+    }),
+  };
+});
 
 vi.mock('../components/CameraHuntView', () => ({
   CameraHuntView: ({
     onViewLeaderboard,
-    onSwitchOrAddHouse,
   }: {
     onViewLeaderboard: () => void;
-    onSwitchOrAddHouse?: () => void;
   }) => (
     <div data-testid="camera-hunt-mock">
       <button type="button" id="nav-leaderboard-btn" onClick={onViewLeaderboard}>
         History List
       </button>
-      {onSwitchOrAddHouse && (
-        <button type="button" id="btn-switch-house-mock" onClick={onSwitchOrAddHouse}>
-          Switch House
-        </button>
-      )}
     </div>
   ),
 }));
 
+import { resolveStartingHouse } from '../services/houseService';
 import App from '../App';
 
 async function waitForPopState(action: () => void) {
@@ -105,13 +109,15 @@ async function waitForPopState(action: () => void) {
   });
 }
 
-describe('App browser history navigation (swipe-right back hierarchy)', () => {
+describe('List-first home, <5-item scanner shortcut, and swipe-right back hierarchy', () => {
   let container: HTMLDivElement;
   let root: Root;
 
   beforeEach(() => {
     (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+    mockState.matchedByGps = true;
     mockState.allOutside = false;
+    mockState.hasFewTreasures = false;
     mockState.removeCalls = [];
     window.history.replaceState(null, '');
 
@@ -145,118 +151,57 @@ describe('App browser history navigation (swipe-right back hierarchy)', () => {
       await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
+      await Promise.resolve();
     });
   }
 
-  it('moves detail -> list -> home on browser back (swipe right)', async () => {
+  it('shortcuts straight to Camera inside 150m with <5 items, with History List behind it for swipe-right', async () => {
+    mockState.hasFewTreasures = true;
     await mountApp();
 
-    // Starts on home (hunt) at depth 0.
-    expect(window.history.state).toMatchObject({ hhNav: true, depth: 0, screen: 'hunt' });
-    expect(document.title).toBe('Look Around for Hidden History | Hidden History');
-
-    // Home -> History List
-    await act(async () => {
-      (container.querySelector('#nav-leaderboard-btn') as HTMLButtonElement).click();
-    });
     expect(window.history.state).toMatchObject({
       hhNav: true,
       depth: 1,
-      screen: 'leaderboard',
-      treasureId: null,
-    });
-    expect(container.querySelector('#leaderboard-heading')).toBeTruthy();
-
-    // History List -> Item Detail
-    await act(async () => {
-      (container.querySelector('#leaderboard-item-1') as HTMLButtonElement).click();
-    });
-    expect(window.history.state).toMatchObject({
-      hhNav: true,
-      depth: 2,
-      screen: 'leaderboard',
-      treasureId: 'tr_lamp',
-    });
-    expect(container.querySelector('#story-card-title')?.textContent).toContain(
-      'Brass Library Lamp'
-    );
-    expect(document.title).toBe('Brass Library Lamp | Hidden History');
-
-    // First swipe right (back): Detail -> List
-    await waitForPopState(() => window.history.back());
-    expect(window.history.state).toMatchObject({
-      hhNav: true,
-      depth: 1,
-      screen: 'leaderboard',
-      treasureId: null,
-    });
-    expect(container.querySelector('#leaderboard-heading')).toBeTruthy();
-    expect(container.querySelector('#story-card-title')).toBeNull();
-    expect(document.title).toBe("Our Family's Hidden History List | Hidden History");
-
-    // Second swipe right (back): List -> Home
-    await waitForPopState(() => window.history.back());
-    expect(window.history.state).toMatchObject({
-      hhNav: true,
-      depth: 0,
       screen: 'hunt',
       treasureId: null,
     });
     expect(container.querySelector('.spa-view-active')).toBeTruthy();
-    expect(container.querySelector('#leaderboard-heading')).toBeNull();
-    expect(document.title).toBe('Look Around for Hidden History | Hidden History');
-  });
 
-  it('keeps in-app History List and Look Around buttons aligned with browser history', async () => {
-    await mountApp();
-
-    // Home -> List -> Detail
-    await act(async () => {
-      (container.querySelector('#nav-leaderboard-btn') as HTMLButtonElement).click();
-    });
-    await act(async () => {
-      (container.querySelector('#leaderboard-item-1') as HTMLButtonElement).click();
-    });
-
-    // Tapping in-app "History List" pops back to depth 1 instead of pushing a duplicate entry.
-    await waitForPopState(() => {
-      (container.querySelector('#btn-story-primary-action') as HTMLButtonElement).click();
-    });
-    expect(window.history.state).toMatchObject({
-      hhNav: true,
-      depth: 1,
-      screen: 'leaderboard',
-      treasureId: null,
-    });
-
-    // Next swipe right goes directly to Home (depth 0), not back to the item.
+    // Swiping right from Camera returns to History List (depth 0).
     await waitForPopState(() => window.history.back());
-    expect(window.history.state).toMatchObject({ hhNav: true, depth: 0, screen: 'hunt' });
-
-    // Re-open List -> Detail, then tap "Look Around" to unwind straight to Home (depth 0).
-    await act(async () => {
-      (container.querySelector('#nav-leaderboard-btn') as HTMLButtonElement).click();
-    });
-    await act(async () => {
-      (container.querySelector('#leaderboard-item-1') as HTMLButtonElement).click();
-    });
-    await waitForPopState(() => {
-      (container.querySelector('#btn-story-secondary-action') as HTMLButtonElement).click();
-    });
-    expect(window.history.state).toMatchObject({ hhNav: true, depth: 0, screen: 'hunt' });
-  });
-
-  it('returns from detail to list when starting outside 150m on the leaderboard', async () => {
-    mockState.allOutside = true;
-    await mountApp();
-
     expect(window.history.state).toMatchObject({
       hhNav: true,
       depth: 0,
       screen: 'leaderboard',
       treasureId: null,
     });
+    expect(container.querySelector('#leaderboard-heading')).toBeTruthy();
 
+    // Opening Camera from List and tapping "History List" pops cleanly back to depth 0.
+    await act(async () => {
+      (container.querySelector('#nav-hunt-btn') as HTMLButtonElement).click();
+    });
+    expect(window.history.state).toMatchObject({ hhNav: true, depth: 1, screen: 'hunt' });
+    await waitForPopState(() => {
+      (container.querySelector('#nav-leaderboard-btn') as HTMLButtonElement).click();
+    });
+    expect(window.history.state).toMatchObject({ hhNav: true, depth: 0, screen: 'leaderboard' });
+  });
+
+  it('opens on History List with 5+ items and always returns to List from Detail or Camera', async () => {
+    mockState.hasFewTreasures = false;
+    await mountApp();
+
+    // Home is History List at depth 0.
+    expect(window.history.state).toMatchObject({
+      hhNav: true,
+      depth: 0,
+      screen: 'leaderboard',
+      treasureId: null,
+    });
+    expect(container.querySelector('#leaderboard-heading')).toBeTruthy();
+
+    // List -> Detail -> swipe right -> List
     await act(async () => {
       (container.querySelector('#leaderboard-item-1') as HTMLButtonElement).click();
     });
@@ -265,6 +210,29 @@ describe('App browser history navigation (swipe-right back hierarchy)', () => {
       depth: 1,
       screen: 'leaderboard',
       treasureId: 'tr_lamp',
+    });
+    expect(document.title).toBe('Brass Library Lamp | Hidden History');
+
+    await waitForPopState(() => window.history.back());
+    expect(window.history.state).toMatchObject({
+      hhNav: true,
+      depth: 0,
+      screen: 'leaderboard',
+      treasureId: null,
+    });
+
+    // List -> Detail -> "Look Around" (replaces Detail with Camera) -> swipe right -> List (not Detail)
+    await act(async () => {
+      (container.querySelector('#leaderboard-item-1') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (container.querySelector('#btn-story-secondary-action') as HTMLButtonElement).click();
+    });
+    expect(window.history.state).toMatchObject({
+      hhNav: true,
+      depth: 1,
+      screen: 'hunt',
+      treasureId: null,
     });
 
     await waitForPopState(() => window.history.back());
@@ -275,5 +243,59 @@ describe('App browser history navigation (swipe-right back hierarchy)', () => {
       treasureId: null,
     });
     expect(container.querySelector('#leaderboard-heading')).toBeTruthy();
+  });
+
+  it('opens History List when outside 150m or GPS fails, even if the house has <5 items', async () => {
+    mockState.matchedByGps = false;
+    mockState.allOutside = true;
+    mockState.hasFewTreasures = true;
+    await mountApp();
+
+    expect(window.history.state).toMatchObject({
+      hhNav: true,
+      depth: 0,
+      screen: 'leaderboard',
+      treasureId: null,
+    });
+    expect(container.querySelector('#leaderboard-heading')).toBeTruthy();
+  });
+
+  it('checks GPS even for a single house and treats GPS failure as List fallback', async () => {
+    // Use the real implementation directly to verify single-house GPS behavior.
+    const realModule = await vi.importActual<typeof import('../services/houseService')>(
+      '../services/houseService'
+    );
+    expect(typeof resolveStartingHouse).toBe('function');
+
+    const outside = await realModule.resolveStartingHouse([mockHouse], {
+      getCoords: async () => ({ lat: 37.5, lng: -122.0 }),
+      checkProximity: async () => ({ allowed: false, distanceMeters: 2500 }),
+    });
+    expect(outside).toEqual({
+      house: mockHouse,
+      matchedByGps: false,
+      allOutside: true,
+    });
+
+    const inside = await realModule.resolveStartingHouse([mockHouse], {
+      getCoords: async () => ({ lat: 37.77, lng: -122.41 }),
+      checkProximity: async () => ({ allowed: true, distanceMeters: 15 }),
+    });
+    expect(inside).toEqual({
+      house: mockHouse,
+      matchedByGps: true,
+      allOutside: false,
+    });
+
+    const gpsDenied = await realModule.resolveStartingHouse([mockHouse], {
+      getCoords: async () => {
+        throw new Error('permission denied');
+      },
+    });
+    expect(gpsDenied).toEqual({
+      house: mockHouse,
+      matchedByGps: false,
+      allOutside: true,
+    });
   });
 });

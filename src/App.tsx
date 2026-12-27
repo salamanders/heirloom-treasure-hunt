@@ -9,6 +9,7 @@ import type {
 import {
   createFamilyHouse,
   getUserHouses,
+  houseHasFewTreasures,
   joinFamilyHouse,
   removeHouseTreasure,
   requestBrowserCoordinates,
@@ -154,16 +155,58 @@ function App() {
     replaceHistoryView('leaderboard', null);
   }
 
-  function navigateHomeToHunt() {
+  function seedListHomeThenPushHunt() {
+    const baseState: AppHistoryState = {
+      hhNav: true,
+      depth: 0,
+      screen: 'leaderboard',
+      treasureId: null,
+    };
+    const huntState: AppHistoryState = {
+      hhNav: true,
+      depth: 1,
+      screen: 'hunt',
+      treasureId: null,
+    };
+    navStackRef.current = [
+      { screen: 'leaderboard', treasureId: null },
+      { screen: 'hunt', treasureId: null },
+    ];
+    currentDepthRef.current = 1;
+    window.history.replaceState(baseState, '');
+    window.history.pushState(huntState, '');
+    setScreen('hunt');
+    setSelectedTreasureId(null);
+  }
+
+  function openCameraOverList() {
     setErrorMessage(null);
     const depth = currentDepthRef.current;
+    const current = navStackRef.current[depth];
+    const prev = depth > 0 ? navStackRef.current[depth - 1] : undefined;
+    // Replacing Detail with Camera ensures swipe-right from Camera returns to List, not Detail.
+    if (
+      current?.screen === 'leaderboard' &&
+      current.treasureId !== null &&
+      prev?.screen === 'leaderboard' &&
+      prev.treasureId === null
+    ) {
+      replaceHistoryView('hunt', null);
+      return;
+    }
+    pushHistoryView('hunt', null);
+  }
+
+  function navigateToList() {
+    const depth = currentDepthRef.current;
     for (let i = depth - 1; i >= 0; i--) {
-      if (navStackRef.current[i]?.screen === 'hunt') {
+      const entry = navStackRef.current[i];
+      if (entry?.screen === 'leaderboard' && entry.treasureId === null) {
         window.history.go(i - depth);
         return;
       }
     }
-    pushHistoryView('hunt', null);
+    pushHistoryView('leaderboard', null);
   }
 
   function cancelHouseGate() {
@@ -227,7 +270,10 @@ function App() {
       const depth = currentDepthRef.current;
       const current = navStackRef.current[depth];
       const prev = depth > 0 ? navStackRef.current[depth - 1] : undefined;
-      if (
+      if (nextScreen === 'hunt' && current?.screen === 'house-gate' && depth === 0) {
+        // First house created/joined from gate: keep History List right behind Camera.
+        seedListHomeThenPushHunt();
+      } else if (
         current?.screen === 'house-gate' &&
         prev &&
         prev.screen === nextScreen &&
@@ -320,7 +366,16 @@ function App() {
           if (!active) return;
           if (resolved) {
             setActiveHouse(resolved.house);
-            replaceHistoryView(resolved.allOutside ? 'leaderboard' : 'hunt', null);
+            const openScannerShortcut =
+              resolved.matchedByGps &&
+              !resolved.allOutside &&
+              (await houseHasFewTreasures(resolved.house.houseId));
+            if (!active) return;
+            if (openScannerShortcut) {
+              seedListHomeThenPushHunt();
+            } else {
+              replaceHistoryView('leaderboard', null);
+            }
           } else {
             setActiveHouse(null);
             replaceHistoryView('house-gate', null);
@@ -491,7 +546,7 @@ function App() {
               backgroundError={backgroundError}
               isActive={isHuntScreen}
               onClearBackgroundError={() => setBackgroundError(null)}
-              onViewLeaderboard={() => pushHistoryView('leaderboard', null)}
+              onViewLeaderboard={navigateToList}
               onOpenUpload={openPhotoPicker}
               onOpenInvite={() => setInviteOpen(true)}
               onSwitchOrAddHouse={() => {
@@ -527,7 +582,7 @@ function App() {
               setTreasures((prev) => removeTreasureFromList(prev, treasureId));
               setLatestCompletedFind((prev) => (prev?.id === treasureId ? null : prev));
             }}
-            onLookAround={navigateHomeToHunt}
+            onLookAround={openCameraOverList}
             onOpenUpload={openPhotoPicker}
             onOpenInvite={() => setInviteOpen(true)}
           />
@@ -544,7 +599,7 @@ function App() {
           existingTreasures={treasures}
           researchQueue={researchQueueRef.current!}
           onPickDifferentPhotos={openPhotoPicker}
-          onViewLeaderboard={() => pushHistoryView('leaderboard', null)}
+          onViewLeaderboard={navigateToList}
           onClose={() => setUploadFiles([])}
         />
       )}

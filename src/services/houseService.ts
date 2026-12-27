@@ -199,10 +199,37 @@ export async function getUserHouse(user: UserProfile): Promise<HouseMembership |
   return list[0] ?? null;
 }
 
+const SCANNER_SHORTCUT_MAX_ITEMS = 5;
+
+/**
+ * Checks whether a house has fewer than 5 saved treasures so launch can
+ * shortcut straight to the scanner while the house is still getting started.
+ */
+export async function houseHasFewTreasures(
+  houseId: string,
+  threshold: number = SCANNER_SHORTCUT_MAX_ITEMS
+): Promise<boolean> {
+  const services = getLiveFirebaseServices();
+  if (!services) return false;
+  try {
+    const snap = await getDocs(
+      query(collection(services.db, 'houses', houseId, 'treasures'), limit(threshold))
+    );
+    return snap.size < threshold;
+  } catch (err) {
+    logClientWarn(
+      'houseHasFewTreasures',
+      err instanceof Error ? err.message : String(err),
+      { houseId }
+    );
+    return false;
+  }
+}
+
 /**
  * Picks whichever joined family house the user is physically standing inside (within 150m).
- * If the user belongs to multiple houses and is away from all of them, signals `allOutside: true`
- * so the app can open straight to History List for easy reading and switching.
+ * Checks GPS even for a single house so away-from-house launches open straight to History List
+ * without flashing the camera; GPS denial/timeout also falls back to History List.
  */
 export async function resolveStartingHouse(
   houses: HouseMembership[],
@@ -219,9 +246,6 @@ export async function resolveStartingHouse(
   allOutside: boolean;
 } | null> {
   if (houses.length === 0) return null;
-  if (houses.length === 1) {
-    return { house: houses[0], matchedByGps: false, allOutside: false };
-  }
   const getCoords = deps?.getCoords ?? requestBrowserCoordinates;
   const checkProx = deps?.checkProximity ?? checkScanProximity;
   try {
@@ -258,10 +282,10 @@ export async function resolveStartingHouse(
     return {
       house: houses[0],
       matchedByGps: false,
-      allOutside: allConfirmedOutside,
+      allOutside: allConfirmedOutside || fulfilled.length === 0,
     };
   } catch {
-    return { house: houses[0], matchedByGps: false, allOutside: false };
+    return { house: houses[0], matchedByGps: false, allOutside: true };
   }
 }
 
