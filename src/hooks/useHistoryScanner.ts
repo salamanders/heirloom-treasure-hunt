@@ -45,7 +45,9 @@ const SAMPLE_INTERVAL_MS = 360;
 const PAN_WATCH_INTERVAL_MS = 180;
 const WHIP_PAN_STEP_DELTA = 26;
 const OVERLAY_FADE_MS = 230;
-const MIN_SCOUT_SHARPNESS = 20;
+const MIN_SCOUT_SHARPNESS = 25;
+const MAX_SETTLED_FRAME_DELTA = 12;
+const MIN_KEEPABLE_OVERVIEW_SHARPNESS = 45;
 const ACTIVE_FOCUS_TTL_MS = 45_000;
 const MAX_FOCUS_CLUSTER_PHOTOS = 6;
 
@@ -1037,6 +1039,7 @@ export function useHistoryScanner({
       if (params.frameHash) {
         focus.capturedHashes.push(params.frameHash);
       }
+      const prevOverviewSharpness = focus.bestOverviewSharpness;
       if (!params.isDetail) {
         focus.bestOverviewSharpness = Math.max(focus.bestOverviewSharpness, params.frameSharpness);
         if (params.scoutFrameUrl) {
@@ -1045,7 +1048,14 @@ export function useHistoryScanner({
       }
       focus.lastUpdatedAtMs = now;
 
-      const nextNum = focus.photos.length + 1;
+      const replaceBlurryFirstOverview =
+        !params.isDetail &&
+        focus.photos.length === 1 &&
+        !focus.photos[0].isDetail &&
+        prevOverviewSharpness > 0 &&
+        prevOverviewSharpness < MIN_KEEPABLE_OVERVIEW_SHARPNESS;
+
+      const nextNum = replaceBlurryFirstOverview ? 1 : focus.photos.length + 1;
       const nextPreview: CapturedPreviewPhoto = {
         id: `shot_${now}_${nextNum}`,
         dataUrl: params.fullFrameUrl,
@@ -1054,7 +1064,7 @@ export function useHistoryScanner({
           : `Clearer picture ${nextNum} of ${focus.candidate.label}`,
         isDetail: params.isDetail,
       };
-      focus.photos = [...focus.photos, nextPreview];
+      focus.photos = replaceBlurryFirstOverview ? [nextPreview] : [...focus.photos, nextPreview];
       setCapturedPhotos(focus.photos);
 
       const primaryBoxCandidate: ScoutCandidate = params.trackedItems[0]
@@ -1466,7 +1476,7 @@ export function useHistoryScanner({
         return;
       }
 
-      const delta = lastGrayRef.current ? computeFrameDelta(lastGrayRef.current, gray64) : 12;
+      const delta = lastGrayRef.current ? computeFrameDelta(lastGrayRef.current, gray64) : 0;
       lastGrayRef.current = gray64;
 
       const accelDelta = latestAccelDeltaRef.current;
@@ -1503,8 +1513,8 @@ export function useHistoryScanner({
         setGuidanceText(INITIAL_GUIDE_TEXT);
       }
 
-      if (delta < 21) {
-        const probe = frameCaptureRef.current.sampleSharpness320();
+      if (delta < MAX_SETTLED_FRAME_DELTA) {
+        const probe = frameCaptureRef.current.sampleSharpness960();
         if (probe && probe.sharpness >= MIN_SCOUT_SHARPNESS) {
           const entry = {
             getDataUrl: () => frameCaptureRef.current.encodeBestFrameJpeg(),
@@ -1518,7 +1528,7 @@ export function useHistoryScanner({
             frameCaptureRef.current.drawBestFrame960();
           }
         }
-      } else if (delta >= 28) {
+      } else {
         burstBufferRef.current.clear();
       }
 
@@ -1528,6 +1538,7 @@ export function useHistoryScanner({
 
       if (
         !scoutInFlightRef.current &&
+        delta < MAX_SETTLED_FRAME_DELTA &&
         burstBufferRef.current.size >= 2 &&
         now - lastScoutAtRef.current > SCOUT_COOLDOWN_MS &&
         (!hasPinnedExploringTags || now - guideCloserStartedAtRef.current >= 2_800) &&

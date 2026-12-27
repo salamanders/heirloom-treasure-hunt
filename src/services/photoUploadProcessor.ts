@@ -97,11 +97,12 @@ export async function prepareUploadedPhoto(
   }
 
   try {
-    const { canvas: fullCanvas } = renderScaledCanvas(
+    const { canvas: fullCanvas, ctx: fullCtx } = renderScaledCanvas(
       decoded.source,
       decoded.width,
       decoded.height,
-      960
+      960,
+      true
     );
     const { canvas: previewCanvas } = renderScaledCanvas(
       decoded.source,
@@ -109,18 +110,11 @@ export async function prepareUploadedPhoto(
       decoded.height,
       512
     );
-    const { canvas: scoreCanvas, ctx: scoreCtx } = renderScaledCanvas(
-      decoded.source,
-      decoded.width,
-      decoded.height,
-      320,
-      true
-    );
 
     let sharpness = 60;
     try {
-      const imgData = scoreCtx.getImageData(0, 0, scoreCanvas.width, scoreCanvas.height);
-      sharpness = computeLaplacianSharpness(imgData.data, scoreCanvas.width, scoreCanvas.height);
+      const imgData = fullCtx.getImageData(0, 0, fullCanvas.width, fullCanvas.height);
+      sharpness = computeLaplacianSharpness(imgData.data, fullCanvas.width, fullCanvas.height);
     } catch {
       sharpness = 60;
     }

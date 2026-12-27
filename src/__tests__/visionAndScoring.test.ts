@@ -306,6 +306,20 @@ describe('History score and uniform multi-photo sharpest merge', () => {
     expect(stampMerged.hero?.url).toBe('ceramic-front.jpg');
     expect(stampMerged.additional.map((p) => p.url)).toEqual(['ceramic-stamp.jpg']);
     expect(stampMerged.droppedIncoming).toEqual([]);
+
+    // When a blurry initial overview hero (< 45, like the 37.0 stained-glass smear) is later replaced
+    // by a crisp overview (60.7), drop the blurry placeholder hero instead of demoting it to photo #2.
+    const replacedBlurryHero = mergeItemPhotos(
+      { url: 'blurry-first-stained-glass.jpg', sharpness: 37.0, isDetail: false },
+      [],
+      [{ url: 'crisp-stained-glass.jpg', sharpness: 60.7, isDetail: false }]
+    );
+    expect(replacedBlurryHero.promotedSharpPhoto).toBe(true);
+    expect(replacedBlurryHero.hero?.url).toBe('crisp-stained-glass.jpg');
+    expect(replacedBlurryHero.additional).toEqual([]);
+    expect(replacedBlurryHero.droppedIncoming.map((p) => p.url)).toEqual([
+      'blurry-first-stained-glass.jpg',
+    ]);
   });
 
   it('removes an item from the list and re-ranks remaining items #1, #2', () => {

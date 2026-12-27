@@ -768,6 +768,52 @@ describe('Hidden History emulator integration tests', () => {
     assert.ok(afterMerge.additionalPhotos.some((p) => p.url === initialHero.url));
     assert.ok(afterMerge.additionalPhotos.some((p) => p.url === busierNew.url));
     assert.ok(afterMerge.additionalPhotos.some((p) => p.url === softStamp.url));
+
+    // Blurry placeholder first-shot hero (sharpness 37.0 < 45) is dropped from additionalPhotos
+    // and deleted from Cloud Storage once a crisp overview (60.7) replaces it.
+    const blurryFirst = await uploadItemPhoto(owner, houseId, 'panel-blurry-0.jpg');
+    const crispSecond = await uploadItemPhoto(owner, houseId, 'panel-crisp-1.jpg');
+    const panelCreated = await owner.call('submitOrMergeItem', {
+      houseId,
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+      item: {
+        title: 'Stained Glass Panel',
+        eraGuess: '1980s',
+        visualSummary: 'Arched stained glass panel',
+        historicalStory: 'Initial story.',
+        authenticityStatus: 'Reproduction with a Great Story',
+        ageAndAuthenticityScore: 20,
+        conversationSparkScore: 31,
+        historicalStoryScore: 18,
+        photos: [{ url: blurryFirst.url, sharpness: 37.0, isDetail: false }],
+      },
+    });
+    const panelId = panelCreated.data.itemId;
+    await owner.call('submitOrMergeItem', {
+      houseId,
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+      item: {
+        matchedExistingItemId: panelId,
+        title: 'Stained Glass Panel',
+        eraGuess: '1980s',
+        visualSummary: 'Arched stained glass panel',
+        historicalStory: 'Clearer story.',
+        authenticityStatus: 'Reproduction with a Great Story',
+        ageAndAuthenticityScore: 20,
+        conversationSparkScore: 31,
+        historicalStoryScore: 18,
+        photos: [{ url: crispSecond.url, sharpness: 60.7, isDetail: false }],
+      },
+    });
+    const panelAfter = (await getDoc(doc(owner.db, 'houses', houseId, 'items', panelId))).data();
+    assert.equal(panelAfter.heroPhotoUrl, crispSecond.url);
+    assert.equal(panelAfter.additionalPhotos.length, 0);
+    const [blurryStillInStorage] = await adminBucket.file(blurryFirst.path).exists();
+    const [crispStillInStorage] = await adminBucket.file(crispSecond.path).exists();
+    assert.equal(blurryStillInStorage, false, 'Replaced blurry hero (< 45) should be deleted from Storage');
+    assert.equal(crispStillInStorage, true, 'Promoted crisp hero should remain in Storage');
   });
 
   test('10. createHouse validates inputs, allows multiple houses up to 10-house cap, and verifyScanProximity checks membership & radius', async () => {

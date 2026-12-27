@@ -457,11 +457,18 @@ export class BackgroundResearchQueue {
 
   private rememberUploadedUrls(
     job: ResearchJobState,
-    uploadedUrlByDataUrl?: Record<string, string>
+    uploadedUrlByDataUrl?: Record<string, string>,
+    keptDataUrls?: ReadonlySet<string>
   ): void {
-    if (!uploadedUrlByDataUrl) return;
+    if (!uploadedUrlByDataUrl && !keptDataUrls) return;
     job.photos = job.photos.map((photo) => {
-      const remembered = uploadedUrlByDataUrl[photo.dataUrl];
+      if (keptDataUrls && !keptDataUrls.has(photo.dataUrl)) {
+        if (!photo.uploadedUrl) return photo;
+        const rest = { ...photo };
+        delete rest.uploadedUrl;
+        return rest;
+      }
+      const remembered = uploadedUrlByDataUrl?.[photo.dataUrl];
       return remembered ? { ...photo, uploadedUrl: remembered } : photo;
     });
   }
@@ -549,7 +556,11 @@ export class BackgroundResearchQueue {
         ...(job.fromPhotoUpload ? { fromPhotoUpload: true } : {}),
       });
 
-      this.rememberUploadedUrls(job, saved.uploadedUrlByDataUrl);
+      this.rememberUploadedUrls(
+        job,
+        saved.uploadedUrlByDataUrl,
+        isPhotoOnly ? undefined : new Set(crispPhotos.map((p) => p.dataUrl))
+      );
 
       if (job.revision !== myRevision || !this.jobs.has(job.jobId)) {
         return;

@@ -229,6 +229,26 @@ export function mergeItemPhotos<
   let hero: T = existingHero;
   let promotedSharpPhoto = false;
   let promotedUrl: string | null = null;
+  const droppedIncoming: T[] = [];
+
+  const demoteOrDropReplacedHero = (replaced: T) => {
+    const canKeepAsAdditional =
+      keepAll ||
+      (replaced.isDetail
+        ? replaced.sharpness >= MIN_DETAIL_PHOTO_SHARPNESS
+        : replaced.sharpness >= MIN_ADDITIONAL_PHOTO_SHARPNESS);
+    if (!canKeepAsAdditional) {
+      droppedIncoming.push(replaced);
+      return;
+    }
+    preservedAdditional.unshift(replaced);
+    if (preservedAdditional.length > MAX_ADDITIONAL_PHOTOS) {
+      const overflow = preservedAdditional.pop();
+      if (overflow) {
+        droppedIncoming.push(overflow);
+      }
+    }
+  };
 
   const preferredExistingHero =
     existingHero &&
@@ -248,14 +268,14 @@ export function mergeItemPhotos<
     hero = preferredNewOverview;
     promotedSharpPhoto = true;
     promotedUrl = preferredNewOverview.url;
-    preservedAdditional.unshift(existingHero);
+    demoteOrDropReplacedHero(existingHero);
   } else if (preferredExistingHero) {
     hero = existingHero;
   } else if (preferredExistingIdx >= 0) {
     const [promotedFromAdditional] = preservedAdditional.splice(preferredExistingIdx, 1);
     hero = { ...promotedFromAdditional, isDetail: false, preferredHero: true };
     promotedSharpPhoto = true;
-    preservedAdditional.unshift(existingHero);
+    demoteOrDropReplacedHero(existingHero);
   } else if (
     bestNewOverview &&
     (bestNewOverview.sharpness > existingHero.sharpness ||
@@ -265,11 +285,10 @@ export function mergeItemPhotos<
     hero = bestNewOverview;
     promotedSharpPhoto = true;
     promotedUrl = bestNewOverview.url;
-    preservedAdditional.unshift(existingHero);
+    demoteOrDropReplacedHero(existingHero);
   }
 
   const additional: T[] = [...preservedAdditional];
-  const droppedIncoming: T[] = [];
 
   for (const candidate of newUnique) {
     if (promotedUrl && candidate.url === promotedUrl) continue;

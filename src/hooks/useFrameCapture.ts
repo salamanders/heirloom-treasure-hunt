@@ -14,11 +14,10 @@ export const TRACKER_GRID_SIZE = 64;
  * for the winning sharpest frame (with zero canvas aliasing).
  */
 export function useFrameCapture(videoRef: RefObject<HTMLVideoElement | null>) {
-  const scoreCanvas320Ref = useRef<HTMLCanvasElement | null>(null);
+  const scoreCanvas960Ref = useRef<HTMLCanvasElement | null>(null);
   const bestCanvas960Ref = useRef<HTMLCanvasElement | null>(null);
   const scoutCanvas512Ref = useRef<HTMLCanvasElement | null>(null);
   const inFlightCropCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const cleanCaptureCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const getVisibleVideoCrop = useCallback(() => {
     const video = videoRef.current;
@@ -49,20 +48,20 @@ export function useFrameCapture(videoRef: RefObject<HTMLVideoElement | null>) {
     );
   }, [getVisibleVideoCrop]);
 
-  const sampleSharpness320 = useCallback((): {
+  const sampleSharpness960 = useCallback((): {
     sharpness: number;
     smallGray: Uint8Array;
   } | null => {
     const visible = getVisibleVideoCrop();
     if (!visible) return null;
     const { video, crop, viewW, viewH } = visible;
-    const scale = 320 / Math.max(viewW, viewH, 1);
-    const w = Math.max(64, Math.round(viewW * scale));
-    const h = Math.max(64, Math.round(viewH * scale));
-    if (!scoreCanvas320Ref.current) {
-      scoreCanvas320Ref.current = document.createElement('canvas');
+    const scale = 960 / Math.max(viewW, viewH, 1);
+    const w = Math.max(200, Math.round(viewW * scale));
+    const h = Math.max(200, Math.round(viewH * scale));
+    if (!scoreCanvas960Ref.current) {
+      scoreCanvas960Ref.current = document.createElement('canvas');
     }
-    const c = scoreCanvas320Ref.current;
+    const c = scoreCanvas960Ref.current;
     if (c.width !== w || c.height !== h) {
       c.width = w;
       c.height = h;
@@ -84,6 +83,22 @@ export function useFrameCapture(videoRef: RefObject<HTMLVideoElement | null>) {
   }, [getVisibleVideoCrop]);
 
   const drawBestFrame960 = useCallback((): HTMLCanvasElement | null => {
+    const scored = scoreCanvas960Ref.current;
+    if (scored && scored.width > 0 && scored.height > 0) {
+      if (!bestCanvas960Ref.current) {
+        bestCanvas960Ref.current = document.createElement('canvas');
+      }
+      const c = bestCanvas960Ref.current;
+      if (c.width !== scored.width || c.height !== scored.height) {
+        c.width = scored.width;
+        c.height = scored.height;
+      }
+      const ctx = c.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(scored, 0, 0);
+      return c;
+    }
+
     const visible = getVisibleVideoCrop();
     if (!visible) return null;
     const { video, crop, viewW, viewH } = visible;
@@ -186,38 +201,21 @@ export function useFrameCapture(videoRef: RefObject<HTMLVideoElement | null>) {
     sharpness: number;
     smallGray: Uint8Array;
   } => {
-    const visible = getVisibleVideoCrop();
-    const probe = sampleSharpness320();
-    if (!visible || !probe) {
+    const probe = sampleSharpness960();
+    const scored = scoreCanvas960Ref.current;
+    if (!probe || !scored || scored.width === 0 || scored.height === 0) {
       return { dataUrl: '', sharpness: 0, smallGray: new Uint8Array(0) };
     }
-    const { video, crop, viewW, viewH } = visible;
-    const scale = 960 / Math.max(viewW, viewH, 1);
-    const targetW = Math.max(200, Math.round(viewW * scale));
-    const targetH = Math.max(200, Math.round(viewH * scale));
-    if (!cleanCaptureCanvasRef.current) {
-      cleanCaptureCanvasRef.current = document.createElement('canvas');
-    }
-    const c = cleanCaptureCanvasRef.current;
-    if (c.width !== targetW || c.height !== targetH) {
-      c.width = targetW;
-      c.height = targetH;
-    }
-    const ctx = c.getContext('2d');
-    if (!ctx) {
-      return { dataUrl: '', sharpness: 0, smallGray: new Uint8Array(0) };
-    }
-    ctx.drawImage(video, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, targetW, targetH);
     return {
-      dataUrl: c.toDataURL('image/jpeg', 0.84),
+      dataUrl: scored.toDataURL('image/jpeg', 0.84),
       sharpness: probe.sharpness,
       smallGray: probe.smallGray,
     };
-  }, [getVisibleVideoCrop, sampleSharpness320]);
+  }, [sampleSharpness960]);
 
   return {
     sampleGray64FromVideo,
-    sampleSharpness320,
+    sampleSharpness960,
     drawBestFrame960,
     encodeBestFrameJpeg,
     buildScoutFrameAndCropFromBest,

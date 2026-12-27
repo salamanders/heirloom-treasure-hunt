@@ -86,7 +86,7 @@ vi.mock('../hooks/useFrameCapture', () => ({
   TRACKER_GRID_SIZE: 64,
   useFrameCapture: () => ({
     sampleGray64FromVideo: () => simCamera.gray64,
-    sampleSharpness320: () => ({
+    sampleSharpness960: () => ({
       sharpness: simCamera.sharpness,
       smallGray: simCamera.smallGray,
     }),
@@ -2555,5 +2555,143 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
       openJoeBtn.click();
     });
     expect(onSelectExisting).toHaveBeenCalledWith(houseJoe);
+  });
+
+  it('waits for camera motion to settle (delta < 12) before scouting and replaces a soft initial #1 overview in-place when a crisp overview arrives', async () => {
+    const savedPhotoSets: Array<Array<{ dataUrl: string; sharpness: number; isDetail?: boolean }>> =
+      [];
+    const queue = new BackgroundResearchQueue({
+      closerWaitMs: 0,
+      getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
+      researchFn: async ({ workingTitle }) => ({
+        title: workingTitle,
+        eraGuess: '1980s',
+        visualSummary: 'Arched stained glass panel',
+        authenticityStatus: 'Reproduction with a Great Story',
+        ageAndAuthenticityScore: 20,
+        conversationSparkScore: 31,
+        historicalStoryScore: 18,
+        historyScore: 69,
+        historicalStory: 'Copper-foil stained glass panel.',
+        groundingSources: [],
+      }),
+      saveFn: async ({ photos }) => {
+        savedPhotoSets.push(
+          photos.map((p) => ({
+            dataUrl: p.dataUrl,
+            sharpness: p.sharpness,
+            isDetail: p.isDetail,
+          }))
+        );
+        const uploadedUrlByDataUrl: Record<string, string> = {};
+        for (const p of photos) {
+          uploadedUrlByDataUrl[p.dataUrl] = `https://storage.example/${p.dataUrl}`;
+        }
+        return {
+          itemId: 'tr_stained_glass',
+          title: 'Stained Glass Panel',
+          historyScore: 69,
+          merged: savedPhotoSets.length > 1,
+          skippedDeleted: false,
+          uploadedUrlByDataUrl,
+        };
+      },
+    });
+
+    scoutMock
+      .mockResolvedValueOnce({
+        items: [
+          {
+            id: 'panel_soft',
+            label: 'Stained Glass Panel',
+            plainInstruction: 'Hold steady',
+            interestReason: 'Copper-foil stained glass',
+            box2d: [140, 180, 860, 820], // auto-lock
+          },
+        ],
+        roomSummary: 'Wall with stained glass',
+        modelUsed: 'gemini-helium',
+      })
+      .mockResolvedValue({
+        items: [
+          {
+            id: 'panel_crisp',
+            label: 'Stained Glass Panel',
+            plainInstruction: 'Hold steady',
+            interestReason: 'Copper-foil stained glass',
+            box2d: [130, 170, 870, 830],
+          },
+        ],
+        roomSummary: 'Clear stained glass view',
+        activeFocusRelation: 'same_item_better_overview',
+        focusFeedback: 'Got a much clearer full picture of the stained glass.',
+        modelUsed: 'gemini-helium',
+      });
+
+    simCamera.sharpness = 37.0;
+    simCamera.frameId = 1;
+    simCamera.gray64 = makeLampSceneGray(0, 0);
+
+    await act(async () => {
+      root.render(
+        <CameraScanView
+          user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
+          house={{
+            houseId: 'h1',
+            nickname: 'Starter House',
+            role: 'creator',
+            joinedAtIso: '2026-12-25T00:00:00Z',
+          }}
+          items={[]}
+          researchQueue={queue}
+          latestCompletedFind={null}
+          backgroundError={null}
+          isActive={true}
+          onClearBackgroundError={() => {}}
+          onViewLeaderboard={() => {}}
+          onOpenInvite={() => {}}
+        />
+      );
+    });
+
+    // Keep moving the camera every 360ms tick (delta >= 12): must NOT fire scout while still moving!
+    for (let step = 1; step <= 4; step++) {
+      simCamera.gray64 = makeLampSceneGray(step % 2 === 0 ? 12 : -12, step % 2 === 0 ? 18 : -18);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(360);
+      });
+    }
+    expect(scoutMock).not.toHaveBeenCalled();
+
+    // Now settle with soft sharpness 37.0 -> auto-locks #1
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_200);
+    });
+    expect(scoutMock).toHaveBeenCalledTimes(1);
+    expect(
+      Array.from(container.querySelectorAll('.captured-still-number')).map((el) => el.textContent)
+    ).toEqual(['#1']);
+
+    // Hand steadies completely for a crisp 60.7 overview -> upgrades #1 in-place (no blurry secondary #2!)
+    // and BackgroundResearchQueue drops the blurry 37.0 frame from revision 2.
+    simCamera.sharpness = 60.7;
+    simCamera.frameId = 2;
+    simCamera.smallGray = new Uint8Array(32 * 32).map((_, i) => (i > 512 ? 235 : 25));
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+
+    expect(
+      Array.from(container.querySelectorAll('.captured-still-number')).map((el) => el.textContent)
+    ).toEqual(['#1']);
+    expect(savedPhotoSets.length).toBeGreaterThanOrEqual(2);
+    expect(savedPhotoSets[savedPhotoSets.length - 1]).toEqual([
+      {
+        dataUrl: 'data:image/jpeg;base64,frame_2',
+        sharpness: 60.7,
+        isDetail: false,
+      },
+    ]);
   });
 });
