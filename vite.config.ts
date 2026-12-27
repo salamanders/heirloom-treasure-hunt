@@ -39,5 +39,21 @@ export default defineConfig({
       process.env.VITEST_EMULATORS === '1'
         ? [...configDefaults.exclude]
         : [...configDefaults.exclude, 'tests/emulators/**'],
+    coverage: {
+      provider: 'v8',
+      include: ['src/**/*.{ts,tsx}'],
+      exclude: [
+        'src/__tests__/**',
+        'src/types/**',
+        'src/vite-env.d.ts',
+        'src/main.tsx',
+      ],
+      thresholds: {
+        branches: 58,
+        'src/services/plainErrors.ts': {
+          branches: 95,
+        },
+      },
+    },
   },
 });

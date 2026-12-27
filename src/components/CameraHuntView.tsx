@@ -10,6 +10,7 @@ import type { BackgroundResearchQueue } from '../services/backgroundResearch';
 import { useCameraStream } from '../hooks/useCameraStream';
 import { useHouseProximity } from '../hooks/useHouseProximity';
 import { useTreasureScanner } from '../hooks/useTreasureScanner';
+import { formatActionableError, type ActionableError } from '../services/plainErrors';
 import { BottomActionBar } from './BottomActionBar';
 
 interface CameraHuntViewProps {
@@ -18,7 +19,7 @@ interface CameraHuntViewProps {
   treasures: TreasureRecord[];
   researchQueue: BackgroundResearchQueue;
   latestCompletedFind: CompletedFindSummary | null;
-  backgroundError: string | null;
+  backgroundError: ActionableError | null;
   isActive?: boolean;
   onClearBackgroundError: () => void;
   onViewLeaderboard: () => void;
@@ -136,7 +137,7 @@ export function CameraHuntView({
             className="status-banner status-error"
             style={{ margin: 'max(0.6rem, env(safe-area-inset-top, 0px)) 0.75rem 0' }}
           >
-            {activeError}
+            {formatActionableError(activeError)}
           </div>
         )}
 
@@ -146,7 +147,7 @@ export function CameraHuntView({
             className="status-banner status-warn"
             style={{ margin: 'max(0.6rem, env(safe-area-inset-top, 0px)) 0.75rem 0' }}
           >
-            {cameraError}
+            {formatActionableError(cameraError)}
           </div>
         )}
 
@@ -287,7 +288,7 @@ export function CameraHuntView({
         <div className="hunt-padded-sheet stack-md">
           {activeError && (
             <div role="alert" className="status-banner status-error">
-              {activeError}
+              {formatActionableError(activeError)}
             </div>
           )}
 

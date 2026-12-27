@@ -27,7 +27,11 @@ import { HouseLeaderboardView } from './components/HouseLeaderboardView';
 import { InviteFamilyDialog } from './components/InviteFamilyDialog';
 import { UploadPhotosDialog } from './components/UploadPhotosDialog';
 import { logClientError } from './services/clientLogger';
-import { toPlainEnglishError } from './services/plainErrors';
+import {
+  createActionableError,
+  toActionableError,
+  type ActionableError,
+} from './services/plainErrors';
 
 const SCREEN_TITLES: Record<AppScreen, string> = {
   welcome: 'Welcome | Hidden History',
@@ -81,12 +85,12 @@ function App() {
   const [checkingHouse, setCheckingHouse] = useState(false);
   const [treasures, setTreasures] = useState<TreasureRecord[]>([]);
   const [latestCompletedFind, setLatestCompletedFind] = useState<CompletedFindSummary | null>(null);
-  const [backgroundError, setBackgroundError] = useState<string | null>(null);
+  const [backgroundError, setBackgroundError] = useState<ActionableError | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [uploadFiles, setUploadFiles] = useState<File[]>([]);
   const [uploadBatchKey, setUploadBatchKey] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<ActionableError | null>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
 
   // Mirror browser history entries so in-app buttons stay aligned with swipe/back navigation.
@@ -183,8 +187,17 @@ function App() {
         setLatestCompletedFind(completedFind);
       },
       onJobError: ({ workingTitle, error }) => {
-        const detail = toPlainEnglishError(error, 'Please try pointing at it again.');
-        setBackgroundError(`Could not finish researching ${workingTitle}: ${detail}`);
+        const actionable = toActionableError(error, {
+          whatHappened: `Could not finish researching ${workingTitle}.`,
+          howToFix: 'Please try pointing at it again.',
+        });
+        setBackgroundError(
+          createActionableError(
+            `Could not finish researching ${workingTitle}: ${actionable.whatHappened}`,
+            actionable.howToFix,
+            actionable.code
+          )
+        );
       },
     });
   }
@@ -317,7 +330,10 @@ function App() {
           logClientError('getUserHouses', err);
           if (!active) return;
           setErrorMessage(
-            toPlainEnglishError(err, 'Could not load your family house right now.')
+            toActionableError(err, {
+              whatHappened: 'Could not load your family house right now.',
+              howToFix: 'Please check your internet connection and reload this page.',
+            })
           );
           setHouses([]);
           setActiveHouse(null);
@@ -350,7 +366,12 @@ function App() {
       await signInWithGoogle();
     } catch (err) {
       logClientError('google_sign_in', err);
-      setErrorMessage(toPlainEnglishError(err, 'Sign-in could not finish.'));
+      setErrorMessage(
+        toActionableError(err, {
+          whatHappened: 'Sign-in could not finish.',
+          howToFix: 'Please tap Sign In With Your Google Account and try again.',
+        })
+      );
     } finally {
       setBusy(false);
     }
@@ -368,10 +389,10 @@ function App() {
     } catch (err) {
       logClientError('join_house', err);
       setErrorMessage(
-        toPlainEnglishError(
-          err,
-          'Could not join that family house. Check the six numbers and your distance.'
-        )
+        toActionableError(err, {
+          whatHappened: 'Could not join that family house.',
+          howToFix: 'Please check the six numbers and make sure you are inside the house.',
+        })
       );
     } finally {
       setBusy(false);
@@ -390,7 +411,12 @@ function App() {
       setInviteOpen(true);
     } catch (err) {
       logClientError('create_house', err);
-      setErrorMessage(toPlainEnglishError(err, 'Could not create the house right now.'));
+      setErrorMessage(
+        toActionableError(err, {
+          whatHappened: 'Could not create the house right now.',
+          howToFix: 'Please check your location and internet connection, then try again.',
+        })
+      );
     } finally {
       setBusy(false);
     }

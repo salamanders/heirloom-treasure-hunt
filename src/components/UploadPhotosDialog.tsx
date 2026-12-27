@@ -16,7 +16,11 @@ import {
   prepareUploadedPhoto,
   type PreparedUploadedPhoto,
 } from '../services/photoUploadProcessor';
-import { toPlainEnglishError } from '../services/plainErrors';
+import {
+  formatActionableError,
+  toActionableError,
+  type ActionableError,
+} from '../services/plainErrors';
 import { MAX_UPLOAD_PHOTOS } from '../services/treasureMerge';
 
 interface UploadPhotosDialogDeps {
@@ -57,7 +61,7 @@ interface BucketProgressRow {
   photoCount: number;
   coverPreviewUrl: string;
   status: 'working' | 'saved' | 'merged' | 'error';
-  errorText?: string;
+  errorText?: ActionableError;
 }
 
 export function UploadPhotosDialog({
@@ -88,7 +92,7 @@ export function UploadPhotosDialog({
   const [phase, setPhase] = useState<UploadPhase>('idle');
   const [preparedCount, setPreparedCount] = useState(0);
   const [bucketRows, setBucketRows] = useState<BucketProgressRow[]>([]);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<ActionableError | null>(null);
 
   useEffect(() => {
     return () => {
@@ -258,10 +262,10 @@ export function UploadPhotosDialog({
                 return {
                   ...row,
                   status: 'error',
-                  errorText: toPlainEnglishError(
-                    outcome.error,
-                    'Could not finish researching this item.'
-                  ),
+                  errorText: toActionableError(outcome.error, {
+                    whatHappened: 'Could not finish researching this item.',
+                    howToFix: 'Please try uploading this photo again.',
+                  }),
                 };
               })
             );
@@ -279,7 +283,10 @@ export function UploadPhotosDialog({
         fileCount: batchFiles.length,
       });
       setErrorMessage(
-        toPlainEnglishError(err, 'Could not process those photos right now. Please try again.')
+        toActionableError(err, {
+          whatHappened: 'Could not process those photos right now.',
+          howToFix: 'Please pick standard phone photos and try again.',
+        })
       );
       setPhase('error');
     }
@@ -301,7 +308,7 @@ export function UploadPhotosDialog({
     }
 
     void startBucketingAndResearch(files, myRunId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Intentionally re-run only when a new batch is opened (files are read from this trigger).
   }, [batchKey, open]);
 
   function handleDismiss() {
@@ -371,7 +378,6 @@ export function UploadPhotosDialog({
               id="btn-upload-repick-limit"
               className="btn btn-primary bottom-bar-btn"
               onClick={onPickDifferentPhotos}
-              autoFocus
             >
               Choose Up to {MAX_UPLOAD_PHOTOS}
             </button>
@@ -456,7 +462,7 @@ export function UploadPhotosDialog({
 
           {firstRowError && (
             <div role="alert" className="status-banner status-error upload-banner-compact">
-              {firstRowError}
+              {formatActionableError(firstRowError)}
             </div>
           )}
 
@@ -489,7 +495,9 @@ export function UploadPhotosDialog({
       {phase === 'error' && (
         <div className="stack-sm">
           <div role="alert" className="status-banner status-error upload-banner-compact">
-            {errorMessage || 'Could not process those photos right now.'}
+            {errorMessage
+              ? formatActionableError(errorMessage)
+              : 'Could not process those photos right now. Please pick standard phone photos and try again.'}
           </div>
           <nav aria-label="Error choices" className="bottom-bar-actions">
             <button
@@ -497,7 +505,6 @@ export function UploadPhotosDialog({
               id="btn-upload-retry-pick"
               className="btn btn-primary bottom-bar-btn"
               onClick={onPickDifferentPhotos}
-              autoFocus
             >
               Pick Again
             </button>

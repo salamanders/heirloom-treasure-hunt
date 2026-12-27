@@ -1,10 +1,11 @@
 import { useState, type FormEvent } from 'react';
 import type { HouseMembership, UserProfile } from '../types/treasure';
+import { formatActionableError, type ActionableError } from '../services/plainErrors';
 
 interface HouseGateScreenProps {
   user: UserProfile;
   busy: boolean;
-  errorMessage: string | null;
+  errorMessage: ActionableError | null;
   existingHouses?: HouseMembership[];
   activeHouse?: HouseMembership | null;
   onSelectExistingHouse?: (house: HouseMembership) => void;
@@ -73,7 +74,7 @@ export function HouseGateScreen({
 
         {(errorMessage || formHint) && (
           <div role="alert" className="status-banner status-error">
-            {errorMessage || formHint}
+            {errorMessage ? formatActionableError(errorMessage) : formHint}
           </div>
         )}
       </section>

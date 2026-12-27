@@ -7,7 +7,11 @@ import {
   sanitizeGroundingSources,
 } from '../services/treasureMerge';
 import { logClientError } from '../services/clientLogger';
-import { toPlainEnglishError } from '../services/plainErrors';
+import {
+  formatActionableError,
+  toActionableError,
+  type ActionableError,
+} from '../services/plainErrors';
 import { BottomActionBar, type BottomAction } from './BottomActionBar';
 
 interface TreasureStoryCardProps {
@@ -29,7 +33,7 @@ export function TreasureStoryCard({
 }: TreasureStoryCardProps) {
   const confirmDialogRef = useRef<HTMLDialogElement>(null);
   const [removing, setRemoving] = useState(false);
-  const [removeError, setRemoveError] = useState<string | null>(null);
+  const [removeError, setRemoveError] = useState<ActionableError | null>(null);
 
   const paragraphs = treasure.historicalStory
     .split(/\n+/)
@@ -67,7 +71,10 @@ export function TreasureStoryCard({
     } catch (err) {
       logClientError('removeHouseTreasure', err, { treasureId: treasure.id });
       setRemoveError(
-        toPlainEnglishError(err, 'Could not remove this item right now. Please try again.')
+        toActionableError(err, {
+          whatHappened: 'Could not remove this item right now.',
+          howToFix: 'Please check your connection and try again.',
+        })
       );
     } finally {
       setRemoving(false);
@@ -118,7 +125,7 @@ export function TreasureStoryCard({
                 <img
                   key={`${photo.url}_${idx}`}
                   src={photo.url}
-                  alt={`Additional picture of ${treasure.title}`}
+                  alt={`Additional view of ${treasure.title}`}
                   className="hero-photo"
                   style={{ maxBlockSize: '15rem', marginBlockEnd: 0 }}
                 />
@@ -205,7 +212,7 @@ export function TreasureStoryCard({
 
           {removeError && (
             <div role="alert" className="status-banner status-error">
-              {removeError}
+              {formatActionableError(removeError)}
             </div>
           )}
 
@@ -217,7 +224,6 @@ export function TreasureStoryCard({
                 value="keep"
                 className="btn btn-secondary btn-block"
                 disabled={removing}
-                autoFocus
               >
                 Keep This Item
               </button>

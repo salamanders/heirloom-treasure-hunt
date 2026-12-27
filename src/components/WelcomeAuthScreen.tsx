@@ -1,8 +1,9 @@
 import { isLiveFirebaseConfigured } from '../services/firebase';
+import { formatActionableError, type ActionableError } from '../services/plainErrors';
 
 interface WelcomeAuthScreenProps {
   busy: boolean;
-  errorMessage: string | null;
+  errorMessage: ActionableError | null;
   onGoogleSignIn: () => void;
 }
 
@@ -23,7 +24,7 @@ export function WelcomeAuthScreen({
 
       {errorMessage && (
         <div role="alert" className="status-banner status-error">
-          {errorMessage}
+          {formatActionableError(errorMessage)}
         </div>
       )}
 

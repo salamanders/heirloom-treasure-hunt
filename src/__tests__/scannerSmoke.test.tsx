@@ -1609,6 +1609,10 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
 
   it('surfaces background research errors, clears them on next tap, and downgrades live tag when a saved item is deleted from treasures', async () => {
     const { useState } = await import('react');
+    const {
+      createActionableError,
+      toActionableError,
+    } = await import('../services/plainErrors');
     let deleteSavedItemFromFirestoreOnly: (id: string) => void = () => {};
 
     function ShelfHarness() {
@@ -1618,7 +1622,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
         coolnessScore: number;
         merged: boolean;
       } | null>(null);
-      const [bgError, setBgError] = useState<string | null>(null);
+      const [bgError, setBgError] = useState<ReturnType<typeof createActionableError> | null>(null);
       const [savedTreasures, setSavedTreasures] = useState<
         Array<{
           id: string;
@@ -1652,7 +1656,10 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
             researchFn: async ({ workingTitle }) => {
               await new Promise((r) => setTimeout(r, 400));
               if (workingTitle === 'Cracked Pocket Watch') {
-                throw new Error("Your family has reached today's limit of 30 history lookups");
+                const { PlainEnglishError } = await import('../services/plainErrors');
+                throw new PlainEnglishError(
+                  "Your family has reached today's limit of 30 history lookups."
+                );
               }
               return {
                 title: 'Silver Spoon',
@@ -1699,8 +1706,17 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
               ]);
             },
             onJobError: ({ workingTitle, error }) => {
-              const detail = error instanceof Error ? error.message : String(error);
-              setBgError(`Could not finish researching ${workingTitle}: ${detail}`);
+              const actionable = toActionableError(error, {
+                whatHappened: `Could not finish researching ${workingTitle}.`,
+                howToFix: 'Please try pointing at it again.',
+              });
+              setBgError(
+                createActionableError(
+                  `Could not finish researching ${workingTitle}: ${actionable.whatHappened}`,
+                  actionable.howToFix,
+                  actionable.code
+                )
+              );
             },
           })
       );

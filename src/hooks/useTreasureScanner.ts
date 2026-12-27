@@ -35,7 +35,7 @@ import { scoutRoomWithGemini } from '../services/aiCascade';
 import type { BackgroundResearchQueue } from '../services/backgroundResearch';
 import { getActiveModelNames } from '../services/firebase';
 import { logClientError, logClientWarn } from '../services/clientLogger';
-import { toPlainEnglishError } from '../services/plainErrors';
+import { toActionableError, type ActionableError } from '../services/plainErrors';
 import { TRACKER_GRID_SIZE, useFrameCapture } from './useFrameCapture';
 
 const MIN_GUIDANCE_DWELL_MS = 7_500;
@@ -155,7 +155,7 @@ export function useTreasureScanner({
   const [overlaysVisible, setOverlaysVisible] = useState<boolean>(false);
   const overlaysVisibleRef = useRef<boolean>(false);
   overlaysVisibleRef.current = overlaysVisible;
-  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<ActionableError | null>(null);
 
   const cancelPendingFadeClear = useCallback(() => {
     if (fadeClearTimerRef.current !== null) {
@@ -494,11 +494,16 @@ export function useTreasureScanner({
   }, [clearAllTrackingAndFocus, clearScoutSceneMemory]);
 
   const recoverToScoutingOnError = useCallback(
-    (heading: string, err: unknown, fallbackMsg: string, resetStage: boolean = true) => {
-      const msg = toPlainEnglishError(err, fallbackMsg);
-      setErrorBanner(msg);
+    (
+      heading: string,
+      err: unknown,
+      fallback: { whatHappened: string; howToFix: string },
+      resetStage: boolean = true
+    ) => {
+      const actionable = toActionableError(err, fallback);
+      setErrorBanner(actionable);
       setGuidanceHeading(heading);
-      setGuidanceText(msg);
+      setGuidanceText(actionable.howToFix);
       guidanceLockedUntilRef.current = Date.now() + MIN_GUIDANCE_DWELL_MS;
       lastScoutHashRef.current = '';
       lastScoutEmbeddingRef.current = null;
@@ -535,11 +540,14 @@ export function useTreasureScanner({
     });
   }, []);
 
-  const handleProximityError = useCallback((heading: string, text: string, banner: string) => {
-    setGuidanceHeading(heading);
-    setGuidanceText(text);
-    setErrorBanner(banner);
-  }, []);
+  const handleProximityError = useCallback(
+    (heading: string, text: string, banner: ActionableError) => {
+      setGuidanceHeading(heading);
+      setGuidanceText(text);
+      setErrorBanner(banner);
+    },
+    []
+  );
 
   // Initialize on-device MediaPipe scene embedder once (non-blocking, safe fallback on error/timeout).
   useEffect(() => {
@@ -1357,7 +1365,10 @@ export function useTreasureScanner({
         recoverToScoutingOnError(
           'Could Not Check View',
           err,
-          'We could not check this view yet. Please hold steady and try again.',
+          {
+            whatHappened: 'We could not check this view yet.',
+            howToFix: 'Please hold steady and try again.',
+          },
           false
         );
       } finally {

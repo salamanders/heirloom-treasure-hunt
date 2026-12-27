@@ -6,7 +6,11 @@ import {
   requestBrowserCoordinates,
 } from '../services/houseService';
 import { logClientError } from '../services/clientLogger';
-import { toPlainEnglishError } from '../services/plainErrors';
+import {
+  formatActionableError,
+  toActionableError,
+  type ActionableError,
+} from '../services/plainErrors';
 
 interface InviteFamilyDialogProps {
   open: boolean;
@@ -23,12 +27,12 @@ export function InviteFamilyDialog({
 }: InviteFamilyDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [loadingCode, setLoadingCode] = useState(false);
-  const [codeError, setCodeError] = useState<string | null>(null);
+  const [codeError, setCodeError] = useState<ActionableError | null>(null);
 
   const [currentCodeInput, setCurrentCodeInput] = useState('');
   const [otherCodeInput, setOtherCodeInput] = useState('');
   const [mergeBusy, setMergeBusy] = useState(false);
-  const [mergeError, setMergeError] = useState<string | null>(null);
+  const [mergeError, setMergeError] = useState<ActionableError | null>(null);
   const [mergeSuccess, setMergeSuccess] = useState<string | null>(null);
 
   useEffect(() => {
@@ -62,7 +66,10 @@ export function InviteFamilyDialog({
         if (!active) return;
         logClientError('fetchHouseInviteCode', err, { houseId: house.houseId });
         setCodeError(
-          toPlainEnglishError(err, 'Could not load the six-digit house code right now.')
+          toActionableError(err, {
+            whatHappened: 'Could not load the six-digit house code right now.',
+            howToFix: 'Please make sure you are inside the house and try again.',
+          })
         );
       } finally {
         if (active) setLoadingCode(false);
@@ -108,10 +115,10 @@ export function InviteFamilyDialog({
     } catch (err) {
       logClientError('mergeFamilyHouses', err, { houseId: house.houseId });
       setMergeError(
-        toPlainEnglishError(
-          err,
-          'Could not combine those two houses. Check both six-digit codes and try again.'
-        )
+        toActionableError(err, {
+          whatHappened: 'Could not combine those two houses.',
+          howToFix: 'Please check both six-digit codes and try again while inside the house.',
+        })
       );
     } finally {
       setMergeBusy(false);
@@ -148,7 +155,7 @@ export function InviteFamilyDialog({
 
       {codeError && (
         <div role="alert" className="status-banner status-error">
-          {codeError}
+          {formatActionableError(codeError)}
         </div>
       )}
 
@@ -201,7 +208,7 @@ export function InviteFamilyDialog({
 
             {mergeError && (
               <div role="alert" className="status-banner status-error">
-                {mergeError}
+                {formatActionableError(mergeError)}
               </div>
             )}
 
@@ -228,7 +235,6 @@ export function InviteFamilyDialog({
           type="submit"
           id="btn-close-invite-dialog"
           className="btn btn-primary btn-block"
-          autoFocus
         >
           Close This Window
         </button>

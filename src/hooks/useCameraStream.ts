@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { ProximityGateStatus } from './useHouseProximity';
 import { logClientError } from '../services/clientLogger';
+import { createActionableError, type ActionableError } from '../services/plainErrors';
 
 interface UseCameraStreamOptions {
   videoRef: RefObject<HTMLVideoElement | null>;
@@ -28,9 +29,9 @@ export function useCameraStream({
   onPageHidden,
   onWakeFromBackground,
 }: UseCameraStreamOptions): {
-  cameraError: string | null;
+  cameraError: ActionableError | null;
 } {
-  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [cameraError, setCameraError] = useState<ActionableError | null>(null);
   const callbacksRef = useRef({ onPageHidden, onWakeFromBackground });
   callbacksRef.current = { onPageHidden, onWakeFromBackground };
 
@@ -62,7 +63,11 @@ export function useCameraStream({
         const err = new Error('navigator.mediaDevices.getUserMedia is unavailable');
         logClientError('camera_api_missing', err);
         setCameraError(
-          'We could not turn on your phone camera. Please open this page in Safari on iPhone or Chrome on Android.'
+          createActionableError(
+            'We could not turn on your phone camera.',
+            'Please open this page in Safari on iPhone or Chrome on Android.',
+            'camera/unavailable-api'
+          )
         );
         return;
       }
@@ -97,7 +102,11 @@ export function useCameraStream({
           if (disposed || myId !== requestId) return;
           logClientError('camera_open_failed', err);
           setCameraError(
-            'We could not turn on your phone camera. Please allow camera access in your phone settings and reload this page.'
+            createActionableError(
+              'We could not turn on your phone camera.',
+              'Please allow camera access in your phone settings and reload this page.',
+              'camera/open-failed'
+            )
           );
         });
     };
