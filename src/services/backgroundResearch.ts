@@ -39,7 +39,12 @@ export interface EnqueueHistoryResearchInput {
   needsCloserLook?: boolean;
   photoOnly?: boolean;
   fromPhotoUpload?: boolean;
+  replaceExistingHero?: boolean;
   onJobSettled?: (outcome: JobSettledOutcome) => void;
+}
+
+export interface AttachCloseUpOptions {
+  replacePreviousOverview?: boolean;
 }
 
 export interface BackgroundResearchQueueDeps {
@@ -63,6 +68,8 @@ export interface BackgroundResearchQueueDeps {
     photos: CapturedScanPhoto[];
     photoOnly?: boolean;
     fromPhotoUpload?: boolean;
+    aiCurated?: boolean;
+    replaceExistingHero?: boolean;
   }) => Promise<SaveItemResult>;
   onItemSaved?: (result: {
     jobId: string;
@@ -79,9 +86,11 @@ interface ResearchJobState {
   visualSummary: string;
   preliminarySummary: string;
   matchedExistingItemId: string | null;
+  createdByThisJob: boolean;
   photos: CapturedScanPhoto[];
   photoOnly: boolean;
   fromPhotoUpload: boolean;
+  replaceExistingHero: boolean;
   settledListeners: Array<(outcome: JobSettledOutcome) => void>;
   revision: number;
   queuedRevision: number;
@@ -91,6 +100,8 @@ interface ResearchJobState {
   failed: boolean;
   delayTimer: ReturnType<typeof setTimeout> | null;
 }
+
+const MIN_CAMERA_CANDIDATE_SHARPNESS = 25;
 
 const PHOTO_ONLY_PLACEHOLDER_RESEARCH: HistorianResearchResult = {
   title: '',
@@ -237,6 +248,9 @@ export class BackgroundResearchQueue {
       if (input.fromPhotoUpload) {
         existingJob.fromPhotoUpload = true;
       }
+      if (input.replaceExistingHero) {
+        existingJob.replaceExistingHero = true;
+      }
       const sharpestSoFar = existingJob.photos.reduce(
         (max, p) => Math.max(max, p.sharpness),
         0
@@ -247,7 +261,9 @@ export class BackgroundResearchQueue {
           candidate.isDetail ||
           candidate.sharpness > sharpestSoFar + 4
         ) {
-          this.attachCloseUpPhoto(existingJob.jobId, candidate);
+          this.attachCloseUpPhoto(existingJob.jobId, candidate, {
+            replacePreviousOverview: Boolean(input.replaceExistingHero && !candidate.isDetail),
+          });
         }
       }
       return existingJob.jobId;
@@ -263,9 +279,11 @@ export class BackgroundResearchQueue {
       visualSummary: input.visualSummary || input.workingTitle,
       preliminarySummary: input.preliminarySummary || input.visualSummary || input.workingTitle,
       matchedExistingItemId: input.matchedExistingItemId,
+      createdByThisJob: !input.matchedExistingItemId,
       photos: incomingPhotos,
       photoOnly,
       fromPhotoUpload: input.fromPhotoUpload === true,
+      replaceExistingHero: input.replaceExistingHero === true,
       settledListeners: input.onJobSettled ? [input.onJobSettled] : [],
       revision: 1,
       queuedRevision: 0,
@@ -310,7 +328,11 @@ export class BackgroundResearchQueue {
    * or a closer/clearer full-item portrait with `isDetail: false`) to an in-flight or recently
    * completed tag job without creating a second history entry.
    */
-  attachCloseUpPhoto(jobId: string, photo: CapturedScanPhoto): boolean {
+  attachCloseUpPhoto(
+    jobId: string,
+    photo: CapturedScanPhoto,
+    options?: AttachCloseUpOptions
+  ): boolean {
     const job = this.jobs.get(jobId);
     if (!job || !photo.dataUrl) {
       return false;
@@ -321,16 +343,24 @@ export class BackgroundResearchQueue {
       job.delayTimer = null;
     }
 
-    job.photos = [
-      ...job.photos,
-      {
-        dataUrl: photo.dataUrl,
-        ...(photo.uploadedUrl ? { uploadedUrl: photo.uploadedUrl } : {}),
-        sharpness: photo.sharpness,
-        isDetail: photo.isDetail ?? true,
-        ...(photo.preferredHero ? { preferredHero: true } : {}),
-      },
-    ];
+    const isDetail = photo.isDetail ?? true;
+    const replacePreviousOverview = options?.replacePreviousOverview === true && !isDetail;
+    const incomingEntry: CapturedScanPhoto = {
+      dataUrl: photo.dataUrl,
+      ...(photo.uploadedUrl ? { uploadedUrl: photo.uploadedUrl } : {}),
+      sharpness: photo.sharpness,
+      isDetail,
+      ...(photo.preferredHero ? { preferredHero: true } : {}),
+    };
+
+    if (replacePreviousOverview) {
+      const keptDetails = job.photos.filter((p) => p.isDetail === true);
+      job.photos = [incomingEntry, ...keptDetails];
+      job.replaceExistingHero = true;
+    } else {
+      job.photos = [...job.photos, incomingEntry];
+    }
+
     // Re-run Stage 3 research on the expanded photo cluster so AI reads new clues & picks the best hero.
     job.photoOnly = false;
     job.completedAtMs = null;
@@ -481,18 +511,27 @@ export class BackgroundResearchQueue {
     }
   }
 
+  private selectStage3CandidatePhotos(job: ResearchJobState): CapturedScanPhoto[] {
+    const nonEmpty = job.photos.filter((p) => Boolean(p.dataUrl));
+    if (nonEmpty.length === 0 || job.fromPhotoUpload) {
+      return nonEmpty;
+    }
+    const readable = nonEmpty.filter((p) => p.sharpness >= MIN_CAMERA_CANDIDATE_SHARPNESS);
+    if (readable.length > 0) {
+      return readable;
+    }
+    const sharpestFallback = [...nonEmpty].sort((a, b) => b.sharpness - a.sharpness)[0];
+    return sharpestFallback ? [sharpestFallback] : [];
+  }
+
   private async executeRevision(job: ResearchJobState, myRevision: number): Promise<void> {
     job.runningRevision = myRevision;
     const isPhotoOnly = job.photoOnly && Boolean(job.savedItemId ?? job.matchedExistingItemId);
-    const filterOpts = job.fromPhotoUpload ? { keepAllUploaded: true } : undefined;
-    const crispPhotos = isPhotoOnly
+    const candidatePhotos = isPhotoOnly
       ? job.photos.filter((p) => Boolean(p.dataUrl) && !p.uploadedUrl)
-      : filterSharpPhotoSet(
-          job.photos.filter((p) => Boolean(p.dataUrl)),
-          filterOpts
-        ).kept;
+      : this.selectStage3CandidatePhotos(job);
 
-    if (crispPhotos.length === 0) {
+    if (candidatePhotos.length === 0) {
       job.completedAtMs = this.now();
       return;
     }
@@ -513,7 +552,7 @@ export class BackgroundResearchQueue {
           }
         }
         research = await this.researchFn({
-          photoDataUrls: crispPhotos.map((p) => p.dataUrl),
+          photoDataUrls: candidatePhotos.map((p) => p.dataUrl),
           workingTitle: job.workingTitle,
           preliminarySummary: job.preliminarySummary,
         });
@@ -534,15 +573,58 @@ export class BackgroundResearchQueue {
         !isPhotoOnly &&
         heroIdx !== undefined &&
         heroIdx >= 0 &&
-        heroIdx < crispPhotos.length &&
-        !crispPhotos[heroIdx].isDetail;
+        heroIdx < candidatePhotos.length &&
+        !candidatePhotos[heroIdx].isDetail;
 
-      const photosForSave: CapturedScanPhoto[] = hasValidChosenHero
-        ? crispPhotos.map((photo, idx) => ({
+      const photosWithHero: CapturedScanPhoto[] = hasValidChosenHero
+        ? candidatePhotos.map((photo, idx) => ({
             ...photo,
             preferredHero: idx === heroIdx,
           }))
-        : crispPhotos;
+        : candidatePhotos;
+
+      const aiCuratedIndices =
+        !isPhotoOnly &&
+        Array.isArray(research.keepPhotoIndices) &&
+        research.keepPhotoIndices.length > 0
+          ? new Set(
+              research.keepPhotoIndices.filter(
+                (idx) => Number.isInteger(idx) && idx >= 0 && idx < photosWithHero.length
+              )
+            )
+          : null;
+      if (aiCuratedIndices && hasValidChosenHero && heroIdx !== undefined) {
+        aiCuratedIndices.add(heroIdx);
+      }
+
+      const aiCurated = Boolean(aiCuratedIndices && aiCuratedIndices.size > 0);
+      const poolBeforeCap = aiCurated
+        ? photosWithHero.filter((_, idx) => aiCuratedIndices!.has(idx))
+        : photosWithHero;
+
+      const filterOpts =
+        job.fromPhotoUpload || aiCurated
+          ? {
+              ...(job.fromPhotoUpload ? { keepAllUploaded: true } : {}),
+              ...(aiCurated ? { aiCurated: true } : {}),
+            }
+          : undefined;
+
+      const photosForSave = isPhotoOnly
+        ? photosWithHero
+        : filterSharpPhotoSet(poolBeforeCap, filterOpts).kept;
+
+      if (photosForSave.length === 0) {
+        job.completedAtMs = this.now();
+        return;
+      }
+
+      const keptDataUrls = new Set(photosForSave.map((p) => p.dataUrl));
+      const droppedPreviouslyUploadedOverview = job.photos.some(
+        (p) => Boolean(p.uploadedUrl) && !p.isDetail && !keptDataUrls.has(p.dataUrl)
+      );
+      const shouldReplaceExistingHero =
+        job.replaceExistingHero || (job.createdByThisJob && droppedPreviouslyUploadedOverview);
 
       const targetMatchId = job.savedItemId ?? job.matchedExistingItemId;
       const saved = await this.saveFn({
@@ -554,13 +636,20 @@ export class BackgroundResearchQueue {
         photos: photosForSave,
         ...(isPhotoOnly ? { photoOnly: true } : {}),
         ...(job.fromPhotoUpload ? { fromPhotoUpload: true } : {}),
+        ...(aiCurated ? { aiCurated: true } : {}),
+        ...(shouldReplaceExistingHero && Boolean(targetMatchId)
+          ? { replaceExistingHero: true }
+          : {}),
       });
 
       this.rememberUploadedUrls(
         job,
         saved.uploadedUrlByDataUrl,
-        isPhotoOnly ? undefined : new Set(crispPhotos.map((p) => p.dataUrl))
+        isPhotoOnly ? undefined : keptDataUrls
       );
+      if (shouldReplaceExistingHero && Boolean(targetMatchId)) {
+        job.replaceExistingHero = false;
+      }
 
       if (job.revision !== myRevision || !this.jobs.has(job.jobId)) {
         return;
@@ -601,7 +690,7 @@ export class BackgroundResearchQueue {
         houseId: job.house.houseId,
         workingTitle: job.workingTitle,
         model: isPhotoOnly ? 'photo-only' : getActiveModelNames().stage3Historian,
-        photoCount: crispPhotos.length,
+        photoCount: candidatePhotos.length,
       });
       this.onJobError?.({
         jobId: job.jobId,

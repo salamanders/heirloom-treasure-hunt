@@ -614,7 +614,6 @@ export const submitOrMergeItem = onCall(
     const user = requireSignedIn(request.auth);
     const { houseId, lat, lng, accuracyMeters, item: incomingItem, fromPhotoUpload } = request.data ?? {};
     const isPhotoUpload = fromPhotoUpload === true;
-    const photoFilterOpts = isPhotoUpload ? { keepAllUploaded: true } : undefined;
 
     let houseRef: FirebaseFirestore.DocumentReference;
     if (isPhotoUpload) {
@@ -713,6 +712,15 @@ export const submitOrMergeItem = onCall(
     }
 
     const photoOnly = incomingItem.photoOnly === true;
+    const aiCurated = incomingItem.aiCurated === true;
+    const requestedReplaceHero = incomingItem.replaceExistingHero === true;
+    const createPhotoFilterOpts =
+      isPhotoUpload || aiCurated
+        ? {
+            ...(isPhotoUpload ? { keepAllUploaded: true } : {}),
+            ...(aiCurated ? { aiCurated: true } : {}),
+          }
+        : undefined;
     const nowIso = new Date().toISOString();
 
     const matchedId =
@@ -758,18 +766,31 @@ export const submitOrMergeItem = onCall(
           ...existingAdditional.map((p) => p.url),
         ]);
 
+        const existingContributors: Array<{ uid: string; name: string; contributedAt: string; note: string }> =
+          Array.isArray(existing.contributors) ? [...existing.contributors] : [];
+        const singleUserOwned =
+          (typeof existing.discoveredByUid !== 'string' || existing.discoveredByUid === user.uid) &&
+          existingContributors.every((c) => !c || typeof c.uid !== 'string' || c.uid === user.uid);
+        const mergeFilterOpts =
+          isPhotoUpload || aiCurated || (requestedReplaceHero && singleUserOwned)
+            ? {
+                ...(isPhotoUpload ? { keepAllUploaded: true } : {}),
+                ...(aiCurated ? { aiCurated: true } : {}),
+                ...(requestedReplaceHero && singleUserOwned ? { replaceExistingHero: true } : {}),
+              }
+            : undefined;
+
         const {
           hero: bestPhoto,
           additional: keptAdditional,
           droppedIncoming,
           promotedSharpPhoto: shouldPromotePhoto,
-        } = mergeItemPhotos(existingHero, existingAdditional, incomingPhotos, photoFilterOpts);
+        } = mergeItemPhotos(existingHero, existingAdditional, incomingPhotos, mergeFilterOpts);
 
-        // Only newly incoming blurry/overflow photos can ever be dropped; existing family photos are preserved.
+        // Only newly incoming blurry/overflow photos or superseded single-user draft heroes are dropped.
         const droppedUrls = droppedIncoming.map((p) => p.url);
 
-        const contributors: Array<{ uid: string; name: string; contributedAt: string; note: string }> =
-          Array.isArray(existing.contributors) ? [...existing.contributors] : [];
+        const contributors = [...existingContributors];
         if (!contributors.some((c) => c.uid === user.uid)) {
           contributors.push({
             uid: user.uid,
@@ -867,7 +888,7 @@ export const submitOrMergeItem = onCall(
     }
 
     const pooled = poolAndSortPhotos(incomingPhotos);
-    const { kept, dropped } = filterSharpPhotoSet(pooled, photoFilterOpts);
+    const { kept, dropped } = filterSharpPhotoSet(pooled, createPhotoFilterOpts);
     const bestPhoto = kept[0];
     const keptAdditional = kept.slice(1);
     const droppedNewUrls = dropped.map((p) => p.url);

@@ -47,9 +47,18 @@ const WHIP_PAN_STEP_DELTA = 26;
 const OVERLAY_FADE_MS = 230;
 const MIN_SCOUT_SHARPNESS = 25;
 const MAX_SETTLED_FRAME_DELTA = 12;
-const MIN_KEEPABLE_OVERVIEW_SHARPNESS = 45;
 const ACTIVE_FOCUS_TTL_MS = 45_000;
 const MAX_FOCUS_CLUSTER_PHOTOS = 6;
+
+function resolveObjectSharpness(
+  candidate: ScoutCandidate | undefined,
+  frameSharpness: number
+): number {
+  if (candidate?.cropSharpness !== undefined && Number.isFinite(candidate.cropSharpness)) {
+    return candidate.cropSharpness;
+  }
+  return frameSharpness;
+}
 
 const INITIAL_GUIDE_HEADING = 'Looking Around the Room';
 const INITIAL_GUIDE_TEXT =
@@ -833,7 +842,9 @@ export function useHistoryScanner({
         : frame?.dataUrl || '';
       let photoSharpness = preferCropForSmallDistantTap
         ? candidate.cropSharpness ?? frame?.sharpness ?? 0
-        : frame?.sharpness ?? 0;
+        : frame
+          ? resolveObjectSharpness(candidate, frame.sharpness)
+          : 0;
       let smallGray = frame?.smallGray;
       let refGray64 = frame?.gray64 ?? null;
 
@@ -903,6 +914,7 @@ export function useHistoryScanner({
             matchedExistingItemId: existingSaved.id,
             initialPhoto: { dataUrl: photoUrl, sharpness: photoSharpness, isDetail: false },
             photoOnly: true,
+            replaceExistingHero: true,
           });
           heading = `Clearer Picture Saved: ${existingSaved.title}`;
           text =
@@ -993,7 +1005,17 @@ export function useHistoryScanner({
       trackedItems: ScoutCandidate[];
     }): boolean => {
       const { focus } = params;
-      if (!params.fullFrameUrl || focus.photos.length >= MAX_FOCUS_CLUSTER_PHOTOS) {
+      if (!params.fullFrameUrl) {
+        return false;
+      }
+      if (params.isDetail && focus.photos.length >= MAX_FOCUS_CLUSTER_PHOTOS) {
+        return false;
+      }
+      const effectiveSharpness = resolveObjectSharpness(
+        params.trackedItems[0],
+        params.frameSharpness
+      );
+      if (effectiveSharpness < MIN_SCOUT_SHARPNESS) {
         return false;
       }
       if (
@@ -1005,7 +1027,7 @@ export function useHistoryScanner({
       if (
         !params.isDetail &&
         focus.bestOverviewSharpness > 0 &&
-        params.frameSharpness <= focus.bestOverviewSharpness + 3
+        effectiveSharpness <= focus.bestOverviewSharpness + 3
       ) {
         return false;
       }
@@ -1013,12 +1035,14 @@ export function useHistoryScanner({
       const now = Date.now();
       const followUpPhoto = {
         dataUrl: params.fullFrameUrl,
-        sharpness: params.frameSharpness,
+        sharpness: effectiveSharpness,
         isDetail: params.isDetail,
       };
 
       if (focus.jobId && queueRef.current.hasJob(focus.jobId)) {
-        queueRef.current.attachCloseUpPhoto(focus.jobId, followUpPhoto);
+        queueRef.current.attachCloseUpPhoto(focus.jobId, followUpPhoto, {
+          replacePreviousOverview: !params.isDetail,
+        });
       } else {
         const targetId =
           focus.matchedSavedId ?? queueRef.current.getSavedItemId(focus.jobId);
@@ -1033,38 +1057,49 @@ export function useHistoryScanner({
             focus.candidate.label,
           matchedExistingItemId: targetId,
           initialPhoto: followUpPhoto,
+          ...(!params.isDetail ? { replaceExistingHero: true } : {}),
         });
       }
 
       if (params.frameHash) {
         focus.capturedHashes.push(params.frameHash);
       }
-      const prevOverviewSharpness = focus.bestOverviewSharpness;
       if (!params.isDetail) {
-        focus.bestOverviewSharpness = Math.max(focus.bestOverviewSharpness, params.frameSharpness);
+        focus.bestOverviewSharpness = Math.max(focus.bestOverviewSharpness, effectiveSharpness);
         if (params.scoutFrameUrl) {
           focus.referenceScoutFrameUrl = params.scoutFrameUrl;
         }
       }
       focus.lastUpdatedAtMs = now;
 
-      const replaceBlurryFirstOverview =
-        !params.isDetail &&
-        focus.photos.length === 1 &&
-        !focus.photos[0].isDetail &&
-        prevOverviewSharpness > 0 &&
-        prevOverviewSharpness < MIN_KEEPABLE_OVERVIEW_SHARPNESS;
-
-      const nextNum = replaceBlurryFirstOverview ? 1 : focus.photos.length + 1;
-      const nextPreview: CapturedPreviewPhoto = {
-        id: `shot_${now}_${nextNum}`,
-        dataUrl: params.fullFrameUrl,
-        label: params.isDetail
-          ? `Detail picture ${nextNum} of ${focus.candidate.label}`
-          : `Clearer picture ${nextNum} of ${focus.candidate.label}`,
-        isDetail: params.isDetail,
-      };
-      focus.photos = replaceBlurryFirstOverview ? [nextPreview] : [...focus.photos, nextPreview];
+      const existingOverviewIdx = !params.isDetail
+        ? focus.photos.findIndex((p) => !p.isDetail)
+        : -1;
+      const nextNum =
+        !params.isDetail && existingOverviewIdx >= 0
+          ? existingOverviewIdx + 1
+          : focus.photos.length + 1;
+      if (!params.isDetail && existingOverviewIdx >= 0) {
+        const upgradedOverview: CapturedPreviewPhoto = {
+          id: `shot_${now}_${nextNum}`,
+          dataUrl: params.fullFrameUrl,
+          label: `Clearer picture ${nextNum} of ${focus.candidate.label}`,
+          isDetail: false,
+        };
+        const updatedPhotos = [...focus.photos];
+        updatedPhotos[existingOverviewIdx] = upgradedOverview;
+        focus.photos = updatedPhotos;
+      } else {
+        const nextPreview: CapturedPreviewPhoto = {
+          id: `shot_${now}_${nextNum}`,
+          dataUrl: params.fullFrameUrl,
+          label: params.isDetail
+            ? `Detail picture ${nextNum} of ${focus.candidate.label}`
+            : `Clearer picture ${nextNum} of ${focus.candidate.label}`,
+          isDetail: params.isDetail,
+        };
+        focus.photos = [...focus.photos, nextPreview];
+      }
       setCapturedPhotos(focus.photos);
 
       const primaryBoxCandidate: ScoutCandidate = params.trackedItems[0]
@@ -1149,19 +1184,19 @@ export function useHistoryScanner({
         }
 
         const withCrops = result.items.map((item) => {
-          let cropDataUrl = '';
-          let cropSharpness = 0;
-          if (params.cropSnapshot) {
-            try {
-              const cropped = cropNormalizedBoxWithSharpness(params.cropSnapshot, item.box2d, 0.14);
-              cropDataUrl = cropped.dataUrl;
-              cropSharpness = cropped.sharpness;
-            } catch {
-              cropDataUrl = '';
-              cropSharpness = 0;
-            }
+          if (!params.cropSnapshot) {
+            return item;
           }
-          return { ...item, cropDataUrl, cropSharpness };
+          try {
+            const cropped = cropNormalizedBoxWithSharpness(params.cropSnapshot, item.box2d, 0.14);
+            return {
+              ...item,
+              cropDataUrl: cropped.dataUrl,
+              cropSharpness: cropped.sharpness,
+            };
+          } catch {
+            return item;
+          }
         });
 
         const liveFocus = activeFocusRef.current;
@@ -1253,7 +1288,18 @@ export function useHistoryScanner({
               })
             : withCrops;
 
-        const decision = classifyCandidateSelection(linkedCrops);
+        const rawDecision = classifyCandidateSelection(linkedCrops);
+        const primaryObjectTooBlurry =
+          rawDecision.mode === 'auto-lock' &&
+          Boolean(rawDecision.primary) &&
+          resolveObjectSharpness(rawDecision.primary, params.frameSharpness) < MIN_SCOUT_SHARPNESS;
+        const decision = primaryObjectTooBlurry
+          ? {
+              ...rawDecision,
+              mode: 'guide-closer' as const,
+              guidanceText: `Hold steady a moment for a clear picture of the ${rawDecision.primary!.label}.`,
+            }
+          : rawDecision;
 
         // 2. Still pointing at the same angle of the active item (e.g., setting it back down) with no new unfound dominant target.
         if (liveFocus && relation === 'same_item_unchanged' && decision.mode !== 'auto-lock') {
@@ -1314,7 +1360,11 @@ export function useHistoryScanner({
           const saved = resolveSavedItemForId(
             decision.candidates[0].matchedExistingItemId
           );
-          if (saved && params.frameSharpness > saved.heroPhotoSharpness + 6) {
+          const candidateSharpness = resolveObjectSharpness(
+            decision.candidates[0],
+            params.frameSharpness
+          );
+          if (saved && candidateSharpness > saved.heroPhotoSharpness + 6) {
             queueRef.current.enqueue({
               user: userRef.current,
               house: houseRef.current,
@@ -1325,10 +1375,11 @@ export function useHistoryScanner({
               matchedExistingItemId: saved.id,
               initialPhoto: {
                 dataUrl: params.fullFrameUrl,
-                sharpness: params.frameSharpness,
+                sharpness: candidateSharpness,
                 isDetail: false,
               },
               photoOnly: true,
+              replaceExistingHero: true,
             });
           }
         }

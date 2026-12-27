@@ -20,6 +20,8 @@ export const MAX_UPLOAD_PHOTOS = 20;
 
 export interface PhotoFilterOptions {
   keepAllUploaded?: boolean;
+  aiCurated?: boolean;
+  replaceExistingHero?: boolean;
 }
 
 function toFiniteScore(value: unknown): number | undefined {
@@ -133,6 +135,7 @@ export function filterSharpPhotoSet<
     return { kept: [], dropped: [] };
   }
   const keepAll = options?.keepAllUploaded === true;
+  const aiCurated = options?.aiCurated === true;
   const minHeroSharpness = keepAll ? 0 : MIN_OVERVIEW_HERO_SHARPNESS;
   const sorted = [...photos].sort((a, b) => b.sharpness - a.sharpness);
   const preferredIndex = sorted.findIndex(
@@ -150,10 +153,12 @@ export function filterSharpPhotoSet<
   for (let i = 0; i < sorted.length; i++) {
     if (i === heroIndex) continue;
     const candidate = sorted[i];
-    if (
-      kept.length - 1 < MAX_ADDITIONAL_PHOTOS &&
-      (keepAll || isKeepableAdditionalPhoto(candidate.sharpness, hero.sharpness, candidate.isDetail))
-    ) {
+    const passesQuality =
+      keepAll ||
+      (aiCurated
+        ? candidate.sharpness >= MIN_DETAIL_PHOTO_SHARPNESS
+        : isKeepableAdditionalPhoto(candidate.sharpness, hero.sharpness, candidate.isDetail));
+    if (kept.length - 1 < MAX_ADDITIONAL_PHOTOS && passesQuality) {
       kept.push(candidate);
     } else {
       dropped.push(candidate);
@@ -164,8 +169,9 @@ export function filterSharpPhotoSet<
 
 /**
  * Merges newly uploaded photos into an existing item WITHOUT ever dropping or
- * deleting previously saved family photos. Only newly incoming blurry or overflow
- * photos are returned in `droppedIncoming`.
+ * deleting another relative's saved family photos. When `replaceExistingHero` is true
+ * (single-user draft overview upgrade), drops the superseded non-detail draft hero
+ * instead of demoting a duplicate front view into `additionalPhotos`.
  */
 export function mergeItemPhotos<
   T extends { url: string; sharpness: number; isDetail?: boolean; preferredHero?: boolean }
@@ -181,6 +187,8 @@ export function mergeItemPhotos<
   promotedSharpPhoto: boolean;
 } {
   const keepAll = options?.keepAllUploaded === true;
+  const aiCurated = options?.aiCurated === true;
+  const replaceExistingHero = options?.replaceExistingHero === true;
   const minHeroSharpness = keepAll ? 0 : MIN_OVERVIEW_HERO_SHARPNESS;
   const existingUrls = new Set<string>();
   const preservedAdditional: T[] = [];
@@ -232,11 +240,18 @@ export function mergeItemPhotos<
   const droppedIncoming: T[] = [];
 
   const demoteOrDropReplacedHero = (replaced: T) => {
+    if (replaceExistingHero && !replaced.isDetail) {
+      droppedIncoming.push(replaced);
+      return;
+    }
+    const minDemotedOverviewSharpness = aiCurated
+      ? MIN_OVERVIEW_HERO_SHARPNESS
+      : MIN_ADDITIONAL_PHOTO_SHARPNESS;
     const canKeepAsAdditional =
       keepAll ||
       (replaced.isDetail
         ? replaced.sharpness >= MIN_DETAIL_PHOTO_SHARPNESS
-        : replaced.sharpness >= MIN_ADDITIONAL_PHOTO_SHARPNESS);
+        : replaced.sharpness >= minDemotedOverviewSharpness);
     if (!canKeepAsAdditional) {
       droppedIncoming.push(replaced);
       return;
@@ -292,10 +307,12 @@ export function mergeItemPhotos<
 
   for (const candidate of newUnique) {
     if (promotedUrl && candidate.url === promotedUrl) continue;
-    if (
-      additional.length < MAX_ADDITIONAL_PHOTOS &&
-      (keepAll || isKeepableAdditionalPhoto(candidate.sharpness, hero.sharpness, candidate.isDetail))
-    ) {
+    const passesQuality =
+      keepAll ||
+      (aiCurated
+        ? candidate.sharpness >= MIN_DETAIL_PHOTO_SHARPNESS
+        : isKeepableAdditionalPhoto(candidate.sharpness, hero.sharpness, candidate.isDetail));
+    if (additional.length < MAX_ADDITIONAL_PHOTOS && passesQuality) {
       additional.push(candidate);
     } else {
       droppedIncoming.push(candidate);

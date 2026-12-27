@@ -277,9 +277,9 @@ export async function scoutRoomWithGemini(
     hasFocusRef
       ? [
           'First, classify how Image 2 relates to Image 1 in activeFocusRelation:',
-          '- "same_item_new_clue": Image 2 shows a NEW informative angle, flipped underside/base, back label, inside lid/door, maker stamp, hallmark, signature, or much closer detail of the EXACT SAME physical object from Image 1 (even if held in a hand or upside down so it looks totally different from the front).',
-          '- "same_item_better_overview": Image 2 shows the full front/overview of the EXACT SAME object from Image 1 noticeably closer, clearer, or with less glare.',
-          '- "same_item_unchanged": Image 2 still shows roughly the same view of the Image 1 object (e.g. setting it back down) with no new hidden side or closer detail.',
+          '- "same_item_new_clue": Image 2 is IN FOCUS (not motion-blurred or smeared) and clearly shows a NEW informative angle, flipped underside/base, back label, inside lid/door, legible maker stamp, hallmark, signature, or much closer detail of the EXACT SAME physical object from Image 1 (even if held in a hand or upside down so it looks totally different from the front).',
+          '- "same_item_better_overview": Image 2 is IN FOCUS and shows the full front/overview of the EXACT SAME object from Image 1 noticeably sharper, closer, better framed, or with less glare than Image 1.',
+          '- "same_item_unchanged": Image 2 still shows the Image 1 object with no new clear detail — INCLUDING whenever Image 2 has noticeable motion blur, defocus, hand-shake smear, or unreadable blurred markings (never accept a blurry shot as "same_item_new_clue" or "same_item_better_overview"; wait for a crisp view and use closerDirection "hold_steadier").',
           '- "switched_to_new_item": Image 2 is focused closely on a DIFFERENT heirloom object than Image 1.',
           '- "pulled_back_exploring": Image 2 pulled back to a wider shelf, drawer, or room view showing multiple items or a new area.',
           'When activeFocusRelation is "same_item_new_clue" or "same_item_better_overview", write focusFeedback as one short, cheerful plain-English sentence acknowledging what new detail you see (e.g., "Got a clear picture of the bottom stamp." or "Got the back label."); otherwise set focusFeedback to null.',
@@ -287,12 +287,12 @@ export async function scoutRoomWithGemini(
       : 'Set activeFocusRelation to "none" and focusFeedback to null.',
     'In the CURRENT LIVE CAMERA VIEW, find 0 to 4 interesting heirloom objects, knick-knacks, artwork, stained glass, old silverware, keepsakes, ceramics, steins, framed prints, handmade quilts, vintage tools, clocks, antique hand-knotted area rugs, or antique and vintage furniture worth looking at.',
     'Do not dismiss carved or old wooden furniture, or small vintage curios tucked in a drawer, as mere background.',
-    'Return an empty items list ([]) if the current view is pointed only at someone\'s feet, shoes, bare hands without an heirloom, pets, ordinary wall-to-wall carpeting, plain flooring, ceiling, or modern everyday household clutter — never guess or force an item when no heirloom is there.',
+    'Return an empty items list ([]) if the current view is severely motion-blurred/unrecognizable, or pointed only at someone\'s feet, shoes, bare hands without an heirloom, pets, ordinary wall-to-wall carpeting, plain flooring, ceiling, or modern everyday household clutter — never guess or force an item when no heirloom is clearly visible.',
     catalog.length > 0
       ? `Known items in this house: ${JSON.stringify(catalog)}. If a spotted item in the current view is the exact same physical object as a known item (including an underside or close-up of that known item), set matchedExistingItemId to its exact id; otherwise set matchedExistingItemId to null.`
       : 'Set matchedExistingItemId to null.',
-    'For each item return: label (short specific name), box2d ([ymin, xmin, ymax, xmax] 0..1000 in the CURRENT LIVE CAMERA VIEW), plainInstruction (short calm step-closer direction if distant), and visualSummary (one brief factual sentence).',
-    'Pick closerDirection from the enum: use "none" if this view already shows everything needed, or pick the single best follow-up angle/spot (such as underside, back, dial_or_face, lower_right, handle_or_stem, avoid_glare, joinery_or_hardware, etc.) that would help confirm maker or age. Set detailBox2d ([ymin, xmin, ymax, xmax] 0..1000) ONLY when closerDirection points to a detail area currently visible; otherwise null.',
+    'For each item return: label (short specific name), box2d ([ymin, xmin, ymax, xmax] 0..1000 in the CURRENT LIVE CAMERA VIEW), plainInstruction (short calm step-closer or hold-steady direction if distant or slightly soft), and visualSummary (one brief factual sentence).',
+    'Pick closerDirection from the enum: use "hold_steadier" if the item looks slightly motion-soft or shaky, "avoid_glare" if reflections hide details, "none" if this view already shows everything clearly, or pick the single best follow-up angle/spot (such as underside, back, dial_or_face, lower_right, handle_or_stem, joinery_or_hardware, etc.) that would help confirm maker or age. Set detailBox2d ([ymin, xmin, ymax, xmax] 0..1000) ONLY when closerDirection points to a detail area currently visible; otherwise null.',
   ];
   const prompt = promptLines.join('\n');
 
@@ -516,6 +516,35 @@ export function parseHistorianResponse(
     }
   }
 
+  let keepPhotoIndices: number[] | undefined;
+  if (Array.isArray(parsed.keepPhotoIndices)) {
+    const seen = new Set<number>();
+    const kept: number[] = [];
+    for (const rawIdx of parsed.keepPhotoIndices) {
+      const parsedIdx = parseOptionalFiniteScore(rawIdx);
+      if (parsedIdx === undefined) continue;
+      const roundedIdx = Math.round(parsedIdx);
+      if (
+        roundedIdx >= 0 &&
+        (params.photoCount === undefined ||
+          (params.photoCount > 0 && roundedIdx < params.photoCount)) &&
+        !seen.has(roundedIdx)
+      ) {
+        seen.add(roundedIdx);
+        kept.push(roundedIdx);
+      }
+    }
+    const ensuredHero =
+      bestHeroPhotoIndex ??
+      (params.photoCount !== undefined && params.photoCount > 0 ? 0 : undefined);
+    if (ensuredHero !== undefined && !seen.has(ensuredHero)) {
+      kept.unshift(ensuredHero);
+    }
+    if (kept.length > 0) {
+      keepPhotoIndices = kept;
+    }
+  }
+
   return {
     title,
     eraGuess,
@@ -525,13 +554,16 @@ export function parseHistorianResponse(
     historicalStory,
     groundingSources: (params.groundingSources ?? []).slice(0, MAX_GROUNDING_SOURCES),
     ...(bestHeroPhotoIndex !== undefined ? { bestHeroPhotoIndex } : {}),
+    ...(keepPhotoIndices !== undefined ? { keepPhotoIndices } : {}),
   };
 }
 
 /**
- * STAGE 3 — Historical Researcher, Hero Picker & History Scorer (gemini-4-neon + Google Search Grounding)
+ * STAGE 3 — Historical Researcher, Hero Picker, Photo Curator & History Scorer (gemini-4-neon + Google Search Grounding)
  * Researches verifiable historical facts, materials, maker clues, and authenticity details using the cluster
- * of sharp captured pictures, and picks the clearest full-item portrait as `bestHeroPhotoIndex` in the same call.
+ * of captured pictures, picks the clearest full-item portrait as `bestHeroPhotoIndex`, and curates `keepPhotoIndices`
+ * (dropping motion-blurred smears and redundant inferior duplicate angles while preserving smooth low-texture surfaces)
+ * in the exact same call.
  * Scoring priority: 1. Age & Authenticity (0–45), 2. Conversation Spark (0–35), 3. Historical Story (0–20).
  * Resale price has ZERO weight. Reproductions can still score high for a great story.
  */
@@ -551,6 +583,7 @@ export async function researchStoryWithGemini(params: {
       conversationSparkScore: Schema.number(),
       historicalStoryScore: Schema.number(),
       bestHeroPhotoIndex: Schema.number(),
+      keepPhotoIndices: Schema.array({ items: Schema.number() }),
       historicalStory: Schema.string(),
     },
   });
@@ -569,10 +602,11 @@ export async function researchStoryWithGemini(params: {
       'You are a factual museum and decorative-arts researcher.',
       'Stay strictly in your lane: you do NOT know this family\'s personal memories or how they acquired the item, so NEVER invent or speculate about family stories, never use sentimental filler ("lovely", "wonderful memories", "magic"), never write conversation starters or questions, and NEVER mention resale value, collector market price, or dollar amounts.',
       'You MUST respond with a single valid JSON object (no surrounding prose) matching these exact keys:',
-      'title, eraGuess, visualSummary, authenticityStatus, ageAndAuthenticityScore, conversationSparkScore, historicalStoryScore, bestHeroPhotoIndex, historicalStory.',
+      'title, eraGuess, visualSummary, authenticityStatus, ageAndAuthenticityScore, conversationSparkScore, historicalStoryScore, bestHeroPhotoIndex, keepPhotoIndices, historicalStory.',
       'authenticityStatus must be EXACTLY one of: "Likely Authentic Original", "Reproduction with a Great Story", or "Needs More Clues".',
       'Scoring priority (sum up to 100): ageAndAuthenticityScore (0-45), conversationSparkScore (0-35), historicalStoryScore (0-20). Note: reproductions with real historical roots can still earn high scores.',
-      'Set bestHeroPhotoIndex to the 0-based index (0 to N-1) of the attached photo that makes the clearest, best-framed main cover picture of the whole item right-side-up (always prefer a clear full view of the item over an upside-down underside, back label, or tight macro stamp).',
+      'Set bestHeroPhotoIndex to the 0-based index (0 to N-1) of the attached photo that makes the sharpest, best-framed main cover picture of the whole item right-side-up (always prefer a clear full view of the item over an upside-down underside, back label, tight macro stamp, or motion-blurred frame).',
+      'Set keepPhotoIndices to the array of 0-based indices (0 to N-1) worth keeping in the saved item gallery: ALWAYS include bestHeroPhotoIndex, plus every sharp, legible distinct angle, underside, back, label, signature, or maker stamp (including smooth low-texture porcelain, silver, glass, or plain surfaces that are genuinely in focus), while EXCLUDING any photo with noticeable motion blur, heavy defocus, or a redundant inferior duplicate of the exact same front view.',
       'Using the photo(s) and Google Search, write historicalStory as 2 to 4 clear plain-English paragraphs separated by blank lines covering only concrete, verifiable historical facts about the object — what it is, probable maker/origin and era, materials and construction techniques, how items like this were historically used, and physical clues distinguishing a period original from a later reproduction — and then stop.',
     ].join(' '),
   });
@@ -582,7 +616,7 @@ export async function researchStoryWithGemini(params: {
   ];
   if (params.photoDataUrls.length > 0) {
     parts.push(
-      `Here are ${params.photoDataUrls.length} clear picture(s) captured of this item (indexed 0 to ${params.photoDataUrls.length - 1}):`
+      `Here are ${params.photoDataUrls.length} picture(s) captured of this item (indexed 0 to ${params.photoDataUrls.length - 1}):`
     );
     for (const [idx, url] of params.photoDataUrls.entries()) {
       parts.push(`Photo ${idx}:`);
@@ -801,7 +835,7 @@ export async function bucketUploadedPhotosWithGemini(params: {
     '- visualSummary: one factual sentence describing the item.',
     '- photoIndices: all 0-based photo indices showing this exact physical item.',
     '- detailPhotoIndices: subset of photoIndices that are tight close-ups, undersides, backs, labels, or maker stamps rather than full views ([] if none).',
-    '- heroPhotoIndex: the single index from photoIndices that makes the clearest, right-side-up full cover picture of the item (always prefer a clear full view over an upside-down base or tight stamp).',
+    '- heroPhotoIndex: the single index from photoIndices that makes the sharpest, least-glary, right-side-up full cover picture of the item (never pick a motion-blurred or out-of-focus shot when a sharper full view exists, and always prefer a clear full view over an upside-down base or tight stamp).',
     catalog.length > 0
       ? `Known items already in this house: ${JSON.stringify(catalog)}. If a group shows the exact same physical object as a known item, set matchedExistingItemId to its exact id; otherwise null.`
       : 'Set matchedExistingItemId to null.',

@@ -478,6 +478,8 @@ export async function saveOrMergeHouseItem(params: {
   }>;
   photoOnly?: boolean;
   fromPhotoUpload?: boolean;
+  aiCurated?: boolean;
+  replaceExistingHero?: boolean;
 }): Promise<SaveItemResult> {
   const services = requireFirebaseServices();
 
@@ -567,6 +569,8 @@ export async function saveOrMergeHouseItem(params: {
       item: {
         matchedExistingItemId: params.matchedExistingItemId,
         ...(params.photoOnly ? { photoOnly: true } : {}),
+        ...(params.aiCurated ? { aiCurated: true } : {}),
+        ...(params.replaceExistingHero ? { replaceExistingHero: true } : {}),
         title: params.research.title,
         eraGuess: params.research.eraGuess,
         visualSummary: params.research.visualSummary,

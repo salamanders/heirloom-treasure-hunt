@@ -814,6 +814,89 @@ describe('Hidden History emulator integration tests', () => {
     const [crispStillInStorage] = await adminBucket.file(crispSecond.path).exists();
     assert.equal(blurryStillInStorage, false, 'Replaced blurry hero (< 45) should be deleted from Storage');
     assert.equal(crispStillInStorage, true, 'Promoted crisp hero should remain in Storage');
+
+    // Single-user draft overview replacement (replaceExistingHero: true) drops even a >= 45 first draft (54 -> 84)
+    // and cleans up Storage, while NEVER deleting owner's photo if a second relative (member) scans later,
+    // and aiCurated: true preserves smooth low-texture porcelain secondary angles (34).
+    const chairDraft54 = await uploadItemPhoto(owner, houseId, 'chair-draft-54.jpg');
+    const chairCloser84 = await uploadItemPhoto(owner, houseId, 'chair-closer-84.jpg');
+    const chairMember92 = await uploadItemPhoto(member, houseId, 'chair-member-92.jpg');
+    const porcelainSide34 = await uploadItemPhoto(member, houseId, 'chair-smooth-detail-34.jpg');
+
+    const chairCreated = await owner.call('submitOrMergeItem', {
+      houseId,
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+      item: {
+        title: 'Ladder-Back Chair',
+        eraGuess: '1890s',
+        visualSummary: 'Rush-seat ladder-back chair',
+        historicalStory: 'Initial draft.',
+        authenticityStatus: 'Likely Authentic Original',
+        ageAndAuthenticityScore: 34,
+        conversationSparkScore: 22,
+        historicalStoryScore: 15,
+        photos: [{ url: chairDraft54.url, sharpness: 54, isDetail: false }],
+      },
+    });
+    const chairId = chairCreated.data.itemId;
+
+    await owner.call('submitOrMergeItem', {
+      houseId,
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+      item: {
+        matchedExistingItemId: chairId,
+        photoOnly: true,
+        replaceExistingHero: true,
+        title: 'Ladder-Back Chair',
+        photos: [{ url: chairCloser84.url, sharpness: 84, isDetail: false }],
+      },
+    });
+    const chairAfterSingleUserReplace = (
+      await getDoc(doc(owner.db, 'houses', houseId, 'items', chairId))
+    ).data();
+    assert.equal(chairAfterSingleUserReplace.heroPhotoUrl, chairCloser84.url);
+    assert.equal(chairAfterSingleUserReplace.additionalPhotos.length, 0);
+    const [draft54Exists] = await adminBucket.file(chairDraft54.path).exists();
+    assert.equal(draft54Exists, false, 'Superseded single-user draft overview should be deleted');
+
+    // Second family member submits with replaceExistingHero: true + aiCurated: true + smooth angle (34):
+    // owner's chairCloser84 MUST NOT be deleted by another relative, and smooth angle (34) is preserved!
+    await member.call('submitOrMergeItem', {
+      houseId,
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+      item: {
+        matchedExistingItemId: chairId,
+        aiCurated: true,
+        replaceExistingHero: true,
+        title: 'Ladder-Back Chair',
+        eraGuess: '1890s',
+        visualSummary: 'Rush-seat ladder-back chair',
+        historicalStory: 'Updated with second angle.',
+        authenticityStatus: 'Likely Authentic Original',
+        ageAndAuthenticityScore: 36,
+        conversationSparkScore: 24,
+        historicalStoryScore: 16,
+        photos: [
+          { url: chairMember92.url, sharpness: 92, isDetail: false },
+          { url: porcelainSide34.url, sharpness: 34, isDetail: false },
+        ],
+      },
+    });
+    const chairAfterMember = (
+      await getDoc(doc(owner.db, 'houses', houseId, 'items', chairId))
+    ).data();
+    assert.equal(chairAfterMember.heroPhotoUrl, chairMember92.url);
+    assert.ok(
+      chairAfterMember.additionalPhotos.some((p) => p.url === chairCloser84.url),
+      'Another relative must never delete owner photo even if replaceExistingHero was requested'
+    );
+    assert.ok(
+      chairAfterMember.additionalPhotos.some((p) => p.url === porcelainSide34.url),
+      'AI-curated smooth low-texture angle (34) must be preserved'
+    );
   });
 
   test('10. createHouse validates inputs, allows multiple houses up to 10-house cap, and verifyScanProximity checks membership & radius', async () => {

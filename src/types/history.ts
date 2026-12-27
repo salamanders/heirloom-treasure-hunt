@@ -68,6 +68,7 @@ export interface HistorianResearchResult {
   historicalStory: string;
   groundingSources: GroundingSource[];
   bestHeroPhotoIndex?: number;
+  keepPhotoIndices?: number[];
 }
 
 interface ItemContributor {

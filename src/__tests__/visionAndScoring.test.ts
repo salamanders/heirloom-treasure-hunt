@@ -580,4 +580,137 @@ describe('History score and uniform multi-photo sharpest merge', () => {
     expect(finalSave.photos.find((p) => p.dataUrl === 'shot1_portrait')?.preferredHero).toBe(true);
     expect(finalSave.photos.find((p) => p.dataUrl === 'shot2_stamp')?.isDetail).toBe(true);
   });
+
+  it('preserves smooth low-texture porcelain into Stage 3, curates via keepPhotoIndices, and replaces superseded single-user draft overviews even when >= 45', async () => {
+    const curatedParse = parseHistorianResponse(
+      JSON.stringify({
+        title: 'Blanc de Chine Porcelain Bowl',
+        eraGuess: 'Early 20th century',
+        visualSummary: 'Smooth white porcelain bowl',
+        authenticityStatus: 'Likely Authentic Original',
+        ageAndAuthenticityScore: 34,
+        conversationSparkScore: 24,
+        historicalStoryScore: 16,
+        bestHeroPhotoIndex: 1,
+        keepPhotoIndices: [2, 2, 99, -1], // omitted hero 1 -> must auto-include hero 1!
+        historicalStory: 'Smooth white Blanc de Chine glaze.',
+      }),
+      {
+        workingTitle: 'White Porcelain Bowl',
+        preliminarySummary: 'White bowl',
+        photoCount: 3,
+      }
+    );
+    expect(curatedParse.bestHeroPhotoIndex).toBe(1);
+    expect(curatedParse.keepPhotoIndices).toEqual([1, 2]);
+
+    // Intent-based replaceExistingHero drops a superseded single-user draft overview even when its sharpness was >= 45 (e.g. 74.5 -> 84.3).
+    const replacedDraftChair = mergeItemPhotos(
+      { url: 'chair-draft-74.jpg', sharpness: 74.5, isDetail: false },
+      [],
+      [{ url: 'chair-closer-84.jpg', sharpness: 84.3, isDetail: false }],
+      { replaceExistingHero: true }
+    );
+    expect(replacedDraftChair.hero?.url).toBe('chair-closer-84.jpg');
+    expect(replacedDraftChair.additional).toEqual([]);
+    expect(replacedDraftChair.droppedIncoming.map((p) => p.url)).toEqual(['chair-draft-74.jpg']);
+
+    // Smooth porcelain secondary angle (sharpness 33, isDetail: false) is kept when AI-curated alongside a 68 hero.
+    const smoothPorcelainSet = filterSharpPhotoSet(
+      [
+        { url: 'porcelain-side-window.jpg', sharpness: 68, isDetail: false },
+        { url: 'porcelain-clean-front.jpg', sharpness: 36, isDetail: false, preferredHero: true },
+        { url: 'porcelain-smooth-back.jpg', sharpness: 33, isDetail: false },
+      ],
+      { aiCurated: true }
+    );
+    expect(smoothPorcelainSet.kept.map((p) => p.url)).toEqual([
+      'porcelain-clean-front.jpg',
+      'porcelain-side-window.jpg',
+      'porcelain-smooth-back.jpg',
+    ]);
+
+    // Queue sends smooth calm-wall portrait (36) into Stage 3 even alongside a busy-shelf shot (78),
+    // applies keepPhotoIndices ([1, 2], dropping blurry/cluttered 0), and marks replaceExistingHero.
+    const stage3SeenUrls: string[][] = [];
+    const savedCalls: Array<{
+      photos: string[];
+      aiCurated?: boolean;
+      replaceExistingHero?: boolean;
+    }> = [];
+    const porcelainQueue = new BackgroundResearchQueue({
+      closerWaitMs: 0,
+      getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
+      researchFn: async ({ photoDataUrls }) => {
+        stage3SeenUrls.push(photoDataUrls);
+        return {
+          title: 'Blanc de Chine Bowl',
+          eraGuess: '1920s',
+          visualSummary: 'Smooth white porcelain',
+          authenticityStatus: 'Likely Authentic Original',
+          ageAndAuthenticityScore: 34,
+          conversationSparkScore: 24,
+          historicalStoryScore: 16,
+          historyScore: 74,
+          historicalStory: 'Porcelain history.',
+          groundingSources: [],
+          bestHeroPhotoIndex: photoDataUrls.length >= 3 ? 1 : 0,
+          ...(photoDataUrls.length >= 3 ? { keepPhotoIndices: [1, 2] } : {}),
+        };
+      },
+      saveFn: async ({ photos, aiCurated, replaceExistingHero }) => {
+        savedCalls.push({
+          photos: photos.map((p) => p.dataUrl),
+          aiCurated,
+          replaceExistingHero,
+        });
+        const uploadedUrlByDataUrl: Record<string, string> = {};
+        for (const p of photos) {
+          uploadedUrlByDataUrl[p.dataUrl] = `https://storage.example/${p.dataUrl}`;
+        }
+        return {
+          itemId: 'tr_porcelain_1',
+          title: 'Blanc de Chine Bowl',
+          historyScore: 74,
+          merged: savedCalls.length > 1,
+          skippedDeleted: false,
+          uploadedUrlByDataUrl,
+        };
+      },
+    });
+
+    const pJobId = porcelainQueue.enqueue({
+      user: { uid: 'u1', displayName: 'Grandma', email: 'g@example.com' },
+      house: { houseId: 'h1', nickname: 'Home', role: 'creator', joinedAtIso: '2026-12-25T00:00:00Z' },
+      workingTitle: 'White Bowl',
+      visualSummary: 'White bowl',
+      preliminarySummary: 'White bowl',
+      matchedExistingItemId: null,
+      initialPhoto: { dataUrl: 'shot0_cluttered_78', sharpness: 78, isDetail: false },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+
+    porcelainQueue.attachCloseUpPhoto(pJobId, {
+      dataUrl: 'shot1_smooth_front_36',
+      sharpness: 36,
+      isDetail: false,
+    });
+    porcelainQueue.attachCloseUpPhoto(pJobId, {
+      dataUrl: 'shot2_smooth_side_33',
+      sharpness: 33,
+      isDetail: false,
+    });
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Stage 3 received all 3 photos (smooth 36 and 33 were NOT killed before Stage 3!).
+    expect(stage3SeenUrls[stage3SeenUrls.length - 1]).toEqual([
+      'shot0_cluttered_78',
+      'shot1_smooth_front_36',
+      'shot2_smooth_side_33',
+    ]);
+    const lastSave = savedCalls[savedCalls.length - 1];
+    expect(lastSave.photos).toEqual(['shot1_smooth_front_36', 'shot2_smooth_side_33']);
+    expect(lastSave.aiCurated).toBe(true);
+    expect(lastSave.replaceExistingHero).toBe(true);
+  });
 });

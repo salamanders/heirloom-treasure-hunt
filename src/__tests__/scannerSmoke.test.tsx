@@ -2557,9 +2557,11 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
     expect(onSelectExisting).toHaveBeenCalledWith(houseJoe);
   });
 
-  it('waits for camera motion to settle (delta < 12) before scouting and replaces a soft initial #1 overview in-place when a crisp overview arrives', async () => {
-    const savedPhotoSets: Array<Array<{ dataUrl: string; sharpness: number; isDetail?: boolean }>> =
-      [];
+  it('waits for camera motion to settle, blocks auto-lock when a handheld object is blurry in front of a sharp background, and replaces even a >=45 initial overview draft on same_item_better_overview', async () => {
+    const savedCalls: Array<{
+      replaceExistingHero?: boolean;
+      photos: Array<{ dataUrl: string; sharpness: number; isDetail?: boolean }>;
+    }> = [];
     const queue = new BackgroundResearchQueue({
       closerWaitMs: 0,
       getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
@@ -2575,14 +2577,15 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
         historicalStory: 'Copper-foil stained glass panel.',
         groundingSources: [],
       }),
-      saveFn: async ({ photos }) => {
-        savedPhotoSets.push(
-          photos.map((p) => ({
+      saveFn: async ({ photos, replaceExistingHero }) => {
+        savedCalls.push({
+          replaceExistingHero,
+          photos: photos.map((p) => ({
             dataUrl: p.dataUrl,
             sharpness: p.sharpness,
             isDetail: p.isDetail,
-          }))
-        );
+          })),
+        });
         const uploadedUrlByDataUrl: Record<string, string> = {};
         for (const p of photos) {
           uploadedUrlByDataUrl[p.dataUrl] = `https://storage.example/${p.dataUrl}`;
@@ -2591,44 +2594,63 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
           itemId: 'tr_stained_glass',
           title: 'Stained Glass Panel',
           historyScore: 69,
-          merged: savedPhotoSets.length > 1,
+          merged: savedCalls.length > 1,
           skippedDeleted: false,
           uploadedUrlByDataUrl,
         };
       },
     });
 
+    // Pass 1: Background bookcase is sharp (frameSharpness 74), but the handheld item itself is motion-blurred (cropSharpness 18 < 25)!
+    // Pass 2: Hand steadies on initial overview (cropSharpness 52 >= 45).
+    // Pass 3: User tilts away glare for same_item_better_overview (cropSharpness 80) -> replaces the 52 draft in-place!
     scoutMock
       .mockResolvedValueOnce({
         items: [
           {
-            id: 'panel_soft',
+            id: 'panel_shaky_hand',
             label: 'Stained Glass Panel',
             plainInstruction: 'Hold steady',
             interestReason: 'Copper-foil stained glass',
-            box2d: [140, 180, 860, 820], // auto-lock
+            cropSharpness: 18,
+            box2d: [140, 180, 860, 820], // large enough to auto-lock if sharp, but cropSharpness < 25!
           },
         ],
-        roomSummary: 'Wall with stained glass',
+        roomSummary: 'Blurry item in front of sharp shelf',
+        modelUsed: 'gemini-helium',
+      })
+      .mockResolvedValueOnce({
+        items: [
+          {
+            id: 'panel_initial_52',
+            label: 'Stained Glass Panel',
+            plainInstruction: 'Hold steady',
+            interestReason: 'Copper-foil stained glass',
+            cropSharpness: 52,
+            box2d: [140, 180, 860, 820],
+          },
+        ],
+        roomSummary: 'Steady initial stained glass view',
         modelUsed: 'gemini-helium',
       })
       .mockResolvedValue({
         items: [
           {
-            id: 'panel_crisp',
+            id: 'panel_crisp_80',
             label: 'Stained Glass Panel',
             plainInstruction: 'Hold steady',
             interestReason: 'Copper-foil stained glass',
+            cropSharpness: 80,
             box2d: [130, 170, 870, 830],
           },
         ],
-        roomSummary: 'Clear stained glass view',
+        roomSummary: 'Glare-free stained glass view',
         activeFocusRelation: 'same_item_better_overview',
         focusFeedback: 'Got a much clearer full picture of the stained glass.',
         modelUsed: 'gemini-helium',
       });
 
-    simCamera.sharpness = 37.0;
+    simCamera.sharpness = 74.0;
     simCamera.frameId = 1;
     simCamera.gray64 = makeLampSceneGray(0, 0);
 
@@ -2663,19 +2685,36 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
     }
     expect(scoutMock).not.toHaveBeenCalled();
 
-    // Now settle with soft sharpness 37.0 -> auto-locks #1
+    // Camera settles, Pass 1 returns cropSharpness 18 (even though frameSharpness is 74!):
+    // Must stay in Exploring/guide-closer with "Hold steady a moment..." and NOT auto-lock onto blur!
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_200);
     });
     expect(scoutMock).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('.captured-still-number')).toBeNull();
+    expect(savedCalls).toHaveLength(0);
+    expect(container.querySelector('.camera-guidance-text')?.textContent).toContain(
+      'Hold steady a moment for a clear picture'
+    );
+
+    // Pass 2 (after 2.8s exploring cooldown): object steadies (cropSharpness 52) -> auto-locks #1!
+    simCamera.frameId = 2;
+    simCamera.smallGray = new Uint8Array(32 * 32).map((_, i) =>
+      Math.floor(i / 16) % 2 === 0 ? 235 : 25
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_200);
+    });
+    expect(scoutMock).toHaveBeenCalledTimes(2);
     expect(
       Array.from(container.querySelectorAll('.captured-still-number')).map((el) => el.textContent)
     ).toEqual(['#1']);
+    expect(savedCalls).toHaveLength(1);
+    expect(savedCalls[0].photos[0].sharpness).toBe(52);
 
-    // Hand steadies completely for a crisp 60.7 overview -> upgrades #1 in-place (no blurry secondary #2!)
-    // and BackgroundResearchQueue drops the blurry 37.0 frame from revision 2.
-    simCamera.sharpness = 60.7;
-    simCamera.frameId = 2;
+    // Pass 3: User tilts away glare (same_item_better_overview, cropSharpness 80) -> replaces #1 in-place
+    // and passes replaceExistingHero: true even though Shot #1 scored 52 (>= 45)!
+    simCamera.frameId = 3;
     simCamera.smallGray = new Uint8Array(32 * 32).map((_, i) => (i > 512 ? 235 : 25));
 
     await act(async () => {
@@ -2685,11 +2724,13 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
     expect(
       Array.from(container.querySelectorAll('.captured-still-number')).map((el) => el.textContent)
     ).toEqual(['#1']);
-    expect(savedPhotoSets.length).toBeGreaterThanOrEqual(2);
-    expect(savedPhotoSets[savedPhotoSets.length - 1]).toEqual([
+    expect(savedCalls.length).toBeGreaterThanOrEqual(2);
+    const finalCall = savedCalls[savedCalls.length - 1];
+    expect(finalCall.replaceExistingHero).toBe(true);
+    expect(finalCall.photos).toEqual([
       {
-        dataUrl: 'data:image/jpeg;base64,frame_2',
-        sharpness: 60.7,
+        dataUrl: 'data:image/jpeg;base64,frame_3',
+        sharpness: 80,
         isDetail: false,
       },
     ]);

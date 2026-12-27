@@ -359,7 +359,7 @@ export class RollingSharpFrameBuffer {
     if (this.frames.length === 0) return null;
     let best = this.frames[0];
     for (let i = 1; i < this.frames.length; i++) {
-      if (this.frames[i].sharpnessScore > best.sharpnessScore) {
+      if (this.frames[i].sharpnessScore >= best.sharpnessScore) {
         best = this.frames[i];
       }
     }
@@ -654,7 +654,7 @@ export function cropNormalizedBoxWithSharpness(
   const ch = Math.max(1, ey - sy);
 
   const cropCanvas = document.createElement('canvas');
-  const maxDim = 520;
+  const maxDim = 960;
   const scale = Math.min(1, maxDim / Math.max(cw, ch));
   cropCanvas.width = Math.max(1, Math.round(cw * scale));
   cropCanvas.height = Math.max(1, Math.round(ch * scale));
