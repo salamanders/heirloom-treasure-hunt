@@ -1090,7 +1090,7 @@ describe('Hidden History emulator integration tests', () => {
     assert.equal(relocatedFetch.status, 200);
   });
 
-  test('13. submitOrMergeTreasure & deleteTreasure enforce membership, radius, 8-additional cap, and concurrent merge race', async () => {
+  test('13. submitOrMergeTreasure & deleteTreasure enforce membership, radius, 5-additional cap, and concurrent merge race', async () => {
     const edgeOwner = await createSignedInClient('edge-owner');
     const edgeMember = await createSignedInClient('edge-member');
     const edgeHouseRes = await edgeOwner.call('createHouse', {
@@ -1171,13 +1171,13 @@ describe('Hidden History emulator integration tests', () => {
       await adminDb.collection('houses').doc(edgeHouseId).collection('treasures').doc(cappedId).get()
     ).data();
     assert.equal(cappedDoc.heroPhotoUrl, elevenPhotos[0].url);
-    assert.equal(cappedDoc.additionalPhotos.length, 8);
+    assert.equal(cappedDoc.additionalPhotos.length, 5);
 
-    for (const kept of elevenPhotos.slice(0, 9)) {
+    for (const kept of elevenPhotos.slice(0, 6)) {
       const [exists] = await adminBucket.file(kept.path).exists();
       assert.equal(exists, true, `Kept photo sharpness=${kept.sharpness} should exist`);
     }
-    for (const dropped of elevenPhotos.slice(9)) {
+    for (const dropped of elevenPhotos.slice(6)) {
       const [exists] = await adminBucket.file(dropped.path).exists();
       assert.equal(exists, false, `Overflow photo sharpness=${dropped.sharpness} should be deleted`);
     }

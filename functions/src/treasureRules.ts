@@ -14,7 +14,7 @@ export const MIN_OVERVIEW_HERO_SHARPNESS = 25;
 export const MIN_DETAIL_PHOTO_SHARPNESS = 25;
 export const MIN_ADDITIONAL_PHOTO_SHARPNESS = 45;
 export const MAX_ADDITIONAL_SHARPNESS_DROP = 12;
-export const MAX_ADDITIONAL_PHOTOS = 8;
+export const MAX_ADDITIONAL_PHOTOS = 5;
 export const MAX_GROUNDING_SOURCES = 10;
 
 function toFiniteScore(value: unknown): number | undefined {
@@ -117,7 +117,7 @@ export function poolAndSortPhotos<T extends { url: string; sharpness: number }>(
 
 /**
  * Sorts photos sharpest-first, prefers an AI-selected full-item hero (`preferredHero`) or
- * the sharpest overview photo (non-detail, >= 25) as hero, and keeps up to 8 additional photos
+ * the sharpest overview photo (non-detail, >= 25) as hero, and keeps up to 5 additional photos
  * when they pass the sharpness bar (close-up detail mark shots skip the relative hero-sharpness
  * drop so smooth ceramics/stamps aren't discarded).
  */

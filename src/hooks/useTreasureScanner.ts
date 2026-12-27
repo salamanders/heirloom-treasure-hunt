@@ -776,17 +776,18 @@ export function useTreasureScanner({
     ) => {
       const now = Date.now();
       const existingFocus = activeFocusRef.current;
-      if (existingFocus && !frame) {
+      if (existingFocus) {
         const incomingMatchedId = candidate.matchedExistingTreasureId ?? null;
+        const sameLabelAndSpot =
+          candidate.label.trim().toLowerCase() ===
+            existingFocus.candidate.label.trim().toLowerCase() &&
+          computeBoxIoU(candidate.box2d, existingFocus.candidate.box2d) >= 0.35;
         const isSameAlreadyFocused =
           candidate.id === existingFocus.candidate.id ||
           (Boolean(incomingMatchedId) &&
             (incomingMatchedId === existingFocus.jobId ||
               incomingMatchedId === existingFocus.matchedSavedId)) ||
-          (now - existingFocus.startedAtMs < 3_000 &&
-            candidate.label.trim().toLowerCase() ===
-              existingFocus.candidate.label.trim().toLowerCase() &&
-            computeBoxIoU(candidate.box2d, existingFocus.candidate.box2d) >= 0.5);
+          sameLabelAndSpot;
         if (isSameAlreadyFocused) {
           return;
         }
@@ -1216,15 +1217,21 @@ export function useTreasureScanner({
 
         const focusLinkId = liveFocus ? liveFocus.jobId ?? liveFocus.matchedSavedId : null;
         const linkedCrops =
-          liveFocus && focusLinkId && relation === 'same_item_unchanged'
+          liveFocus &&
+          focusLinkId &&
+          relation !== 'switched_to_new_item' &&
+          relation !== 'pulled_back_exploring'
             ? withCrops.map((c) => {
                 if (c.matchedExistingTreasureId) return c;
                 const sameLabel =
                   c.label.trim().toLowerCase() ===
                   liveFocus.candidate.label.trim().toLowerCase();
-                const overlapsFocus =
-                  computeBoxIoU(c.box2d, liveFocus.candidate.box2d) >= 0.25;
-                if (withCrops.length === 1 || sameLabel || overlapsFocus) {
+                const iou = computeBoxIoU(c.box2d, liveFocus.candidate.box2d);
+                if (
+                  (relation === 'same_item_unchanged' &&
+                    (withCrops.length === 1 || sameLabel || iou >= 0.25)) ||
+                  (sameLabel && iou >= 0.30)
+                ) {
                   return { ...c, matchedExistingTreasureId: focusLinkId };
                 }
                 return c;
@@ -1276,9 +1283,7 @@ export function useTreasureScanner({
           if (
             relation === 'pulled_back_exploring' ||
             relation === 'switched_to_new_item' ||
-            (!focusStillInCandidates &&
-              relation !== 'same_item_unchanged' &&
-              Date.now() - liveFocus.lastUpdatedAtMs >= MIN_GUIDANCE_DWELL_MS)
+            (!focusStillInCandidates && relation !== 'same_item_unchanged')
           ) {
             releaseActiveFocus();
           }

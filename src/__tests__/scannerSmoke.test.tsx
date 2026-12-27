@@ -1,8 +1,9 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ScoutResult } from '../types/treasure';
+import type { CompletedFindSummary, ScoutResult, TreasureRecord } from '../types/treasure';
 import { BackgroundResearchQueue } from '../services/backgroundResearch';
+import { rankHouseTreasures } from '../services/treasureMerge';
 
 // Mutable simulated live camera state shared with mocked frame-capture hook.
 const G = 64;
@@ -1810,5 +1811,595 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
       'Move closer or touch'
     );
     expect(downgradedSpoonPill!.textContent).not.toContain('In History List');
+  });
+
+  it('walks hands-free through a living room: auto-locks without tapping, avoids duplicate saves, drops focus when panning to a new table, and keeps saved #1/#2 from hijacking an unfound item', async () => {
+    const { useState } = await import('react');
+    const makePatternGray = (bits: (bucket: number) => boolean) => {
+      const arr = new Uint8Array(32 * 32);
+      for (let b = 0; b < 64; b++) {
+        const val = bits(b) ? 235 : 25;
+        for (let k = 0; k < 16; k++) {
+          arr[b * 16 + k] = val;
+        }
+      }
+      return arr;
+    };
+
+    const enqueuedTitles: string[] = [];
+
+    function LivingRoomHarness() {
+      const [savedTreasures, setSavedTreasures] = useState<TreasureRecord[]>([]);
+      const [latestFind, setLatestFind] = useState<CompletedFindSummary | null>(null);
+      const [queue] = useState(
+        () =>
+          new BackgroundResearchQueue({
+            closerWaitMs: 0,
+            getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
+            researchFn: async ({ workingTitle }) => {
+              enqueuedTitles.push(workingTitle);
+              const isCompass = workingTitle === 'Pocket Compass';
+              await new Promise((r) => setTimeout(r, isCompass ? 7_000 : 12_000));
+              const score = isCompass ? 88 : 72;
+              return {
+                title: workingTitle,
+                eraGuess: isCompass ? '1910s' : '1920s',
+                visualSummary: workingTitle,
+                authenticityStatus: 'Likely Authentic Original',
+                ageAndAuthenticityScore: isCompass ? 38 : 30,
+                conversationSparkScore: isCompass ? 30 : 24,
+                historicalStoryScore: isCompass ? 20 : 18,
+                coolnessScore: score,
+                historicalStory: `Story of ${workingTitle}.`,
+                groundingSources: [],
+              };
+            },
+            saveFn: async ({ research }) => ({
+              treasureId: `tr_${research.title}`,
+              title: research.title,
+              coolnessScore: research.coolnessScore,
+              merged: false,
+              skippedDeleted: false,
+              uploadedUrlByDataUrl: {},
+            }),
+            onTreasureSaved: ({ completedFind }) => {
+              setLatestFind(completedFind);
+              setSavedTreasures((prev) =>
+                rankHouseTreasures([
+                  ...prev.filter((t) => t.id !== completedFind.id),
+                  {
+                    id: completedFind.id,
+                    title: completedFind.title,
+                    eraGuess: completedFind.title === 'Pocket Compass' ? '1910s' : '1920s',
+                    visualSummary: completedFind.title,
+                    authenticityStatus: 'Likely Authentic Original',
+                    coolnessScore: completedFind.coolnessScore,
+                    houseRank: 1,
+                    heroPhotoUrl: `${completedFind.id}.jpg`,
+                    heroPhotoSharpness: 68,
+                    additionalPhotos: [],
+                    historicalStory: `Story of ${completedFind.title}.`,
+                    discoveredByUid: 'u1',
+                    discoveredByName: 'Ben',
+                    discoveredAtIso: '2026-12-26T19:00:00Z',
+                    contributors: [],
+                    groundingSources: [],
+                  },
+                ])
+              );
+            },
+          })
+      );
+
+      return (
+        <CameraHuntView
+          user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
+          house={{
+            houseId: 'h1',
+            nickname: 'Starter House',
+            role: 'creator',
+            joinedAtIso: '2026-12-25T00:00:00Z',
+          }}
+          treasures={savedTreasures}
+          researchQueue={queue}
+          latestCompletedFind={latestFind}
+          backgroundError={null}
+          isActive={true}
+          onClearBackgroundError={() => {}}
+          onViewLeaderboard={() => {}}
+          onOpenInvite={() => {}}
+        />
+      );
+    }
+
+    const scoutByFrameId = (frameId: number): ScoutResult => {
+      switch (frameId) {
+        case 1:
+          return {
+            items: [
+              {
+                id: 'clock_wide',
+                label: 'Carved Mantel Clock',
+                plainInstruction: 'Move closer or touch',
+                interestReason: 'Antique clock',
+                box2d: [280, 140, 540, 380],
+              },
+              {
+                id: 'candle_wide',
+                label: 'Brass Candlesticks',
+                plainInstruction: 'Move closer or touch',
+                interestReason: 'Pair of brass candlesticks',
+                box2d: [280, 600, 540, 840],
+              },
+            ],
+            roomSummary: 'Mantel shelf',
+            modelUsed: 'gemini-helium',
+          };
+        case 2:
+          return {
+            items: [
+              {
+                id: 'clock_close',
+                label: 'Carved Mantel Clock',
+                plainInstruction: 'Hold steady',
+                interestReason: 'Antique clock',
+                box2d: [160, 200, 840, 800], // 40.8% area -> auto-lock!
+              },
+              {
+                id: 'candle_edge',
+                label: 'Brass Candlesticks',
+                plainInstruction: 'Move closer',
+                interestReason: 'Candlesticks',
+                box2d: [360, 20, 580, 140], // 2.6% area
+              },
+            ],
+            roomSummary: 'Close-up of clock',
+            modelUsed: 'gemini-helium',
+          };
+        case 3:
+          return {
+            items: [
+              {
+                id: 'clock_followup_raw',
+                label: 'Carved Mantel Clock',
+                plainInstruction: 'Hold steady',
+                interestReason: 'Clock',
+                box2d: [170, 210, 830, 790],
+              },
+            ],
+            roomSummary: 'Clock still centered',
+            activeFocusRelation: 'none',
+            modelUsed: 'gemini-helium',
+          };
+        case 4:
+          return {
+            items: [
+              {
+                id: 'thimble_side',
+                label: 'Silver Thimble',
+                plainInstruction: 'Move closer or touch',
+                interestReason: 'Vintage thimble',
+                box2d: [300, 180, 540, 400],
+              },
+              {
+                id: 'compass_side',
+                label: 'Pocket Compass',
+                plainInstruction: 'Move closer or touch',
+                interestReason: 'Brass compass',
+                box2d: [300, 580, 540, 820],
+              },
+            ],
+            roomSummary: 'Side table',
+            activeFocusRelation: 'none',
+            modelUsed: 'gemini-helium',
+          };
+        case 5:
+          return {
+            items: [
+              {
+                id: 'compass_close',
+                label: 'Pocket Compass',
+                plainInstruction: 'Hold steady',
+                interestReason: 'Brass compass',
+                box2d: [150, 180, 850, 820],
+              },
+            ],
+            roomSummary: 'Close-up of compass',
+            activeFocusRelation: 'none',
+            modelUsed: 'gemini-helium',
+          };
+        default:
+          return {
+            items: [
+              {
+                id: 'compass_saved',
+                label: 'Pocket Compass',
+                plainInstruction: 'Already saved',
+                interestReason: 'Brass compass',
+                matchedExistingTreasureId: 'tr_Pocket Compass',
+                box2d: [120, 40, 880, 620], // 44% area, saved -> must NOT hijack auto-lock
+              },
+              {
+                id: 'clock_saved',
+                label: 'Carved Mantel Clock',
+                plainInstruction: 'Already saved',
+                interestReason: 'Antique clock',
+                matchedExistingTreasureId: 'tr_Carved Mantel Clock',
+                box2d: [240, 640, 520, 880],
+              },
+              {
+                id: 'thimble_unfound',
+                label: 'Silver Thimble',
+                plainInstruction: 'Move closer or touch',
+                interestReason: 'Vintage thimble',
+                box2d: [600, 660, 820, 860],
+              },
+            ],
+            roomSummary: 'Shelf with saved and unfound items',
+            activeFocusRelation: 'pulled_back_exploring',
+            modelUsed: 'gemini-helium',
+          };
+      }
+    };
+
+    scoutMock.mockImplementation(() => {
+      const result = scoutByFrameId(simCamera.frameId);
+      return new Promise<ScoutResult>((resolve) => setTimeout(() => resolve(result), 200));
+    });
+
+    simCamera.gray64 = makeLampSceneGray(0, 0);
+    simCamera.smallGray = makePatternGray((b) => b % 2 === 0);
+    simCamera.frameId = 1;
+
+    await act(async () => {
+      root.render(<LivingRoomHarness />);
+    });
+
+    // 1. Wide mantel view -> both tags beckon.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_600);
+    });
+    expect(container.textContent).toContain('Carved Mantel Clock');
+    expect(container.textContent).toContain('Brass Candlesticks');
+    expect(container.querySelector('.camera-guidance-text')?.textContent).toContain(
+      'Spotted 2 potential finds'
+    );
+
+    // 2. Hands-free lean-in (no tap!) past 2.8s exploring cooldown -> auto-lock captures #1 for Clock.
+    simCamera.smallGray = makePatternGray((b) => b < 32);
+    simCamera.frameId = 2;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_200);
+    });
+    expect(container.querySelector('.captured-still-number')?.textContent).toBe('#1');
+    expect(enqueuedTitles).toEqual(['Carved Mantel Clock']);
+    expect(container.querySelector('.camera-guidance-heading')?.textContent).toContain(
+      'Carved Mantel Clock'
+    );
+
+    // 3. Hold steady with slight tilt — realistic LLM returns Clock with activeFocusRelation: 'none' and no ID -> MUST NOT duplicate!
+    simCamera.smallGray = makePatternGray((b) => b % 4 < 2);
+    simCamera.frameId = 3;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_200);
+    });
+    expect(enqueuedTitles).toEqual(['Carved Mantel Clock']);
+
+    // 4. Change mind mid-look (inside 7.5s dwell window!) and pan to a side table with 2 different items.
+    simCamera.gray64 = makeLampSceneGray(15, 0, true);
+    simCamera.smallGray = makePatternGray((b) => Math.floor(b / 8) % 2 === 0);
+    simCamera.frameId = 4;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_500);
+    });
+    expect(container.querySelector('.captured-still-number')).toBeNull();
+    expect(container.querySelector('.camera-guidance-heading')?.textContent).not.toContain(
+      'Carved Mantel Clock'
+    );
+    expect(container.querySelector('.camera-guidance-heading')?.textContent).toBe(
+      'Exploring Around You'
+    );
+    expect(container.textContent).toContain('Silver Thimble');
+    expect(container.textContent).toContain('Pocket Compass');
+
+    // 5. Lean in hands-free to Pocket Compass while Clock finishes saving in background.
+    simCamera.smallGray = makePatternGray((b) => (b + Math.floor(b / 8)) % 2 === 0);
+    simCamera.frameId = 5;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_200);
+    });
+    expect(container.querySelector('.captured-still-number')?.textContent).toBe('#1');
+    expect(enqueuedTitles).toEqual(['Carved Mantel Clock', 'Pocket Compass']);
+
+    // Advance so Clock finishes saving while Compass is still running -> active Compass heading must NOT be hijacked!
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4_200);
+    });
+    expect(container.querySelector('.camera-guidance-heading')?.textContent).toContain(
+      'Pocket Compass'
+    );
+
+    // Finish saving Pocket Compass (score 88 > Clock 72).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4_000);
+    });
+
+    // 6. Pan wide to mixed shelf: #1 Compass (huge!), #2 Clock, and unfound Silver Thimble.
+    simCamera.gray64 = makeLampSceneGray(-14, 0, false);
+    simCamera.smallGray = makePatternGray((b) => b % 3 === 0);
+    simCamera.frameId = 6;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_500);
+    });
+
+    const pills = Array.from(container.querySelectorAll('.world-tag-pill'));
+    const compassPill = pills.find((el) => el.textContent?.includes('Pocket Compass'));
+    const clockPill = pills.find((el) => el.textContent?.includes('Carved Mantel Clock'));
+    const thimblePill = pills.find((el) => el.textContent?.includes('Silver Thimble'));
+
+    expect(compassPill?.classList.contains('world-tag-completed')).toBe(true);
+    expect(compassPill?.textContent).toContain('#1 Pocket Compass');
+    expect(clockPill?.classList.contains('world-tag-completed')).toBe(true);
+    expect(clockPill?.textContent).toContain('#2 Carved Mantel Clock');
+    expect(thimblePill?.classList.contains('world-tag-unexplored')).toBe(true);
+    expect(enqueuedTitles).toEqual(['Carved Mantel Clock', 'Pocket Compass']);
+    expect(container.querySelector('.captured-still-number')).toBeNull();
+  });
+
+  it('rummages a 4-item junk drawer: flushes abandoned close-up wait when tapping a neighbor and upgrades saved photo without re-running historian AI', async () => {
+    const { useState } = await import('react');
+    const makePatternGray = (bits: (bucket: number) => boolean) => {
+      const arr = new Uint8Array(32 * 32);
+      for (let b = 0; b < 64; b++) {
+        const val = bits(b) ? 235 : 25;
+        for (let k = 0; k < 16; k++) {
+          arr[b * 16 + k] = val;
+        }
+      }
+      return arr;
+    };
+
+    let researchCalls = 0;
+    const saveCalls: Array<{
+      matchedExistingTreasureId: string | null;
+      photoOnly?: boolean;
+      sharpness: number;
+      title: string;
+    }> = [];
+
+    function JunkDrawerHarness() {
+      const [savedTreasures, setSavedTreasures] = useState<TreasureRecord[]>([]);
+      const [latestFind, setLatestFind] = useState<CompletedFindSummary | null>(null);
+      const [queue] = useState(
+        () =>
+          new BackgroundResearchQueue({
+            closerWaitMs: 4_000,
+            getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
+            researchFn: async ({ workingTitle }) => {
+              researchCalls += 1;
+              return {
+                title: workingTitle,
+                eraGuess: '1910s',
+                visualSummary: workingTitle,
+                authenticityStatus: 'Likely Authentic Original',
+                ageAndAuthenticityScore: 30,
+                conversationSparkScore: 22,
+                historicalStoryScore: 16,
+                coolnessScore: workingTitle === 'Brass Skeleton Key' ? 76 : 68,
+                historicalStory: `Story of ${workingTitle}.`,
+                groundingSources: [],
+              };
+            },
+            saveFn: async ({ matchedExistingTreasureId, research, photos, photoOnly }) => {
+              const sharpness = photos[0]?.sharpness ?? 0;
+              saveCalls.push({
+                matchedExistingTreasureId,
+                photoOnly,
+                sharpness,
+                title: research.title,
+              });
+              const treasureId =
+                matchedExistingTreasureId ??
+                (research.title === 'Brass Skeleton Key' ? 'tr_key' : 'tr_postcard');
+              return {
+                treasureId,
+                title: research.title,
+                coolnessScore: research.coolnessScore,
+                merged: Boolean(matchedExistingTreasureId),
+                skippedDeleted: false,
+                uploadedUrlByDataUrl: {},
+              };
+            },
+            onTreasureSaved: ({ completedFind }) => {
+              setLatestFind(completedFind);
+              setSavedTreasures((prev) => {
+                const existing = prev.find((t) => t.id === completedFind.id);
+                const nextRecord: TreasureRecord = existing
+                  ? {
+                      ...existing,
+                      heroPhotoSharpness: Math.max(
+                        existing.heroPhotoSharpness,
+                        saveCalls[saveCalls.length - 1]?.sharpness ?? existing.heroPhotoSharpness
+                      ),
+                    }
+                  : {
+                      id: completedFind.id,
+                      title: completedFind.title,
+                      eraGuess: '1910s',
+                      visualSummary: completedFind.title,
+                      authenticityStatus: 'Likely Authentic Original',
+                      coolnessScore: completedFind.coolnessScore,
+                      houseRank: 1,
+                      heroPhotoUrl: `${completedFind.id}.jpg`,
+                      heroPhotoSharpness:
+                        saveCalls[saveCalls.length - 1]?.sharpness ?? 52,
+                      additionalPhotos: [],
+                      historicalStory: `Story of ${completedFind.title}.`,
+                      discoveredByUid: 'u1',
+                      discoveredByName: 'Ben',
+                      discoveredAtIso: '2026-12-26T19:00:00Z',
+                      contributors: [],
+                      groundingSources: [],
+                    };
+                return rankHouseTreasures([
+                  ...prev.filter((t) => t.id !== completedFind.id),
+                  nextRecord,
+                ]);
+              });
+            },
+          })
+      );
+
+      return (
+        <CameraHuntView
+          user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
+          house={{
+            houseId: 'h1',
+            nickname: 'Starter House',
+            role: 'creator',
+            joinedAtIso: '2026-12-25T00:00:00Z',
+          }}
+          treasures={savedTreasures}
+          researchQueue={queue}
+          latestCompletedFind={latestFind}
+          backgroundError={null}
+          isActive={true}
+          onClearBackgroundError={() => {}}
+          onViewLeaderboard={() => {}}
+          onOpenInvite={() => {}}
+        />
+      );
+    }
+
+    scoutMock
+      .mockResolvedValueOnce({
+        items: [
+          {
+            id: 'knife_1',
+            label: 'Bone Pocket Knife',
+            plainInstruction: 'Move closer or touch',
+            interestReason: 'Pocket knife',
+            box2d: [220, 100, 440, 380],
+          },
+          {
+            id: 'postcard_1',
+            label: '1912 Postcard',
+            plainInstruction: 'Move closer or touch',
+            interestReason: 'Old postcard',
+            needsCloserLook: true,
+            closerHint: 'Flip the postcard over to read the postmark.',
+            box2d: [220, 560, 440, 880],
+          },
+          {
+            id: 'key_1',
+            label: 'Brass Skeleton Key',
+            plainInstruction: 'Move closer or touch',
+            interestReason: 'Vintage skeleton key',
+            box2d: [580, 100, 800, 380],
+          },
+          {
+            id: 'tin_1',
+            label: 'Tin Button Box',
+            plainInstruction: 'Move closer or touch',
+            interestReason: 'Lithographed tin box',
+            box2d: [580, 560, 800, 880],
+          },
+        ],
+        roomSummary: 'Junk drawer with 4 finds',
+        modelUsed: 'gemini-helium',
+      })
+      .mockResolvedValue({
+        items: [
+          {
+            id: 'key_saved',
+            label: 'Brass Skeleton Key',
+            plainInstruction: 'Already saved',
+            interestReason: 'Vintage skeleton key',
+            matchedExistingTreasureId: 'tr_key',
+            box2d: [580, 100, 800, 380],
+          },
+          {
+            id: 'tin_2',
+            label: 'Tin Button Box',
+            plainInstruction: 'Move closer or touch',
+            interestReason: 'Lithographed tin box',
+            box2d: [580, 560, 800, 880],
+          },
+        ],
+        roomSummary: 'Drawer pulled back',
+        activeFocusRelation: 'pulled_back_exploring',
+        modelUsed: 'gemini-helium',
+      });
+
+    simCamera.sharpness = 52;
+    simCamera.gray64 = makeLampSceneGray(0, 0);
+    simCamera.smallGray = makePatternGray((b) => b % 2 === 0);
+    simCamera.frameId = 1;
+
+    await act(async () => {
+      root.render(<JunkDrawerHarness />);
+    });
+
+    // Advance so all 4 drawer tags render cleanly above the bottom bar.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_600);
+    });
+    const drawerPills = Array.from(container.querySelectorAll('.world-tag-pill')) as HTMLButtonElement[];
+    expect(drawerPills).toHaveLength(4);
+    for (const pill of drawerPills) {
+      expect(parseFloat(pill.style.top)).toBeLessThanOrEqual(68);
+    }
+
+    // Tap 1912 Postcard -> #1 thumbnail shows, waiting inside 4s closerWaitMs window (researchCalls still 0).
+    const postcardHitbox = container.querySelector(
+      '.world-tag-hitbox[aria-label="1912 Postcard"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      postcardHitbox.click();
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(container.querySelector('.captured-still-number')?.textContent).toBe('#1');
+    expect(researchCalls).toBe(0);
+
+    // Change mind after 1s and tap Brass Skeleton Key right beside it -> Postcard flushes immediately and BOTH save!
+    const keyHitbox = container.querySelector(
+      '.world-tag-hitbox[aria-label="Brass Skeleton Key"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      keyHitbox.click();
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(researchCalls).toBe(2);
+    expect(saveCalls.some((s) => s.title === '1912 Postcard')).toBe(true);
+    expect(saveCalls.some((s) => s.title === 'Brass Skeleton Key' && s.sharpness === 52)).toBe(true);
+
+    // Pull back slightly with a sharper camera frame (80 > 52 + 4) so active focus clears and Key shows #1 saved.
+    simCamera.sharpness = 80;
+    simCamera.smallGray = makePatternGray((b) => b < 32);
+    simCamera.frameId = 9;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+
+    const savedKeyPill = Array.from(container.querySelectorAll('.world-tag-pill')).find((el) =>
+      el.textContent?.includes('Brass Skeleton Key')
+    ) as HTMLButtonElement | undefined;
+    expect(savedKeyPill).toBeTruthy();
+    expect(savedKeyPill!.classList.contains('world-tag-completed')).toBe(true);
+
+    // Tap #1 Brass Skeleton Key with sharper camera -> photoOnly upgrade saves WITHOUT re-running historian AI!
+    await act(async () => {
+      savedKeyPill!.click();
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(container.querySelector('.camera-guidance-heading')?.textContent).toBe(
+      'Clearer Picture Saved: Brass Skeleton Key'
+    );
+    expect(researchCalls).toBe(2);
+    expect(
+      saveCalls.some(
+        (s) => s.matchedExistingTreasureId === 'tr_key' && s.photoOnly === true && s.sharpness === 80
+      )
+    ).toBe(true);
   });
 });
