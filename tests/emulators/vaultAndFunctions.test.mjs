@@ -44,7 +44,7 @@ const requireFromFunctions = createRequire(
   new URL('../../functions/package.json', import.meta.url)
 );
 const { initializeApp: initAdminApp, deleteApp: deleteAdminApp } = requireFromFunctions('firebase-admin/app');
-const { getFirestore: getAdminFirestore } = requireFromFunctions('firebase-admin/firestore');
+const { FieldValue, getFirestore: getAdminFirestore } = requireFromFunctions('firebase-admin/firestore');
 const { getStorage: getAdminStorage } = requireFromFunctions('firebase-admin/storage');
 
 const adminApp = initAdminApp({
@@ -753,5 +753,525 @@ describe('Hidden History emulator integration tests', () => {
     assert.ok(afterMerge.additionalPhotos.some((p) => p.url === initialHero.url));
     assert.ok(afterMerge.additionalPhotos.some((p) => p.url === busierNew.url));
     assert.ok(afterMerge.additionalPhotos.some((p) => p.url === softStamp.url));
+  });
+
+  test('10. createHouse validates inputs, enforces single-house rule, and verifyScanProximity checks membership & radius', async () => {
+    const noAppCheckCreator = await createSignedInClient('create-no-app-check', {
+      withAppCheck: false,
+    });
+    await expectCallableError(
+      noAppCheckCreator.call('createHouse', {
+        nickname: 'No App Check House',
+        lat: HOME_LAT,
+        lng: HOME_LNG,
+      }),
+      'functions/unauthenticated'
+    );
+
+    const validator = await createSignedInClient('create-validator');
+    await expectCallableError(
+      validator.call('createHouse', {
+        nickname: 'Valid Name',
+        lat: 120,
+        lng: 0,
+      }),
+      'functions/invalid-argument'
+    );
+    await expectCallableError(
+      validator.call('createHouse', {
+        nickname: 'X',
+        lat: HOME_LAT,
+        lng: HOME_LNG,
+      }),
+      'functions/invalid-argument'
+    );
+
+    await expectCallableError(
+      owner.call('createHouse', {
+        nickname: 'Owner Second House',
+        lat: HOME_LAT,
+        lng: HOME_LNG,
+      }),
+      'functions/already-exists'
+    );
+    await expectCallableError(
+      member.call('createHouse', {
+        nickname: 'Member Second House',
+        lat: HOME_LAT,
+        lng: HOME_LNG,
+      }),
+      'functions/already-exists'
+    );
+
+    await expectCallableError(
+      outsider.call('verifyScanProximity', {
+        houseId,
+        lat: HOME_LAT,
+        lng: HOME_LNG,
+      }),
+      'functions/permission-denied'
+    );
+
+    const allowedHere = await member.call('verifyScanProximity', {
+      houseId,
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+    });
+    assert.equal(allowedHere.data.allowed, true);
+
+    const deniedFar = await member.call('verifyScanProximity', {
+      houseId,
+      lat: latOffsetMeters(240),
+      lng: HOME_LNG,
+    });
+    assert.equal(deniedFar.data.allowed, false);
+  });
+
+  test('11. getHouseInviteCode enforces membership, 150m radius, and backfills missing legacy encryptedCode', async () => {
+    await expectCallableError(
+      outsider.call('getHouseInviteCode', {
+        houseId,
+        lat: HOME_LAT,
+        lng: HOME_LNG,
+      }),
+      'functions/permission-denied'
+    );
+
+    await expectCallableError(
+      member.call('getHouseInviteCode', {
+        houseId,
+        lat: latOffsetMeters(300),
+        lng: HOME_LNG,
+      }),
+      'functions/permission-denied'
+    );
+
+    const memberCode = await member.call('getHouseInviteCode', {
+      houseId,
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+    });
+    assert.equal(memberCode.data.sixDigitCode, sixDigitCode);
+
+    const legacyOwner = await createSignedInClient('legacy-owner');
+    const legacyCreated = await legacyOwner.call('createHouse', {
+      nickname: 'Legacy Vault House',
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+    });
+    const legacyHouseId = legacyCreated.data.houseId;
+    await adminDb.collection('houseSecrets').doc(legacyHouseId).update({
+      encryptedCode: FieldValue.delete(),
+    });
+
+    const backfilledRes = await legacyOwner.call('getHouseInviteCode', {
+      houseId: legacyHouseId,
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+    });
+    const backfilledCode = backfilledRes.data.sixDigitCode;
+    assert.match(backfilledCode, /^\d{6}$/);
+
+    const legacyJoiner = await createSignedInClient('legacy-joiner');
+    const joinedLegacy = await legacyJoiner.call('joinHouse', {
+      sixDigitCode: backfilledCode,
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+    });
+    assert.equal(joinedLegacy.data.houseId, legacyHouseId);
+  });
+
+  test('12. mergeFamilyHouses enforces security checks, merges treasures/members, and relocates Storage photos', async () => {
+    const ownerA = await createSignedInClient('merge-owner-a');
+    const memberA = await createSignedInClient('merge-member-a');
+    const ownerB = await createSignedInClient('merge-owner-b');
+    const distantOwner = await createSignedInClient('merge-distant-owner');
+
+    const houseARes = await ownerA.call('createHouse', {
+      nickname: 'Merge House A',
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+    });
+    const houseAId = houseARes.data.houseId;
+    const codeA = houseARes.data.sixDigitCode;
+    await memberA.call('joinHouse', {
+      sixDigitCode: codeA,
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+    });
+
+    const houseBRes = await ownerB.call('createHouse', {
+      nickname: 'Merge House B',
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+    });
+    const houseBId = houseBRes.data.houseId;
+    const codeB = houseBRes.data.sixDigitCode;
+
+    const distantRes = await distantOwner.call('createHouse', {
+      nickname: 'Distant House',
+      lat: latOffsetMeters(600),
+      lng: HOME_LNG,
+    });
+    const distantCode = distantRes.data.sixDigitCode;
+
+    const heroA = await uploadTreasurePhoto(ownerA, houseAId, 'hero-a.jpg');
+    const detailA = await uploadTreasurePhoto(ownerA, houseAId, 'detail-a.jpg');
+    await ownerA.call('submitOrMergeTreasure', {
+      houseId: houseAId,
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+      treasure: {
+        title: 'Moved Brass Lantern',
+        ageAndAuthenticityScore: 30,
+        conversationSparkScore: 20,
+        historicalStoryScore: 15,
+        photos: [
+          { url: heroA.url, sharpness: 80, isDetail: false },
+          { url: detailA.url, sharpness: 45, isDetail: true },
+        ],
+      },
+    });
+
+    const heroB1 = await uploadTreasurePhoto(ownerB, houseBId, 'hero-b1.jpg');
+    const heroB2 = await uploadTreasurePhoto(ownerB, houseBId, 'hero-b2.jpg');
+    await ownerB.call('submitOrMergeTreasure', {
+      houseId: houseBId,
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+      treasure: {
+        title: 'Target Treasure 1',
+        ageAndAuthenticityScore: 32,
+        conversationSparkScore: 22,
+        historicalStoryScore: 16,
+        photos: [{ url: heroB1.url, sharpness: 82, isDetail: false }],
+      },
+    });
+    await ownerB.call('submitOrMergeTreasure', {
+      houseId: houseBId,
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+      treasure: {
+        title: 'Target Treasure 2',
+        ageAndAuthenticityScore: 28,
+        conversationSparkScore: 18,
+        historicalStoryScore: 12,
+        photos: [{ url: heroB2.url, sharpness: 78, isDetail: false }],
+      },
+    });
+
+    const wrongCodeA = codeA === '111111' ? '222222' : '111111';
+    const wrongCodeB = [codeA, codeB, distantCode].includes('333333') ? '444444' : '333333';
+
+    await expectCallableError(
+      outsider.call('mergeFamilyHouses', {
+        currentHouseId: houseAId,
+        currentHouseCode: codeA,
+        otherHouseCode: codeB,
+        lat: HOME_LAT,
+        lng: HOME_LNG,
+      }),
+      'functions/permission-denied'
+    );
+    await expectCallableError(
+      ownerA.call('mergeFamilyHouses', {
+        currentHouseId: houseAId,
+        currentHouseCode: wrongCodeA,
+        otherHouseCode: codeB,
+        lat: HOME_LAT,
+        lng: HOME_LNG,
+      }),
+      'functions/permission-denied'
+    );
+    await expectCallableError(
+      ownerA.call('mergeFamilyHouses', {
+        currentHouseId: houseAId,
+        currentHouseCode: codeA,
+        otherHouseCode: codeB,
+        lat: latOffsetMeters(400),
+        lng: HOME_LNG,
+      }),
+      'functions/permission-denied'
+    );
+
+    const wrongOtherErr = await expectCallableError(
+      ownerA.call('mergeFamilyHouses', {
+        currentHouseId: houseAId,
+        currentHouseCode: codeA,
+        otherHouseCode: wrongCodeB,
+        lat: HOME_LAT,
+        lng: HOME_LNG,
+      }),
+      'functions/permission-denied'
+    );
+    const distantOtherErr = await expectCallableError(
+      ownerA.call('mergeFamilyHouses', {
+        currentHouseId: houseAId,
+        currentHouseCode: codeA,
+        otherHouseCode: distantCode,
+        lat: HOME_LAT,
+        lng: HOME_LNG,
+      }),
+      'functions/permission-denied'
+    );
+    assert.equal(getErrorMessage(wrongOtherErr), getErrorMessage(distantOtherErr));
+
+    const merged = await ownerA.call('mergeFamilyHouses', {
+      currentHouseId: houseAId,
+      currentHouseCode: codeA,
+      otherHouseCode: codeB,
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+    });
+    assert.equal(merged.data.houseId, houseBId);
+    assert.equal(merged.data.movedTreasures, 1);
+
+    const houseAAfter = await adminDb.collection('houses').doc(houseAId).get();
+    const secretAAfter = await adminDb.collection('houseSecrets').doc(houseAId).get();
+    assert.equal(houseAAfter.exists, false);
+    assert.equal(secretAAfter.exists, false);
+
+    const houseBAfter = (await adminDb.collection('houses').doc(houseBId).get()).data();
+    assert.equal(houseBAfter.treasureCount, 3);
+    assert.equal(houseBAfter.memberCount, 3);
+
+    const ownerAMembership = await adminDb
+      .collection('users')
+      .doc(ownerA.uid)
+      .collection('houseMemberships')
+      .get();
+    const memberAMembership = await adminDb
+      .collection('users')
+      .doc(memberA.uid)
+      .collection('houseMemberships')
+      .get();
+    assert.deepEqual(
+      ownerAMembership.docs.map((d) => d.id),
+      [houseBId]
+    );
+    assert.deepEqual(
+      memberAMembership.docs.map((d) => d.id),
+      [houseBId]
+    );
+
+    const memberATreasures = await getDocs(collection(memberA.db, 'houses', houseBId, 'treasures'));
+    assert.equal(memberATreasures.size, 3);
+
+    const moved = memberATreasures.docs
+      .map((d) => d.data())
+      .find((t) => t.title === 'Moved Brass Lantern');
+    assert.ok(moved, 'Moved treasure should exist in target house');
+
+    const encodedTargetPrefix = encodeURIComponent(`houses/${houseBId}/treasures/`);
+    assert.ok(
+      moved.heroPhotoUrl.includes(encodedTargetPrefix),
+      `Expected heroPhotoUrl to contain ${encodedTargetPrefix}, got ${moved.heroPhotoUrl}`
+    );
+    assert.ok(
+      moved.additionalPhotos[0].url.includes(encodedTargetPrefix),
+      `Expected detail photo url to contain ${encodedTargetPrefix}, got ${moved.additionalPhotos[0].url}`
+    );
+    assert.equal(moved.heroPhotoUrl.includes(houseAId), false);
+    assert.equal(moved.additionalPhotos[0].url.includes(houseAId), false);
+
+    const [oldHeroExists] = await adminBucket.file(heroA.path).exists();
+    const [oldDetailExists] = await adminBucket.file(detailA.path).exists();
+    assert.equal(oldHeroExists, false, 'Old hero file in source house should be deleted');
+    assert.equal(oldDetailExists, false, 'Old detail file in source house should be deleted');
+
+    const newHeroPath = heroA.path.replace(`houses/${houseAId}/`, `houses/${houseBId}/`);
+    const newDetailPath = detailA.path.replace(`houses/${houseAId}/`, `houses/${houseBId}/`);
+    const [newHeroExists] = await adminBucket.file(newHeroPath).exists();
+    const [newDetailExists] = await adminBucket.file(newDetailPath).exists();
+    assert.equal(newHeroExists, true, 'Relocated hero file should exist in target house');
+    assert.equal(newDetailExists, true, 'Relocated detail file should exist in target house');
+
+    const relocatedFetch = await fetch(moved.heroPhotoUrl);
+    assert.equal(relocatedFetch.status, 200);
+  });
+
+  test('13. submitOrMergeTreasure & deleteTreasure enforce membership, radius, 8-additional cap, and concurrent merge race', async () => {
+    const edgeOwner = await createSignedInClient('edge-owner');
+    const edgeMember = await createSignedInClient('edge-member');
+    const edgeHouseRes = await edgeOwner.call('createHouse', {
+      nickname: 'Edge Case House',
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+    });
+    const edgeHouseId = edgeHouseRes.data.houseId;
+    await edgeMember.call('joinHouse', {
+      sixDigitCode: edgeHouseRes.data.sixDigitCode,
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+    });
+
+    await expectCallableError(
+      outsider.call('submitOrMergeTreasure', {
+        houseId: edgeHouseId,
+        lat: HOME_LAT,
+        lng: HOME_LNG,
+        treasure: {
+          title: 'Outsider Attempt',
+          ageAndAuthenticityScore: 20,
+          conversationSparkScore: 15,
+          historicalStoryScore: 10,
+          photos: [],
+        },
+      }),
+      'functions/permission-denied'
+    );
+
+    await expectCallableError(
+      edgeMember.call('submitOrMergeTreasure', {
+        houseId: edgeHouseId,
+        lat: latOffsetMeters(300),
+        lng: HOME_LNG,
+        treasure: {
+          title: 'Too Far Attempt',
+          ageAndAuthenticityScore: 20,
+          conversationSparkScore: 15,
+          historicalStoryScore: 10,
+          photos: [],
+        },
+      }),
+      'functions/permission-denied'
+    );
+
+    const elevenPhotos = await Promise.all(
+      Array.from({ length: 11 }, async (_, i) => {
+        const sharpness = 90 - i;
+        const uploaded = await uploadTreasurePhoto(edgeOwner, edgeHouseId, `cap-${sharpness}.jpg`);
+        return { ...uploaded, sharpness };
+      })
+    );
+
+    const cappedRes = await edgeOwner.call('submitOrMergeTreasure', {
+      houseId: edgeHouseId,
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+      treasure: {
+        title: 'Eleven Photo Bowl',
+        ageAndAuthenticityScore: 30,
+        conversationSparkScore: 20,
+        historicalStoryScore: 15,
+        photos: elevenPhotos.map((p) => ({ url: p.url, sharpness: p.sharpness })),
+      },
+    });
+    const cappedId = cappedRes.data.treasureId;
+
+    await expectCallableError(
+      outsider.call('deleteTreasure', {
+        houseId: edgeHouseId,
+        treasureId: cappedId,
+      }),
+      'functions/permission-denied'
+    );
+
+    const cappedDoc = (
+      await adminDb.collection('houses').doc(edgeHouseId).collection('treasures').doc(cappedId).get()
+    ).data();
+    assert.equal(cappedDoc.heroPhotoUrl, elevenPhotos[0].url);
+    assert.equal(cappedDoc.additionalPhotos.length, 8);
+
+    for (const kept of elevenPhotos.slice(0, 9)) {
+      const [exists] = await adminBucket.file(kept.path).exists();
+      assert.equal(exists, true, `Kept photo sharpness=${kept.sharpness} should exist`);
+    }
+    for (const dropped of elevenPhotos.slice(9)) {
+      const [exists] = await adminBucket.file(dropped.path).exists();
+      assert.equal(exists, false, `Overflow photo sharpness=${dropped.sharpness} should be deleted`);
+    }
+
+    // Concurrent merge race on the same treasure.
+    const basePhoto = await uploadTreasurePhoto(edgeOwner, edgeHouseId, 'race-base.jpg');
+    const baseRes = await edgeOwner.call('submitOrMergeTreasure', {
+      houseId: edgeHouseId,
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+      treasure: {
+        title: 'Race Pocket Watch',
+        ageAndAuthenticityScore: 25,
+        conversationSparkScore: 20,
+        historicalStoryScore: 10,
+        photos: [{ url: basePhoto.url, sharpness: 60, isDetail: false }],
+      },
+    });
+    const raceId = baseRes.data.treasureId;
+
+    const pOwner = await uploadTreasurePhoto(edgeOwner, edgeHouseId, 'race-owner-detail.jpg');
+    const pMember = await uploadTreasurePhoto(edgeMember, edgeHouseId, 'race-member-hero.jpg');
+
+    const [ownerMerge, memberMerge] = await Promise.all([
+      edgeOwner.call('submitOrMergeTreasure', {
+        houseId: edgeHouseId,
+        lat: HOME_LAT,
+        lng: HOME_LNG,
+        treasure: {
+          matchedExistingTreasureId: raceId,
+          title: 'Race Pocket Watch',
+          ageAndAuthenticityScore: 30,
+          conversationSparkScore: 22,
+          historicalStoryScore: 12,
+          photos: [{ url: pOwner.url, sharpness: 75, isDetail: true }],
+        },
+      }),
+      edgeMember.call('submitOrMergeTreasure', {
+        houseId: edgeHouseId,
+        lat: HOME_LAT,
+        lng: HOME_LNG,
+        treasure: {
+          matchedExistingTreasureId: raceId,
+          title: 'Race Pocket Watch',
+          ageAndAuthenticityScore: 35,
+          conversationSparkScore: 25,
+          historicalStoryScore: 15,
+          photos: [{ url: pMember.url, sharpness: 94, isDetail: false }],
+        },
+      }),
+    ]);
+    assert.equal(ownerMerge.data.merged, true);
+    assert.equal(memberMerge.data.merged, true);
+
+    const raceDoc = (
+      await adminDb.collection('houses').doc(edgeHouseId).collection('treasures').doc(raceId).get()
+    ).data();
+    assert.equal(raceDoc.heroPhotoUrl, pMember.url);
+    assert.ok(raceDoc.additionalPhotos.some((p) => p.url === basePhoto.url));
+    assert.ok(raceDoc.additionalPhotos.some((p) => p.url === pOwner.url));
+    const contributorUids = new Set(raceDoc.contributors.map((c) => c.uid));
+    assert.equal(contributorUids.has(edgeOwner.uid), true);
+    assert.equal(contributorUids.has(edgeMember.uid), true);
+  });
+
+  test('14. reportClientDiagnostic works without App Check or Auth and caps batch at 10 events', async () => {
+    const rawApp = initClientApp(
+      {
+        apiKey: 'demo-api-key',
+        authDomain: `${PROJECT_ID}.firebaseapp.com`,
+        projectId: PROJECT_ID,
+        storageBucket: STORAGE_BUCKET,
+        appId: '1:000000000000:web:emulator',
+      },
+      'raw-diag-client'
+    );
+    clientApps.push(rawApp);
+
+    const rawFunctions = getFunctions(rawApp, 'us-central1');
+    connectFunctionsEmulator(rawFunctions, '127.0.0.1', 5001);
+
+    const events = Array.from({ length: 14 }, (_, i) => ({
+      level: i % 2 === 0 ? 'warn' : 'error',
+      context: `diag_test_${i}`,
+      message: `Test diagnostic message ${i}`,
+      code: i % 2 === 0 ? 'warn/test' : 'err/test',
+      repeatCount: i,
+      clientTime: new Date().toISOString(),
+    }));
+
+    const res = await httpsCallable(rawFunctions, 'reportClientDiagnostic')({
+      events,
+      env: { ua: 'test-runner', screen: '390x844', online: true },
+    });
+    assert.deepEqual(res.data, { logged: true, count: 10 });
   });
 });

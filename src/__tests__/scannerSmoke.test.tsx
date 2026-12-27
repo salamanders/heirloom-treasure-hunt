@@ -37,23 +37,49 @@ const simCamera = {
   frameId: 1,
 };
 
-const scoutMock = vi.fn<() => Promise<ScoutResult>>();
+const scoutMock = vi.fn<(...args: unknown[]) => Promise<ScoutResult>>();
 
 vi.mock('../services/aiCascade', async () => {
   const actual = await vi.importActual<typeof import('../services/aiCascade')>('../services/aiCascade');
   return {
     ...actual,
-    scoutRoomWithGemini: (..._args: unknown[]) => scoutMock(),
+    scoutRoomWithGemini: (...args: unknown[]) => scoutMock(...args),
   };
 });
 
-vi.mock('../hooks/useHouseProximity', () => ({
-  useHouseProximity: () => 'allowed',
-}));
+const simProximity = { useReal: false };
+const getCoordsMock = vi.fn();
+const checkProximityMock = vi.fn();
 
-vi.mock('../hooks/useCameraStream', () => ({
-  useCameraStream: () => ({ cameraError: null }),
-}));
+vi.mock('../services/houseService', async () => {
+  const actual = await vi.importActual<typeof import('../services/houseService')>('../services/houseService');
+  return {
+    ...actual,
+    requestBrowserCoordinates: (...args: Parameters<typeof actual.requestBrowserCoordinates>) =>
+      simProximity.useReal ? getCoordsMock(...args) : actual.requestBrowserCoordinates(...args),
+    checkScanProximity: (...args: Parameters<typeof actual.checkScanProximity>) =>
+      simProximity.useReal ? checkProximityMock(...args) : actual.checkScanProximity(...args),
+  };
+});
+
+vi.mock('../hooks/useHouseProximity', async () => {
+  const actual = await vi.importActual<typeof import('../hooks/useHouseProximity')>('../hooks/useHouseProximity');
+  return {
+    ...actual,
+    useHouseProximity: (opts: Parameters<typeof actual.useHouseProximity>[0]) =>
+      simProximity.useReal ? actual.useHouseProximity(opts) : 'allowed',
+  };
+});
+
+const simCameraStream = { useReal: false };
+vi.mock('../hooks/useCameraStream', async () => {
+  const actual = await vi.importActual<typeof import('../hooks/useCameraStream')>('../hooks/useCameraStream');
+  return {
+    ...actual,
+    useCameraStream: (opts: Parameters<typeof actual.useCameraStream>[0]) =>
+      simCameraStream.useReal ? actual.useCameraStream(opts) : { cameraError: null },
+  };
+});
 
 vi.mock('../hooks/useFrameCapture', () => ({
   TRACKER_GRID_SIZE: 64,
@@ -129,6 +155,10 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
     simCamera.sharpness = 68;
     simCamera.frameId = 1;
     scoutMock.mockReset();
+    simProximity.useReal = false;
+    simCameraStream.useReal = false;
+    getCoordsMock.mockReset();
+    checkProximityMock.mockReset();
 
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -1146,5 +1176,639 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
     expect(container.querySelector('.camera-guidance-heading')?.textContent).toBe(
       'Added to List: Carved Oak Armchair'
     );
+  });
+
+  it('attaches underside #2 clue photo without camera-shake amnesia and passes 2-photo cluster with hero selection', async () => {
+    const saveSpy = vi.fn(async () => ({
+      treasureId: 'tr_bowl_1',
+      title: 'McCoy Blue Pottery Bowl',
+      coolnessScore: 84,
+      merged: false,
+      skippedDeleted: false,
+      uploadedUrlByDataUrl: {},
+    }));
+
+    const queue = new BackgroundResearchQueue({
+      closerWaitMs: 0,
+      getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
+      researchFn: async () => {
+        await new Promise((r) => setTimeout(r, 8_000));
+        return {
+          title: 'McCoy Blue Pottery Bowl',
+          eraGuess: '1940s',
+          visualSummary: 'Blue stoneware mixing bowl with McCoy USA base stamp',
+          authenticityStatus: 'Likely Authentic Original',
+          ageAndAuthenticityScore: 35,
+          conversationSparkScore: 28,
+          historicalStoryScore: 21,
+          coolnessScore: 84,
+          bestHeroPhotoIndex: 0,
+          historicalStory: 'Mid-century Brush-McCoy stoneware bowl.',
+          groundingSources: [],
+        };
+      },
+      saveFn: saveSpy,
+    });
+
+    scoutMock
+      .mockResolvedValueOnce({
+        items: [
+          {
+            id: 'bowl_1',
+            label: 'Blue Pottery Bowl',
+            plainInstruction: 'Move closer or touch label',
+            interestReason: 'Vintage stoneware bowl',
+            visualSummary: 'Blue glazed ceramic bowl',
+            needsCloserLook: true,
+            closerHint: 'Flip the bowl over to check for a maker stamp.',
+            box2d: [220, 280, 580, 620],
+          },
+        ],
+        roomSummary: 'Table with blue bowl',
+        modelUsed: 'gemini-helium',
+      })
+      .mockResolvedValue({
+        items: [
+          {
+            id: 'bowl_stamp',
+            label: 'Bowl Underside',
+            plainInstruction: 'Hold steady',
+            interestReason: 'Maker stamp',
+            box2d: [260, 300, 620, 660],
+          },
+        ],
+        roomSummary: 'Underside stamp view',
+        activeFocusRelation: 'same_item_new_clue',
+        focusFeedback: 'Found the McCoy USA stamp on the base.',
+        modelUsed: 'gemini-helium',
+      });
+
+    await act(async () => {
+      root.render(
+        <CameraHuntView
+          user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
+          house={{
+            houseId: 'h1',
+            nickname: 'Starter House',
+            role: 'creator',
+            joinedAtIso: '2026-12-25T00:00:00Z',
+          }}
+          treasures={[]}
+          researchQueue={queue}
+          latestCompletedFind={null}
+          backgroundError={null}
+          isActive={true}
+          onClearBackgroundError={() => {}}
+          onViewLeaderboard={() => {}}
+          onOpenInvite={() => {}}
+        />
+      );
+    });
+
+    // Scout #1 completes
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_600);
+    });
+
+    const bowlBox = container.querySelector(
+      '.world-tag-hitbox[aria-label="Blue Pottery Bowl"]'
+    ) as HTMLButtonElement;
+    expect(bowlBox).toBeTruthy();
+
+    // User taps Blue Pottery Bowl -> #1 thumbnail renders & Revision 1 (8s) starts
+    await act(async () => {
+      bowlBox.click();
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(
+      Array.from(container.querySelectorAll('.captured-still-number')).map((el) => el.textContent)
+    ).toEqual(['#1']);
+
+    // User lifts & flips bowl: camera pans/shakes -> 2D overlay fades out, #1 thumbnail stays
+    simCamera.gray64 = makeLampSceneGray(15, -10, true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(450);
+    });
+
+    const tagsLayer = container.querySelector('.world-tags-layer')!;
+    expect(tagsLayer.classList.contains('is-faded')).toBe(true);
+    expect(
+      Array.from(container.querySelectorAll('.captured-still-number')).map((el) => el.textContent)
+    ).toEqual(['#1']);
+
+    // Camera settles on underside with distinct perceptual hash (distance >= 5)
+    simCamera.frameId = 2;
+    simCamera.smallGray = new Uint8Array(32 * 32).map((_, i) => (i > 512 ? 230 : 25));
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+
+    // Scout #2 received activeFocusContext with Blue Pottery Bowl & photoCount: 1
+    expect(scoutMock.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(scoutMock.mock.calls[1][3]).toMatchObject({
+      label: 'Blue Pottery Bowl',
+      photoCount: 1,
+    });
+
+    expect(
+      Array.from(container.querySelectorAll('.captured-still-number')).map((el) => el.textContent)
+    ).toEqual(['#1', '#2']);
+    expect(container.querySelector('.world-tag-sublabel')?.textContent).toBe(
+      '2 pictures · Keep exploring'
+    );
+    expect(container.querySelector('.camera-guidance-heading')?.textContent).toBe(
+      'Picture 2 Added: Blue Pottery Bowl'
+    );
+    expect(container.querySelector('.camera-guidance-text')?.textContent).toContain(
+      'Found the McCoy USA stamp on the base.'
+    );
+
+    // Advance past Revision 2's 8s delay (Revision 1 was superseded so saveFn runs only once)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9_000);
+    });
+
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    const savedArgs = saveSpy.mock.calls[0] as unknown as Array<{
+      photos: Array<{ isDetail?: boolean; preferredHero?: boolean }>;
+    }>;
+    expect(savedArgs[0].photos).toHaveLength(2);
+    expect(savedArgs[0].photos[0]).toMatchObject({ isDetail: false, preferredHero: true });
+    expect(savedArgs[0].photos[1]).toMatchObject({ isDetail: true });
+  });
+
+  it('pauses after 90s when resting, wakes on pickup, and handles real useCameraStream visibility sleep/wake and camera errors', async () => {
+    simCameraStream.useReal = true;
+
+    const origMediaDevicesDesc = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
+    const origVisibilityDesc = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    const origPlayDesc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'play');
+
+    const stopSpy = vi.fn();
+    const getUserMediaMock = vi.fn(async () => ({
+      getTracks: () => [{ stop: stopSpy }],
+    }));
+
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: { getUserMedia: getUserMediaMock },
+      configurable: true,
+    });
+    Object.defineProperty(HTMLMediaElement.prototype, 'play', {
+      value: vi.fn(async () => undefined),
+      configurable: true,
+    });
+
+    try {
+      const queue = new BackgroundResearchQueue({
+        closerWaitMs: 0,
+        getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
+        researchFn: async () => {
+          throw new Error('not expected');
+        },
+        saveFn: async () => {
+          throw new Error('not expected');
+        },
+      });
+
+      scoutMock.mockResolvedValue({
+        items: [],
+        roomSummary: 'Quiet table',
+        modelUsed: 'gemini-helium',
+      });
+
+      await act(async () => {
+        root.render(
+          <CameraHuntView
+            user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
+            house={{
+              houseId: 'h1',
+              nickname: 'Starter House',
+              role: 'creator',
+              joinedAtIso: '2026-12-25T00:00:00Z',
+            }}
+            treasures={[]}
+            researchQueue={queue}
+            latestCompletedFind={null}
+            backgroundError={null}
+            isActive={true}
+            onClearBackgroundError={() => {}}
+            onViewLeaderboard={() => {}}
+            onOpenInvite={() => {}}
+          />
+        );
+      });
+
+      expect(getUserMediaMock).toHaveBeenCalledTimes(1);
+
+      // Keep camera completely still for 92s -> resting pause triggers
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(92_000);
+      });
+
+      expect(container.querySelector('.camera-guidance-heading')?.textContent).toBe(
+        'Paused While Phone Is Resting'
+      );
+
+      const callsWhileResting = scoutMock.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(scoutMock).toHaveBeenCalledTimes(callsWhileResting);
+
+      // Pick up phone -> wakes up and scouts Carved Mantel Clock
+      scoutMock.mockResolvedValue({
+        items: [
+          {
+            id: 'clock_wake',
+            label: 'Carved Mantel Clock',
+            plainInstruction: 'Move closer',
+            interestReason: 'Antique clock',
+            box2d: [220, 300, 560, 580],
+          },
+        ],
+        roomSummary: 'Mantel shelf',
+        modelUsed: 'gemini-helium',
+      });
+      simCamera.gray64 = makeLampSceneGray(12, 0, true);
+      simCamera.smallGray = new Uint8Array(32 * 32).map((_, i) => (i > 512 ? 230 : 25));
+      simCamera.frameId = 5;
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_500);
+      });
+
+      expect(container.querySelector('.camera-guidance-heading')?.textContent).not.toBe(
+        'Paused While Phone Is Resting'
+      );
+      expect(container.textContent).toContain('Carved Mantel Clock');
+
+      // Tab goes hidden -> stops tracks; returns visible -> re-opens camera
+      Object.defineProperty(document, 'visibilityState', {
+        value: 'hidden',
+        configurable: true,
+      });
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(stopSpy).toHaveBeenCalled();
+
+      Object.defineProperty(document, 'visibilityState', {
+        value: 'visible',
+        configurable: true,
+      });
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await Promise.resolve();
+      });
+      expect(getUserMediaMock).toHaveBeenCalledTimes(2);
+
+      // Camera permission/hardware error on wake surfaces warning banner
+      getUserMediaMock.mockRejectedValueOnce(new Error('NotAllowedError'));
+      Object.defineProperty(document, 'visibilityState', {
+        value: 'hidden',
+        configurable: true,
+      });
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      Object.defineProperty(document, 'visibilityState', {
+        value: 'visible',
+        configurable: true,
+      });
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(container.querySelector('[role="alert"].status-warn')?.textContent).toContain(
+        'We could not turn on your phone camera'
+      );
+    } finally {
+      if (origVisibilityDesc) {
+        Object.defineProperty(document, 'visibilityState', origVisibilityDesc);
+      } else {
+        Object.defineProperty(document, 'visibilityState', {
+          value: 'visible',
+          configurable: true,
+        });
+      }
+      if (origMediaDevicesDesc) {
+        Object.defineProperty(navigator, 'mediaDevices', origMediaDevicesDesc);
+      }
+      if (origPlayDesc) {
+        Object.defineProperty(HTMLMediaElement.prototype, 'play', origPlayDesc);
+      }
+    }
+  });
+
+  it('blocks scanning outside 150m via real useHouseProximity and shows GPS permission-denied guidance', async () => {
+    simProximity.useReal = true;
+
+    const queue = new BackgroundResearchQueue({
+      closerWaitMs: 0,
+      getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
+      researchFn: async () => {
+        throw new Error('not expected');
+      },
+      saveFn: async () => {
+        throw new Error('not expected');
+      },
+    });
+
+    // Sub-case A: outside 150m house boundary
+    const viewListSpy = vi.fn();
+    getCoordsMock.mockResolvedValue({ lat: 37.78, lng: -122.41 });
+    checkProximityMock.mockResolvedValue({
+      allowed: false,
+      distanceMeters: 340,
+      maxRadiusMeters: 150,
+    });
+
+    await act(async () => {
+      root.render(
+        <CameraHuntView
+          user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
+          house={{
+            houseId: 'h1',
+            nickname: 'Starter House',
+            role: 'creator',
+            joinedAtIso: '2026-12-25T00:00:00Z',
+          }}
+          treasures={[]}
+          researchQueue={queue}
+          latestCompletedFind={null}
+          backgroundError={null}
+          isActive={true}
+          onClearBackgroundError={() => {}}
+          onViewLeaderboard={viewListSpy}
+          onOpenInvite={() => {}}
+        />
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const shell = container.querySelector('.camera-fullscreen-shell') as HTMLElement;
+    expect(shell.hidden).toBe(true);
+    expect(container.querySelector('.hunt-padded-sheet h1')?.textContent).toBe(
+      'You Are Outside the 150-Meter House Boundary'
+    );
+    expect(container.textContent).toContain('340 meters');
+    expect(scoutMock).not.toHaveBeenCalled();
+
+    const outsideListBtn = container.querySelector('#btn-outside-view-list') as HTMLButtonElement;
+    expect(outsideListBtn).toBeTruthy();
+    await act(async () => {
+      outsideListBtn.click();
+    });
+    expect(viewListSpy).toHaveBeenCalledTimes(1);
+
+    // Sub-case B: GPS permission denied
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+
+    getCoordsMock.mockRejectedValue(
+      Object.assign(new Error('denied'), { code: 'geo/permission-denied' })
+    );
+
+    await act(async () => {
+      root.render(
+        <CameraHuntView
+          user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
+          house={{
+            houseId: 'h1',
+            nickname: 'Starter House',
+            role: 'creator',
+            joinedAtIso: '2026-12-25T00:00:00Z',
+          }}
+          treasures={[]}
+          researchQueue={queue}
+          latestCompletedFind={null}
+          backgroundError={null}
+          isActive={true}
+          onClearBackgroundError={() => {}}
+          onViewLeaderboard={viewListSpy}
+          onOpenInvite={() => {}}
+        />
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector('[role="alert"].status-error')?.textContent).toContain(
+      'We need your phone location'
+    );
+    expect(container.querySelector('.camera-guidance-heading')?.textContent).toBe(
+      'Location Access Needed'
+    );
+  });
+
+  it('surfaces background research errors, clears them on next tap, and downgrades live tag when a saved item is deleted from treasures', async () => {
+    const { useState } = await import('react');
+    let deleteSavedItemFromFirestoreOnly: (id: string) => void = () => {};
+
+    function ShelfHarness() {
+      const [latestFind, setLatestFind] = useState<{
+        id: string;
+        title: string;
+        coolnessScore: number;
+        merged: boolean;
+      } | null>(null);
+      const [bgError, setBgError] = useState<string | null>(null);
+      const [savedTreasures, setSavedTreasures] = useState<
+        Array<{
+          id: string;
+          title: string;
+          eraGuess: string;
+          visualSummary: string;
+          authenticityStatus: 'Likely Authentic Original';
+          coolnessScore: number;
+          houseRank: number;
+          heroPhotoUrl: string;
+          heroPhotoSharpness: number;
+          additionalPhotos: [];
+          historicalStory: string;
+          discoveredByUid: string;
+          discoveredByName: string;
+          discoveredAtIso: string;
+          contributors: [];
+          groundingSources: [];
+        }>
+      >([]);
+
+      deleteSavedItemFromFirestoreOnly = (id: string) => {
+        setSavedTreasures((prev) => prev.filter((t) => t.id !== id));
+      };
+
+      const [queue] = useState(
+        () =>
+          new BackgroundResearchQueue({
+            closerWaitMs: 0,
+            getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
+            researchFn: async ({ workingTitle }) => {
+              await new Promise((r) => setTimeout(r, 400));
+              if (workingTitle === 'Cracked Pocket Watch') {
+                throw new Error("Your family has reached today's limit of 150 history lookups");
+              }
+              return {
+                title: 'Silver Spoon',
+                eraGuess: '1890s',
+                visualSummary: 'Sterling silver monogrammed spoon',
+                authenticityStatus: 'Likely Authentic Original',
+                ageAndAuthenticityScore: 34,
+                conversationSparkScore: 26,
+                historicalStoryScore: 20,
+                coolnessScore: 80,
+                historicalStory: 'Late Victorian sterling spoon.',
+                groundingSources: [],
+              };
+            },
+            saveFn: async () => ({
+              treasureId: 'tr_spoon',
+              title: 'Silver Spoon',
+              coolnessScore: 80,
+              merged: false,
+              skippedDeleted: false,
+              uploadedUrlByDataUrl: {},
+            }),
+            onTreasureSaved: ({ completedFind }) => {
+              setLatestFind(completedFind);
+              setSavedTreasures([
+                {
+                  id: completedFind.id,
+                  title: completedFind.title,
+                  eraGuess: '1890s',
+                  visualSummary: 'Sterling silver monogrammed spoon',
+                  authenticityStatus: 'Likely Authentic Original',
+                  coolnessScore: completedFind.coolnessScore,
+                  houseRank: 1,
+                  heroPhotoUrl: 'spoon.jpg',
+                  heroPhotoSharpness: 68,
+                  additionalPhotos: [],
+                  historicalStory: 'Late Victorian sterling spoon.',
+                  discoveredByUid: 'u1',
+                  discoveredByName: 'Ben',
+                  discoveredAtIso: '2026-12-25T18:40:00Z',
+                  contributors: [],
+                  groundingSources: [],
+                },
+              ]);
+            },
+            onJobError: ({ workingTitle, error }) => {
+              const detail = error instanceof Error ? error.message : String(error);
+              setBgError(`Could not finish researching ${workingTitle}: ${detail}`);
+            },
+          })
+      );
+
+      return (
+        <CameraHuntView
+          user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
+          house={{
+            houseId: 'h1',
+            nickname: 'Starter House',
+            role: 'creator',
+            joinedAtIso: '2026-12-25T00:00:00Z',
+          }}
+          treasures={savedTreasures}
+          researchQueue={queue}
+          latestCompletedFind={latestFind}
+          backgroundError={bgError}
+          isActive={true}
+          onClearBackgroundError={() => setBgError(null)}
+          onViewLeaderboard={() => {}}
+          onOpenInvite={() => {}}
+        />
+      );
+    }
+
+    scoutMock.mockResolvedValue({
+      items: [
+        {
+          id: 'watch_1',
+          label: 'Cracked Pocket Watch',
+          plainInstruction: 'Move closer or touch label',
+          interestReason: 'Pocket watch',
+          box2d: [220, 120, 560, 400],
+        },
+        {
+          id: 'spoon_1',
+          label: 'Silver Spoon',
+          plainInstruction: 'Move closer or touch label',
+          interestReason: 'Sterling spoon',
+          box2d: [220, 560, 560, 840],
+        },
+      ],
+      roomSummary: 'Shelf with watch and spoon',
+      modelUsed: 'gemini-helium',
+    });
+
+    await act(async () => {
+      root.render(<ShelfHarness />);
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_600);
+    });
+
+    const watchHitbox = container.querySelector(
+      '.world-tag-hitbox[aria-label="Cracked Pocket Watch"]'
+    ) as HTMLButtonElement;
+    expect(watchHitbox).toBeTruthy();
+
+    await act(async () => {
+      watchHitbox.click();
+      await vi.advanceTimersByTimeAsync(500);
+    });
+
+    const errorAlert = container.querySelector('[role="alert"].status-error');
+    expect(errorAlert?.textContent).toContain('Cracked Pocket Watch');
+    expect(errorAlert?.textContent).toContain('limit of 150');
+    expect(container.querySelector('.camera-viewport')).toBeTruthy();
+    expect((container.querySelector('.camera-fullscreen-shell') as HTMLElement).hidden).toBe(false);
+
+    // Tap Silver Spoon -> clears background error immediately
+    const spoonHitbox = container.querySelector(
+      '.world-tag-hitbox[aria-label="Silver Spoon"]'
+    ) as HTMLButtonElement;
+    expect(spoonHitbox).toBeTruthy();
+
+    await act(async () => {
+      spoonHitbox.click();
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(container.querySelector('[role="alert"].status-error')).toBeNull();
+
+    // Spoon research finishes -> floating tag becomes world-tag-completed with '#1 Silver Spoon'
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+
+    const findSpoonPill = () =>
+      Array.from(container.querySelectorAll('.world-tag-pill')).find((el) =>
+        el.textContent?.includes('Silver Spoon')
+      ) as HTMLButtonElement | undefined;
+
+    const completedSpoonPill = findSpoonPill();
+    expect(completedSpoonPill).toBeTruthy();
+    expect(completedSpoonPill!.classList.contains('world-tag-completed')).toBe(true);
+    expect(completedSpoonPill!.textContent).toContain('#1 Silver Spoon');
+
+    // Simulate deleting tr_spoon from Firestore while latestFind still holds { id: 'tr_spoon', ... }
+    await act(async () => {
+      deleteSavedItemFromFirestoreOnly('tr_spoon');
+    });
+
+    const downgradedSpoonPill = findSpoonPill();
+    expect(downgradedSpoonPill).toBeTruthy();
+    expect(downgradedSpoonPill!.classList.contains('world-tag-completed')).toBe(false);
+    expect(downgradedSpoonPill!.classList.contains('world-tag-unexplored')).toBe(true);
+    expect(downgradedSpoonPill!.querySelector('.world-tag-sublabel')?.textContent).toBe(
+      'Move closer or touch'
+    );
+    expect(downgradedSpoonPill!.textContent).not.toContain('In History List');
   });
 });

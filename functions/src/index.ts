@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { initializeApp } from 'firebase-admin/app';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { getDownloadURL, getStorage } from 'firebase-admin/storage';
@@ -1150,10 +1151,55 @@ export const mergeFamilyHouses = onCall(
     }
 
     const bucket = getDefaultBucket();
+    const allowEmulator = process.env.FUNCTIONS_EMULATOR === 'true';
+    const expectedBucket = allowEmulator ? undefined : bucket.name;
     const oldPathsToDelete: string[] = [];
 
+    const resolveCopiedDownloadUrl = async (
+      destFile: ReturnType<typeof bucket.file>
+    ): Promise<string> => {
+      try {
+        return await getDownloadURL(destFile);
+      } catch (err) {
+        if (allowEmulator) {
+          // firebase-admin v14 getDownloadURL() hits /v0/b/.../o/... without an emulator owner
+          // header when STORAGE_EMULATOR_HOST is set, triggering Storage rules 403. Read or mint
+          // the download token via GCS metadata API in the emulator only.
+          const [meta] = await destFile.getMetadata();
+          const rawTokens = meta.metadata?.firebaseStorageDownloadTokens;
+          let token =
+            typeof rawTokens === 'string' && rawTokens.trim().length > 0
+              ? rawTokens.split(',')[0].trim()
+              : '';
+          if (!token) {
+            token = crypto.randomUUID();
+            await destFile.setMetadata({
+              metadata: {
+                ...(meta.metadata ?? {}),
+                firebaseStorageDownloadTokens: token,
+              },
+            });
+          }
+          const emulatorHost =
+            process.env.STORAGE_EMULATOR_HOST ||
+            (process.env.FIREBASE_STORAGE_EMULATOR_HOST
+              ? `http://${process.env.FIREBASE_STORAGE_EMULATOR_HOST}`
+              : '');
+          if (!emulatorHost) throw err;
+          return `${emulatorHost}/v0/b/${destFile.bucket.name}/o/${encodeURIComponent(destFile.name)}?alt=media&token=${encodeURIComponent(token)}`;
+        }
+        await destFile.setMetadata({
+          metadata: { firebaseStorageDownloadTokens: crypto.randomUUID() },
+        });
+        return await getDownloadURL(destFile);
+      }
+    };
+
     const relocatePhotoUrl = async (url: string): Promise<string> => {
-      const srcPath = extractHouseTreasureStoragePath(url, sourceHouseId);
+      const srcPath = extractHouseTreasureStoragePath(url, sourceHouseId, {
+        expectedBucket,
+        allowEmulator,
+      });
       if (!srcPath) return url;
       const destPath = srcPath.replace(
         `houses/${sourceHouseId}/`,
@@ -1162,10 +1208,12 @@ export const mergeFamilyHouses = onCall(
       const srcFile = bucket.file(srcPath);
       const destFile = bucket.file(destPath);
       await srcFile.copy(destFile);
-      oldPathsToDelete.push(srcPath);
       try {
-        return await getDownloadURL(destFile);
+        const relocatedUrl = await resolveCopiedDownloadUrl(destFile);
+        oldPathsToDelete.push(srcPath);
+        return relocatedUrl;
       } catch (err) {
+        await destFile.delete({ ignoreNotFound: true }).catch(() => {});
         logger.warn('MERGE_GET_DOWNLOAD_URL_FAILED', {
           sourceHouseId,
           targetHouseId,

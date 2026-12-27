@@ -35,6 +35,9 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     globals: true,
-    exclude: [...configDefaults.exclude, 'tests/emulators/**'],
+    exclude:
+      process.env.VITEST_EMULATORS === '1'
+        ? [...configDefaults.exclude]
+        : [...configDefaults.exclude, 'tests/emulators/**'],
   },
 });

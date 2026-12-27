@@ -136,6 +136,8 @@ export function useTreasureScanner({
   const trackedCandidatesByIdRef = useRef<Map<string, ScoutCandidate>>(new Map());
   const activeFocusRef = useRef<ActiveFocusSession | null>(null);
   const lastAnnouncedFindIdRef = useRef<string | null>(null);
+  const seenSavedIdsRef = useRef<Set<string>>(new Set());
+  const deletedSavedIdsRef = useRef<Set<string>>(new Set());
 
   const lastAccelMagRef = useRef<number | null>(null);
   const latestAccelDeltaRef = useRef<number>(0);
@@ -284,6 +286,7 @@ export function useTreasureScanner({
         const mappedSavedId = queueRef.current.getSavedTreasureId(lookupId);
         if (
           recentDone &&
+          !deletedSavedIdsRef.current.has(recentDone.id) &&
           lookupId &&
           (lookupId === recentDone.id || mappedSavedId === recentDone.id)
         ) {
@@ -372,18 +375,68 @@ export function useTreasureScanner({
     [resolveSavedTreasureForId]
   );
 
-  // Live-bloom any visible floating tags when background research finishes saving a treasure.
+  // Live-bloom any visible floating tags when background research finishes saving a treasure,
+  // and cleanly downgrade tags if a saved treasure was deleted from the house list.
   useEffect(() => {
+    const currentSavedIds = new Set(treasures.map((t) => t.id));
+    for (const id of currentSavedIds) {
+      deletedSavedIdsRef.current.delete(id);
+    }
+
+    const deletedAliases = new Set<string>();
+    for (const prevId of seenSavedIdsRef.current) {
+      if (!currentSavedIds.has(prevId)) {
+        deletedSavedIdsRef.current.add(prevId);
+        deletedAliases.add(prevId);
+
+        const focus = activeFocusRef.current;
+        const focusJobId = focus?.jobId ?? null;
+        const focusSavedId =
+          focus?.matchedSavedId ??
+          (focusJobId ? queueRef.current.getSavedTreasureId(focusJobId) : null);
+        if (focus && (focus.matchedSavedId === prevId || focusSavedId === prevId)) {
+          if (focusJobId) {
+            deletedAliases.add(focusJobId);
+          }
+          releaseActiveFocus();
+        }
+
+        for (const tag of floatingTagsRef.current) {
+          const cid = tag.candidate?.matchedExistingTreasureId;
+          if (cid && queueRef.current.getSavedTreasureId(cid) === prevId) {
+            deletedAliases.add(cid);
+          }
+        }
+
+        queueRef.current.forgetTreasure(prevId);
+      }
+    }
+    seenSavedIdsRef.current = currentSavedIds;
+
     if (floatingTagsRef.current.length === 0) return;
     let changed = false;
     const nextTags = floatingTagsRef.current.map((tag) => {
       if (!tag.candidate) return tag;
+      const candMatchedId = tag.candidate.matchedExistingTreasureId;
+      const mappedCandId = candMatchedId
+        ? queueRef.current.getSavedTreasureId(candMatchedId)
+        : null;
+      const wasDeleted = Boolean(
+        candMatchedId &&
+          (deletedSavedIdsRef.current.has(candMatchedId) ||
+            deletedAliases.has(candMatchedId) ||
+            (mappedCandId && deletedSavedIdsRef.current.has(mappedCandId)))
+      );
+      const effectiveCandidate = wasDeleted
+        ? { ...tag.candidate, matchedExistingTreasureId: undefined }
+        : tag.candidate;
       const { tag: refreshed } = describeCandidateWorldTag(
-        tag.candidate,
+        effectiveCandidate,
         tag.box2d,
         activeFocusRef.current
       );
       if (
+        wasDeleted ||
         refreshed.status !== tag.status ||
         refreshed.sublabel !== tag.sublabel ||
         refreshed.label !== tag.label ||
@@ -398,7 +451,7 @@ export function useTreasureScanner({
     if (changed) {
       setFloatingTags(nextTags);
     }
-  }, [describeCandidateWorldTag, latestCompletedFind, treasures]);
+  }, [describeCandidateWorldTag, latestCompletedFind, releaseActiveFocus, treasures]);
 
   const handlePageHiddenReset = useCallback(() => {
     burstBufferRef.current.clear();
