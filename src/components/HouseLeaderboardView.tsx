@@ -15,6 +15,9 @@ interface HouseLeaderboardViewProps {
   onLookAround: () => void;
   onOpenUpload?: () => void;
   onOpenInvite: () => void;
+  selectedTreasureId?: string | null;
+  onSelectTreasure?: (treasureId: string) => void;
+  onCloseTreasure?: () => void;
 }
 
 export function HouseLeaderboardView({
@@ -28,23 +31,46 @@ export function HouseLeaderboardView({
   onLookAround,
   onOpenUpload,
   onOpenInvite,
+  selectedTreasureId,
+  onSelectTreasure,
+  onCloseTreasure,
 }: HouseLeaderboardViewProps) {
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const selectedTreasure = treasures.find((t) => t.id === selectedId) ?? null;
+  const [uncontrolledSelectedId, setUncontrolledSelectedId] = useState<string | null>(null);
+  const isControlled = selectedTreasureId !== undefined;
+  const activeSelectedId = isControlled ? selectedTreasureId : uncontrolledSelectedId;
+  const selectedTreasure = treasures.find((t) => t.id === activeSelectedId) ?? null;
+
+  function selectTreasure(treasureId: string) {
+    if (onSelectTreasure) {
+      onSelectTreasure(treasureId);
+    }
+    if (!isControlled) {
+      setUncontrolledSelectedId(treasureId);
+    }
+  }
+
+  function closeTreasure() {
+    if (onCloseTreasure) {
+      onCloseTreasure();
+    }
+    if (!isControlled) {
+      setUncontrolledSelectedId(null);
+    }
+  }
 
   if (selectedTreasure) {
     return (
       <TreasureStoryCard
         treasure={selectedTreasure}
         primaryBottomActionLabel="History List"
-        onPrimaryBottomAction={() => setSelectedId(null)}
+        onPrimaryBottomAction={closeTreasure}
         secondaryBottomActionLabel="Look Around"
         onSecondaryBottomAction={onLookAround}
         onRemoveTreasure={
           onRemoveTreasure
             ? async () => {
                 await onRemoveTreasure(selectedTreasure.id);
-                setSelectedId(null);
+                closeTreasure();
               }
             : undefined
         }
@@ -76,7 +102,9 @@ export function HouseLeaderboardView({
                       className={`btn ${isCurrent ? 'btn-primary' : 'btn-secondary'} house-switcher-btn`}
                       onClick={() => {
                         if (!isCurrent) {
-                          setSelectedId(null);
+                          if (!isControlled) {
+                            setUncontrolledSelectedId(null);
+                          }
                           onSelectHouse(h);
                         }
                       }}
@@ -115,7 +143,7 @@ export function HouseLeaderboardView({
                     type="button"
                     id={`leaderboard-item-${rank}`}
                     className="leaderboard-item-btn"
-                    onClick={() => setSelectedId(item.id)}
+                    onClick={() => selectTreasure(item.id)}
                   >
                     {item.heroPhotoUrl && (
                       <img
