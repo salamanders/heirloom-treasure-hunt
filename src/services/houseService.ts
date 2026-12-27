@@ -169,27 +169,100 @@ export function extractJoinedAtIso(rawJoinedAt: unknown): string {
   return '';
 }
 
-export async function getUserHouse(user: UserProfile): Promise<HouseMembership | null> {
+export async function getUserHouses(user: UserProfile): Promise<HouseMembership[]> {
   const services = getLiveFirebaseServices();
   if (!services) {
-    return null;
+    return [];
   }
   const q = query(
     collection(services.db, 'users', user.uid, 'houseMemberships'),
-    limit(1)
+    limit(20)
   );
   const snap = await getDocs(q);
-  if (snap.empty) {
-    return null;
+  const items: HouseMembership[] = snap.docs.map((d) => {
+    const data = d.data();
+    return {
+      houseId: String(data.houseId ?? d.id),
+      nickname: String(data.nickname ?? 'Family House'),
+      role: data.role === 'creator' ? 'creator' : 'member',
+      joinedAtIso: extractJoinedAtIso(data.joinedAt),
+    };
+  });
+  return items.sort((a, b) => {
+    const byDate = b.joinedAtIso.localeCompare(a.joinedAtIso);
+    return byDate !== 0 ? byDate : a.nickname.localeCompare(b.nickname);
+  });
+}
+
+export async function getUserHouse(user: UserProfile): Promise<HouseMembership | null> {
+  const list = await getUserHouses(user);
+  return list[0] ?? null;
+}
+
+/**
+ * Picks whichever joined family house the user is physically standing inside (within 150m).
+ * If the user belongs to multiple houses and is away from all of them, signals `allOutside: true`
+ * so the app can open straight to History List for easy reading and switching.
+ */
+export async function resolveStartingHouse(
+  houses: HouseMembership[],
+  deps?: {
+    getCoords?: () => Promise<Coordinates>;
+    checkProximity?: (
+      house: { houseId: string },
+      coords: Coordinates
+    ) => Promise<{ allowed: boolean; distanceMeters: number; maxRadiusMeters?: number }>;
   }
-  const d = snap.docs[0];
-  const data = d.data();
-  return {
-    houseId: String(data.houseId ?? d.id),
-    nickname: String(data.nickname ?? 'Family House'),
-    role: data.role === 'creator' ? 'creator' : 'member',
-    joinedAtIso: extractJoinedAtIso(data.joinedAt),
-  };
+): Promise<{
+  house: HouseMembership;
+  matchedByGps: boolean;
+  allOutside: boolean;
+} | null> {
+  if (houses.length === 0) return null;
+  if (houses.length === 1) {
+    return { house: houses[0], matchedByGps: false, allOutside: false };
+  }
+  const getCoords = deps?.getCoords ?? requestBrowserCoordinates;
+  const checkProx = deps?.checkProximity ?? checkScanProximity;
+  try {
+    const coords = await getCoords();
+    const checks = await Promise.allSettled(
+      houses.map(async (house) => ({
+        house,
+        result: await checkProx({ houseId: house.houseId }, coords),
+      }))
+    );
+    const fulfilled = checks
+      .filter(
+        (
+          c
+        ): c is PromiseFulfilledResult<{
+          house: HouseMembership;
+          result: { allowed: boolean; distanceMeters: number; maxRadiusMeters?: number };
+        }> => c.status === 'fulfilled'
+      )
+      .map((c) => c.value);
+    const allowedMatches = fulfilled
+      .filter((entry) => entry.result.allowed)
+      .sort((a, b) => a.result.distanceMeters - b.result.distanceMeters);
+    if (allowedMatches.length > 0) {
+      return {
+        house: allowedMatches[0].house,
+        matchedByGps: true,
+        allOutside: false,
+      };
+    }
+    const allConfirmedOutside =
+      fulfilled.length === houses.length &&
+      fulfilled.every((entry) => !entry.result.allowed);
+    return {
+      house: houses[0],
+      matchedByGps: false,
+      allOutside: allConfirmedOutside,
+    };
+  } catch {
+    return { house: houses[0], matchedByGps: false, allOutside: false };
+  }
 }
 
 export async function createFamilyHouse(
@@ -315,7 +388,7 @@ export async function mergeTwoFamilyHouses(params: {
 }
 
 /**
- * Reserves one daily history-lookup slot for the family house (150 lookups per day).
+ * Reserves one daily history-lookup slot for the family house (30 lookups per day).
  * Photo-only saves do not call this.
  */
 export async function reserveHouseResearchQuota(houseId: string): Promise<void> {

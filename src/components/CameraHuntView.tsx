@@ -24,6 +24,7 @@ interface CameraHuntViewProps {
   onClearBackgroundError: () => void;
   onViewLeaderboard: () => void;
   onOpenInvite: () => void;
+  onSwitchOrAddHouse?: () => void;
 }
 
 interface PositionedWorldTag {
@@ -82,6 +83,7 @@ export function CameraHuntView({
   onClearBackgroundError,
   onViewLeaderboard,
   onOpenInvite,
+  onSwitchOrAddHouse,
 }: CameraHuntViewProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -297,6 +299,16 @@ export function CameraHuntView({
                     variant: 'primary',
                     onClick: onViewLeaderboard,
                   },
+                  ...(onSwitchOrAddHouse
+                    ? [
+                        {
+                          id: 'btn-outside-switch-house',
+                          label: 'Join or Start Another House',
+                          variant: 'secondary' as const,
+                          onClick: onSwitchOrAddHouse,
+                        },
+                      ]
+                    : []),
                 ]}
               />
             </>

@@ -10,6 +10,7 @@ import {
   DEFAULT_MAX_HOUSE_RADIUS_METERS,
   HOUSE_JOIN_FAIL_MAX_ATTEMPTS,
   HOUSE_JOIN_FAIL_WINDOW_MS,
+  MAX_HOUSES_PER_USER,
   buildHouseCodeSecretFields,
   computeCodeLookupKey,
   decryptHouseCode,
@@ -320,7 +321,7 @@ async function commitBatchOpsInChunks(
 /**
  * Create a new opaque family house vault anchored to the creator's live GPS.
  * Never stores or indexes street addresses so neighbors cannot search for or peek at houses.
- * Enforces single-house membership per Google account.
+ * Allows multiple family houses per Google account (up to MAX_HOUSES_PER_USER).
  */
 export const createHouse = onCall(
   { enforceAppCheck: true, secrets: [HOUSE_CODE_PEPPER], region: 'us-central1' },
@@ -333,12 +334,12 @@ export const createHouse = onCall(
       .collection('users')
       .doc(user.uid)
       .collection('houseMemberships')
-      .limit(1)
+      .limit(MAX_HOUSES_PER_USER)
       .get();
-    if (!existingMembership.empty) {
+    if (existingMembership.size >= MAX_HOUSES_PER_USER) {
       throw new HttpsError(
-        'already-exists',
-        'Your account is already connected to a family house.'
+        'resource-exhausted',
+        `Your account has reached the limit of ${MAX_HOUSES_PER_USER} family houses.`
       );
     }
 
@@ -409,7 +410,7 @@ export const createHouse = onCall(
 /**
  * Join a family house vault using a 6-digit code AND live GPS within 150 meters.
  * Enforces a strict 5-attempts-per-15-minutes rate limit per Google account
- * and single-house membership per Google account.
+ * and allows multiple family houses per Google account (up to MAX_HOUSES_PER_USER).
  */
 export const joinHouse = onCall(
   { enforceAppCheck: true, secrets: [HOUSE_CODE_PEPPER], region: 'us-central1' },
@@ -426,24 +427,28 @@ export const joinHouse = onCall(
       );
     }
 
-    // Check existing membership BEFORE any global code lookup so already-connected
-    // accounts cannot probe whether another house's code exists or bypass the rate limit.
-    const existingMembership = await db
+    // Idempotently return if the caller is re-entering a code for a house they already belong to
+    // while physically at that house (without consuming a rate-limit slot).
+    const existingMemberships = await db
       .collection('users')
       .doc(user.uid)
       .collection('houseMemberships')
-      .limit(1)
+      .limit(MAX_HOUSES_PER_USER)
       .get();
-    if (!existingMembership.empty) {
-      const existingHouseId = existingMembership.docs[0].id;
-      const existingSecretSnap = await db.collection('houseSecrets').doc(existingHouseId).get();
-      if (existingSecretSnap.exists) {
+    if (!existingMemberships.empty) {
+      const secretRefs = existingMemberships.docs.map((d) =>
+        db.collection('houseSecrets').doc(d.id)
+      );
+      const secretSnaps = await db.getAll(...secretRefs);
+      for (const existingSecretSnap of secretSnaps) {
+        if (!existingSecretSnap.exists) continue;
         const existingSecret = existingSecretSnap.data()!;
         const codeMatches = verifyHouseCode(
           code,
           String(existingSecret.codeSalt),
           String(existingSecret.codeHash)
         );
+        if (!codeMatches) continue;
         const existingDistance = haversineDistanceMeters(
           Number(existingSecret.anchorLat),
           Number(existingSecret.anchorLng),
@@ -454,7 +459,8 @@ export const joinHouse = onCall(
           accuracyMeters,
           resolveMaxHouseRadiusMeters(existingSecret.maxRadiusMeters)
         );
-        if (codeMatches && existingDistance <= existingEffectiveRadius) {
+        if (existingDistance <= existingEffectiveRadius) {
+          const existingHouseId = existingSecretSnap.id;
           const existingHouseSnap = await db.collection('houses').doc(existingHouseId).get();
           return {
             houseId: existingHouseId,
@@ -463,10 +469,12 @@ export const joinHouse = onCall(
           };
         }
       }
-      throw new HttpsError(
-        'already-exists',
-        'Your account is already connected to a family house.'
-      );
+      if (existingMemberships.size >= MAX_HOUSES_PER_USER) {
+        throw new HttpsError(
+          'resource-exhausted',
+          `Your account has reached the limit of ${MAX_HOUSES_PER_USER} family houses.`
+        );
+      }
     }
 
     const { rateRef } = await consumeActionRateLimit(
@@ -1387,7 +1395,7 @@ export const reportClientDiagnostic = onCall(
 
 /**
  * Reserves one daily Stage 3 history-lookup slot for a family house.
- * Enforces DAILY_HOUSE_RESEARCH_LIMIT (150 lookups/house/UTC day) atomically.
+ * Enforces DAILY_HOUSE_RESEARCH_LIMIT (30 lookups/house/UTC day) atomically.
  */
 export const reserveResearchQuota = onCall(
   { enforceAppCheck: true, region: 'us-central1' },

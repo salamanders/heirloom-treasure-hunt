@@ -8,11 +8,12 @@ import type {
 } from './types/treasure';
 import {
   createFamilyHouse,
-  getUserHouse,
+  getUserHouses,
   joinFamilyHouse,
   removeHouseTreasure,
   requestBrowserCoordinates,
   reserveHouseResearchQuota,
+  resolveStartingHouse,
   signInWithGoogle,
   subscribeToAuth,
   subscribeToHouseTreasures,
@@ -38,7 +39,9 @@ export function App() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [screen, setScreen] = useState<AppScreen>('welcome');
+  const [houses, setHouses] = useState<HouseMembership[]>([]);
   const [activeHouse, setActiveHouse] = useState<HouseMembership | null>(null);
+  const [returnScreenAfterGate, setReturnScreenAfterGate] = useState<'hunt' | 'leaderboard'>('leaderboard');
   const [checkingHouse, setCheckingHouse] = useState(false);
   const [treasures, setTreasures] = useState<TreasureRecord[]>([]);
   const [latestCompletedFind, setLatestCompletedFind] = useState<CompletedFindSummary | null>(null);
@@ -63,11 +66,22 @@ export function App() {
     });
   }
 
+  function selectHouse(next: HouseMembership, nextScreen?: AppScreen) {
+    setActiveHouse(next);
+    setLatestCompletedFind(null);
+    setBackgroundError(null);
+    setErrorMessage(null);
+    if (nextScreen) {
+      setScreen(nextScreen);
+    }
+  }
+
   useEffect(() => {
     document.title = SCREEN_TITLES[screen];
   }, [screen]);
 
-  // Listen to live Firebase Auth and load the user's single family house.
+  // Listen to live Firebase Auth and load the user's joined family houses,
+  // auto-opening whichever house they are physically standing in via GPS.
   useEffect(() => {
     let active = true;
 
@@ -76,6 +90,7 @@ export function App() {
       if (!fbUser) {
         setAuthReady(true);
         setUser(null);
+        setHouses([]);
         setActiveHouse(null);
         setCheckingHouse(false);
         setScreen('welcome');
@@ -86,23 +101,27 @@ export function App() {
       setBusy(false);
       setUser(fbUser);
       setCheckingHouse(true);
-      getUserHouse(fbUser)
-        .then((house) => {
+      getUserHouses(fbUser)
+        .then(async (loadedHouses) => {
           if (!active) return;
-          if (house) {
-            setActiveHouse(house);
-            setScreen('hunt');
+          setHouses(loadedHouses);
+          const resolved = await resolveStartingHouse(loadedHouses);
+          if (!active) return;
+          if (resolved) {
+            setActiveHouse(resolved.house);
+            setScreen(resolved.allOutside ? 'leaderboard' : 'hunt');
           } else {
             setActiveHouse(null);
             setScreen('house-gate');
           }
         })
         .catch((err) => {
-          logClientError('getUserHouse', err);
+          logClientError('getUserHouses', err);
           if (!active) return;
           setErrorMessage(
             toPlainEnglishError(err, 'Could not load your family house right now.')
           );
+          setHouses([]);
           setActiveHouse(null);
           setScreen('house-gate');
         })
@@ -146,8 +165,8 @@ export function App() {
     try {
       const coords = await requestBrowserCoordinates();
       const joined = await joinFamilyHouse(sixDigitCode, coords);
-      setActiveHouse(joined);
-      setScreen('hunt');
+      setHouses((prev) => [joined, ...prev.filter((h) => h.houseId !== joined.houseId)]);
+      selectHouse(joined, 'hunt');
     } catch (err) {
       logClientError('join_house', err);
       setErrorMessage(
@@ -168,9 +187,9 @@ export function App() {
     try {
       const coords = await requestBrowserCoordinates();
       const created = await createFamilyHouse(nickname, coords);
-      setActiveHouse(created);
+      setHouses((prev) => [created, ...prev.filter((h) => h.houseId !== created.houseId)]);
+      selectHouse(created, 'hunt');
       setInviteOpen(true);
-      setScreen('hunt');
     } catch (err) {
       logClientError('create_house', err);
       setErrorMessage(toPlainEnglishError(err, 'Could not create the house right now.'));
@@ -213,6 +232,17 @@ export function App() {
             user={user}
             busy={busy}
             errorMessage={errorMessage}
+            existingHouses={houses}
+            activeHouse={activeHouse}
+            onSelectExistingHouse={(h) => selectHouse(h, returnScreenAfterGate)}
+            onCancel={
+              activeHouse
+                ? () => {
+                    setErrorMessage(null);
+                    setScreen(returnScreenAfterGate);
+                  }
+                : undefined
+            }
             onJoinHouse={(code) => void handleJoinHouse(code)}
             onCreateHouse={(nickname) => void handleCreateHouse(nickname)}
           />
@@ -236,6 +266,11 @@ export function App() {
               onClearBackgroundError={() => setBackgroundError(null)}
               onViewLeaderboard={() => setScreen('leaderboard')}
               onOpenInvite={() => setInviteOpen(true)}
+              onSwitchOrAddHouse={() => {
+                setErrorMessage(null);
+                setReturnScreenAfterGate('hunt');
+                setScreen('house-gate');
+              }}
             />
           </div>
         )}
@@ -244,6 +279,14 @@ export function App() {
           <HouseLeaderboardView
             houseNickname={activeHouse.nickname}
             treasures={treasures}
+            houses={houses}
+            activeHouseId={activeHouse.houseId}
+            onSelectHouse={(h) => selectHouse(h, 'leaderboard')}
+            onAddAnotherHouse={() => {
+              setErrorMessage(null);
+              setReturnScreenAfterGate('leaderboard');
+              setScreen('house-gate');
+            }}
             onRemoveTreasure={async (treasureId) => {
               await removeHouseTreasure({
                 houseId: activeHouse.houseId,
@@ -267,7 +310,15 @@ export function App() {
           open={inviteOpen}
           house={activeHouse}
           onClose={() => setInviteOpen(false)}
-          onHouseUpdated={setActiveHouse}
+          onHouseUpdated={(updated) => {
+            setActiveHouse(updated);
+            setHouses((prev) => [
+              updated,
+              ...prev.filter(
+                (h) => h.houseId !== updated.houseId && h.houseId !== activeHouse?.houseId
+              ),
+            ]);
+          }}
         />
       )}
     </div>

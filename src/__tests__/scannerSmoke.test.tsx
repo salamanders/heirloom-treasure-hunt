@@ -1652,7 +1652,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
             researchFn: async ({ workingTitle }) => {
               await new Promise((r) => setTimeout(r, 400));
               if (workingTitle === 'Cracked Pocket Watch') {
-                throw new Error("Your family has reached today's limit of 150 history lookups");
+                throw new Error("Your family has reached today's limit of 30 history lookups");
               }
               return {
                 title: 'Silver Spoon',
@@ -1767,7 +1767,7 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
 
     const errorAlert = container.querySelector('[role="alert"].status-error');
     expect(errorAlert?.textContent).toContain('Cracked Pocket Watch');
-    expect(errorAlert?.textContent).toContain('limit of 150');
+    expect(errorAlert?.textContent).toContain('limit of 30');
     expect(container.querySelector('.camera-viewport')).toBeTruthy();
     expect((container.querySelector('.camera-fullscreen-shell') as HTMLElement).hidden).toBe(false);
 
@@ -2401,5 +2401,143 @@ describe('CameraHuntView & useTreasureScanner end-to-end smoke tests', () => {
         (s) => s.matchedExistingTreasureId === 'tr_key' && s.photoOnly === true && s.sharpness === 80
       )
     ).toBe(true);
+  });
+
+  it('switches between multiple grandparents houses cleanly from History List, outside-150m screen, and HouseGateScreen', async () => {
+    const { HouseLeaderboardView } = await import('../components/HouseLeaderboardView');
+    const { HouseGateScreen } = await import('../components/HouseGateScreen');
+
+    const houseRose = {
+      houseId: 'h_rose',
+      nickname: "Grandma Rose's House",
+      role: 'creator' as const,
+      joinedAtIso: '2026-12-26T00:00:00Z',
+    };
+    const houseJoe = {
+      houseId: 'h_joe',
+      nickname: "Grandpa Joe's House",
+      role: 'member' as const,
+      joinedAtIso: '2026-12-26T01:00:00Z',
+    };
+
+    // 1. Outside-150m screen exposes "Join or Start Another House"
+    simProximity.useReal = true;
+    getCoordsMock.mockResolvedValue({ lat: 37.82, lng: -122.27 });
+    checkProximityMock.mockResolvedValue({
+      allowed: false,
+      distanceMeters: 420,
+      maxRadiusMeters: 150,
+    });
+    const onSwitchFromBlocked = vi.fn();
+    const queue = new BackgroundResearchQueue({
+      closerWaitMs: 0,
+      getCoordsFn: async () => ({ lat: 37.82, lng: -122.27 }),
+      researchFn: async () => {
+        throw new Error('should not research');
+      },
+      saveFn: async () => {
+        throw new Error('should not save');
+      },
+    });
+
+    await act(async () => {
+      root.render(
+        <CameraHuntView
+          user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
+          house={houseRose}
+          treasures={[]}
+          researchQueue={queue}
+          latestCompletedFind={null}
+          backgroundError={null}
+          isActive={true}
+          onClearBackgroundError={() => {}}
+          onViewLeaderboard={() => {}}
+          onOpenInvite={() => {}}
+          onSwitchOrAddHouse={onSwitchFromBlocked}
+        />
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const switchFromBlockedBtn = container.querySelector(
+      '#btn-outside-switch-house'
+    ) as HTMLButtonElement | null;
+    expect(switchFromBlockedBtn).toBeTruthy();
+    expect(switchFromBlockedBtn!.textContent).toBe('Join or Start Another House');
+    await act(async () => {
+      switchFromBlockedBtn!.click();
+    });
+    expect(onSwitchFromBlocked).toHaveBeenCalledTimes(1);
+
+    // 2. History List renders accessible Family houses nav and switches in 1 tap
+    const onSelectHouse = vi.fn();
+    const onAddAnotherHouse = vi.fn();
+    await act(async () => {
+      root.render(
+        <HouseLeaderboardView
+          houseNickname={houseRose.nickname}
+          treasures={[]}
+          houses={[houseRose, houseJoe]}
+          activeHouseId={houseRose.houseId}
+          onSelectHouse={onSelectHouse}
+          onAddAnotherHouse={onAddAnotherHouse}
+          onLookAround={() => {}}
+          onOpenInvite={() => {}}
+        />
+      );
+    });
+
+    const housesNav = container.querySelector('nav[aria-label="Family houses"]');
+    expect(housesNav).toBeTruthy();
+    const currentBtn = container.querySelector('#switch-house-h_rose') as HTMLButtonElement;
+    expect(currentBtn.getAttribute('aria-current')).toBe('true');
+    expect(currentBtn.textContent).toBe("Grandma Rose's House (Current)");
+
+    const switchJoeBtn = container.querySelector('#switch-house-h_joe') as HTMLButtonElement;
+    expect(switchJoeBtn.textContent).toBe("Switch to Grandpa Joe's House");
+    await act(async () => {
+      switchJoeBtn.click();
+    });
+    expect(onSelectHouse).toHaveBeenCalledWith(houseJoe);
+
+    const addAnotherBtn = container.querySelector('#btn-add-another-house') as HTMLButtonElement;
+    await act(async () => {
+      addAnotherBtn.click();
+    });
+    expect(onAddAnotherHouse).toHaveBeenCalledTimes(1);
+
+    // 3. HouseGateScreen allows 1-tap return to active house and opening any existing house
+    const onCancel = vi.fn();
+    const onSelectExisting = vi.fn();
+    await act(async () => {
+      root.render(
+        <HouseGateScreen
+          user={{ uid: 'u1', displayName: 'Ben', email: 'ben@example.com' }}
+          busy={false}
+          errorMessage={null}
+          existingHouses={[houseRose, houseJoe]}
+          activeHouse={houseRose}
+          onSelectExistingHouse={onSelectExisting}
+          onCancel={onCancel}
+          onJoinHouse={() => {}}
+          onCreateHouse={() => {}}
+        />
+      );
+    });
+
+    const backBtn = container.querySelector('#btn-cancel-house-gate') as HTMLButtonElement;
+    expect(backBtn.textContent).toBe("Back to Grandma Rose's House");
+    await act(async () => {
+      backBtn.click();
+    });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+
+    const openJoeBtn = container.querySelector('#open-house-h_joe') as HTMLButtonElement;
+    expect(openJoeBtn.textContent).toBe("Open Grandpa Joe's House");
+    await act(async () => {
+      openJoeBtn.click();
+    });
+    expect(onSelectExisting).toHaveBeenCalledWith(houseJoe);
   });
 });

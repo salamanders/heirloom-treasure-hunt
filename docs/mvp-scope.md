@@ -15,7 +15,7 @@ This document records the 25 scope-audit decisions made before connecting a live
 | 7 | "Historical References" links list | **Keep** | Kept grounding source links on the story card when provided by research. |
 | 8 | Extra story card items (photos, contributor notes, merged notice) | **Keep** | Kept additional item photos, `"Also checked by:"` credits, backup photos, and the merged-find notice banner. |
 | 9 | Welcome page privacy section & long copy | **Remove** | Simplified to the title, one short sentence, and the Google Sign-In button. |
-| 10 | Sign Out button, joined-houses list, multi-house support | **Remove** | Each Google account connects to one family house. Removed the sign-out button, joined-houses list, and multi-house switching; Cloud Functions enforce single-house membership. |
+| 10 | Sign Out button, joined-houses list, multi-house support | **Partial (re-enabled multi-house)** | Sign Out remains removed; multi-house support (up to 10 houses per Google account with GPS auto-open and switching from History List) was later re-enabled by explicit user request for multiple sets of grandparents. |
 | 11 | Leaderboard extras (nav count, contributor count line, duplicate hunt buttons) | **Remove** | Removed item count from the nav label, removed `"N family members helped verify"` from list rows, and removed duplicate `"Look Around for More Hidden History"` buttons. |
 | 12 | Setup helper files (`provision-firebase.sh`, `.firebaserc.example`, `README.md`) | **Keep** | Kept and updated `README.md` to match the streamlined MVP. |
 | 13 | "Look Closely at the X" button in single-item guide mode | **Remove** | Replaced with a bounding box and directional pointer arrow pointing directly at the item overlay (no button press needed). |

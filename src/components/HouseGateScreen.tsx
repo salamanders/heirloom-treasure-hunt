@@ -1,10 +1,14 @@
 import { useState, type FormEvent } from 'react';
-import type { UserProfile } from '../types/treasure';
+import type { HouseMembership, UserProfile } from '../types/treasure';
 
 interface HouseGateScreenProps {
   user: UserProfile;
   busy: boolean;
   errorMessage: string | null;
+  existingHouses?: HouseMembership[];
+  activeHouse?: HouseMembership | null;
+  onSelectExistingHouse?: (house: HouseMembership) => void;
+  onCancel?: () => void;
   onJoinHouse: (sixDigitCode: string) => void;
   onCreateHouse: (nickname: string) => void;
 }
@@ -13,6 +17,10 @@ export function HouseGateScreen({
   user,
   busy,
   errorMessage,
+  existingHouses,
+  activeHouse,
+  onSelectExistingHouse,
+  onCancel,
   onJoinHouse,
   onCreateHouse,
 }: HouseGateScreenProps) {
@@ -50,12 +58,45 @@ export function HouseGateScreen({
           Signed in as <strong>{user.displayName}</strong>.
         </p>
 
+        {onCancel && activeHouse && (
+          <button
+            type="button"
+            id="btn-cancel-house-gate"
+            className="btn btn-secondary btn-block"
+            style={{ marginBlockEnd: '0.75rem' }}
+            disabled={busy}
+            onClick={onCancel}
+          >
+            Back to {activeHouse.nickname}
+          </button>
+        )}
+
         {(errorMessage || formHint) && (
           <div role="alert" className="status-banner status-error">
             {errorMessage || formHint}
           </div>
         )}
       </section>
+
+      {existingHouses && existingHouses.length > 1 && onSelectExistingHouse && (
+        <section className="section-divider" aria-labelledby="your-houses-heading">
+          <h2 id="your-houses-heading">Your Family Houses</h2>
+          <div className="stack-sm">
+            {existingHouses.map((h) => (
+              <button
+                key={h.houseId}
+                type="button"
+                id={`open-house-${h.houseId}`}
+                className="btn btn-secondary btn-block"
+                disabled={busy}
+                onClick={() => onSelectExistingHouse(h)}
+              >
+                Open {h.nickname}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       <section className="section-divider">
         <form onSubmit={handleJoinSubmit} aria-labelledby="join-house-heading">

@@ -18,7 +18,7 @@ See [docs/mvp-scope.md](docs/mvp-scope.md) for the full record of what was kept 
   - **Stage 3 (`gemini-4-neon` + Google Search Grounding)**: Researches verifiable historical facts, maker/material details, and authenticity clues across the item's photo cluster, automatically picking `bestHeroPhotoIndex` (the clearest full-item cover portrait) while keeping smooth-porcelain underside stamps in `additionalPhotos`.
   - Model names can be overridden via Firebase Remote Config without redeploying.
 - **Zero-Neighbor-Peeking Vault** (`firestore.rules`, `storage.rules`, `functions/src/index.ts`):
-  - Each Google account connects to one family house.
+  - Each Google account can connect to multiple family houses (auto-opening whichever house you are standing in within 150 meters, and switching from home in History List).
   - Houses use random opaque IDs and **never store or index street addresses**.
   - `houseSecrets/{houseId}` and `rateLimits/{key}` are strictly server-only (`allow read, write: if false`).
   - Joining a house and scanning/saving hidden history require **Google Sign-In + 6-digit code + GPS within 150 meters** (note: browser GPS coordinates are client-reported, so the location check is a proximity guardrail against casual mistakes while the 6-digit house code, App Check, atomic transactional rate limits, per-house failed-join lockouts, and server-side membership are the primary security barriers).

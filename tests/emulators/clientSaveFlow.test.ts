@@ -14,8 +14,10 @@ import {
   createFamilyHouse,
   fetchHouseInviteCode,
   getUserHouse,
+  getUserHouses,
   removeHouseTreasure,
   reserveHouseResearchQuota,
+  resolveStartingHouse,
   subscribeToHouseTreasures,
 } from '../../src/services/houseService';
 import type {
@@ -364,4 +366,36 @@ describe('Real client-to-emulator save & live re-ranking flow', () => {
       [2, 'Tin Toy Train', 74],
     ]);
   }, 45_000);
+
+  it('supports multiple grandparents houses on one account, auto-selects the house you are standing in via GPS, and detects when at home outside all houses', async () => {
+    const OTHER_COORDS = { lat: 37.82, lng: -122.27 };
+    const AWAY_COORDS = { lat: 37.5, lng: -122.0 };
+
+    const grandpaHouse = await createFamilyHouse("Grandpa Joe's House", OTHER_COORDS);
+    const twoHouses = await getUserHouses(user);
+    expect(twoHouses).toHaveLength(2);
+    expect(twoHouses.some((h) => h.houseId === house.houseId)).toBe(true);
+    expect(twoHouses.some((h) => h.houseId === grandpaHouse.houseId)).toBe(true);
+
+    const atFirstHouse = await resolveStartingHouse(twoHouses, {
+      getCoords: async () => HOME_COORDS,
+    });
+    expect(atFirstHouse?.house.houseId).toBe(house.houseId);
+    expect(atFirstHouse?.matchedByGps).toBe(true);
+    expect(atFirstHouse?.allOutside).toBe(false);
+
+    const atGrandpaHouse = await resolveStartingHouse(twoHouses, {
+      getCoords: async () => OTHER_COORDS,
+    });
+    expect(atGrandpaHouse?.house.houseId).toBe(grandpaHouse.houseId);
+    expect(atGrandpaHouse?.house.nickname).toBe("Grandpa Joe's House");
+    expect(atGrandpaHouse?.matchedByGps).toBe(true);
+    expect(atGrandpaHouse?.allOutside).toBe(false);
+
+    const awayFromBoth = await resolveStartingHouse(twoHouses, {
+      getCoords: async () => AWAY_COORDS,
+    });
+    expect(awayFromBoth?.matchedByGps).toBe(false);
+    expect(awayFromBoth?.allOutside).toBe(true);
+  }, 30_000);
 });

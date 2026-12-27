@@ -252,7 +252,7 @@ describe('Hidden History emulator integration tests', () => {
     assert.ok(rateLimitedCount >= 5, `Expected >=5 rate-limited, got ${rateLimitedCount}`);
   });
 
-  test('2. joinHouse returns unified oracle-free errors, blocks member probing, and locks distant brute force', async () => {
+  test('2. joinHouse returns unified oracle-free errors, allows joining a second house at location, and locks distant brute force', async () => {
     const badCode = sixDigitCode === '000001' ? '222222' : '000001';
 
     const wrongCodeErr = await expectCallableError(
@@ -277,38 +277,58 @@ describe('Hidden History emulator integration tests', () => {
     assert.equal(getErrorMessage(farCodeErr), GENERIC_JOIN_DENIED_MSG);
     assert.doesNotMatch(getErrorMessage(farCodeErr), /\b\d{2,4}\s*m\b|meter/i);
 
-    // Already-connected member probing another house gets already-exists without leaking code validity.
+    // Already-connected member gets unified oracle-free errors for wrong/distant codes,
+    // and succeeds in joining a second family house while physically at its location.
     const otherOwner = await createSignedInClient('other-owner');
     const otherHouse = await otherOwner.call('createHouse', {
       nickname: 'Other Family House',
       lat: HOME_LAT,
       lng: HOME_LNG,
     });
-    const probeValidErr = await expectCallableError(
-      member.call('joinHouse', {
-        sixDigitCode: otherHouse.data.sixDigitCode,
-        lat: HOME_LAT,
-        lng: HOME_LNG,
-      }),
-      'functions/already-exists'
-    );
-    const probeInvalidErr = await expectCallableError(
+    const memberWrongCodeErr = await expectCallableError(
       member.call('joinHouse', {
         sixDigitCode: otherHouse.data.sixDigitCode === '999998' ? '888887' : '999998',
         lat: HOME_LAT,
         lng: HOME_LNG,
       }),
-      'functions/already-exists'
+      'functions/permission-denied'
     );
-    assert.equal(getErrorMessage(probeValidErr), getErrorMessage(probeInvalidErr));
+    const memberFarCodeErr = await expectCallableError(
+      member.call('joinHouse', {
+        sixDigitCode: otherHouse.data.sixDigitCode,
+        lat: latOffsetMeters(500),
+        lng: HOME_LNG,
+      }),
+      'functions/permission-denied'
+    );
+    assert.equal(getErrorMessage(memberWrongCodeErr), GENERIC_JOIN_DENIED_MSG);
+    assert.equal(getErrorMessage(memberFarCodeErr), GENERIC_JOIN_DENIED_MSG);
 
-    // 20 distant failures lock the house for joining with the exact same generic permission-denied error.
+    const joinedSecond = await member.call('joinHouse', {
+      sixDigitCode: otherHouse.data.sixDigitCode,
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+    });
+    assert.equal(joinedSecond.data.houseId, otherHouse.data.houseId);
+
+    const firstHouseRead = await getDoc(doc(member.db, 'houses', houseId));
+    const secondHouseRead = await getDoc(doc(member.db, 'houses', otherHouse.data.houseId));
+    assert.equal(firstHouseRead.exists(), true);
+    assert.equal(secondHouseRead.exists(), true);
+
+    // 20 distant failures lock a dedicated house for joining with the exact same generic permission-denied error.
+    const lockOwner = await createSignedInClient('lock-owner');
+    const lockTargetHouse = await lockOwner.call('createHouse', {
+      nickname: 'Lockout Target House',
+      lat: HOME_LAT,
+      lng: HOME_LNG,
+    });
     for (let u = 0; u < 4; u += 1) {
       const attacker = await createSignedInClient(`distant-${u}`);
       for (let attempt = 0; attempt < 5; attempt += 1) {
         const err = await expectCallableError(
           attacker.call('joinHouse', {
-            sixDigitCode: otherHouse.data.sixDigitCode,
+            sixDigitCode: lockTargetHouse.data.sixDigitCode,
             lat: latOffsetMeters(500),
             lng: HOME_LNG,
           }),
@@ -321,7 +341,7 @@ describe('Hidden History emulator integration tests', () => {
     const lateFamilyMember = await createSignedInClient('late-family');
     const lockedErr = await expectCallableError(
       lateFamilyMember.call('joinHouse', {
-        sixDigitCode: otherHouse.data.sixDigitCode,
+        sixDigitCode: lockTargetHouse.data.sixDigitCode,
         lat: HOME_LAT,
         lng: HOME_LNG,
       }),
@@ -534,7 +554,7 @@ describe('Hidden History emulator integration tests', () => {
     assert.equal(orphanExists, false, 'Orphaned incoming upload should be deleted when skippedDeleted is true');
   });
 
-  test('5. reserveResearchQuota denies non-members and enforces daily 150 cap atomically', async () => {
+  test('5. reserveResearchQuota denies non-members and enforces daily 30 cap per house atomically', async () => {
     await expectCallableError(
       outsider.call('reserveResearchQuota', { houseId }),
       'functions/permission-denied'
@@ -543,18 +563,19 @@ describe('Hidden History emulator integration tests', () => {
     const first = await member.call('reserveResearchQuota', { houseId });
     assert.equal(first.data.allowed, true);
     assert.equal(first.data.usedToday, 1);
-    assert.equal(first.data.limit, 150);
+    assert.equal(first.data.limit, 30);
 
     const dayKey = new Date().toISOString().slice(0, 10);
     await adminDb.collection('rateLimits').doc(`research_quota_${houseId}_${dayKey}`).set({
       houseId,
       dayKey,
-      count: 149,
+      count: 29,
     });
 
     const lastSlot = await owner.call('reserveResearchQuota', { houseId });
     assert.equal(lastSlot.data.allowed, true);
-    assert.equal(lastSlot.data.usedToday, 150);
+    assert.equal(lastSlot.data.usedToday, 30);
+    assert.equal(lastSlot.data.limit, 30);
 
     await expectCallableError(
       member.call('reserveResearchQuota', { houseId }),
@@ -755,7 +776,7 @@ describe('Hidden History emulator integration tests', () => {
     assert.ok(afterMerge.additionalPhotos.some((p) => p.url === softStamp.url));
   });
 
-  test('10. createHouse validates inputs, enforces single-house rule, and verifyScanProximity checks membership & radius', async () => {
+  test('10. createHouse validates inputs, allows multiple houses up to 10-house cap, and verifyScanProximity checks membership & radius', async () => {
     const noAppCheckCreator = await createSignedInClient('create-no-app-check', {
       withAppCheck: false,
     });
@@ -786,21 +807,43 @@ describe('Hidden History emulator integration tests', () => {
       'functions/invalid-argument'
     );
 
+    const secondHouse = await owner.call('createHouse', {
+      nickname: 'Grandpa Second House',
+      lat: latOffsetMeters(5_000),
+      lng: HOME_LNG,
+    });
+    assert.ok(secondHouse.data.houseId);
+    const ownerMemberships = await getDocs(
+      collection(owner.db, 'users', owner.uid, 'houseMemberships')
+    );
+    assert.ok(ownerMemberships.docs.some((d) => d.id === houseId));
+    assert.ok(ownerMemberships.docs.some((d) => d.id === secondHouse.data.houseId));
+
+    const cappedCreator = await createSignedInClient('create-capped');
+    const seedBatch = adminDb.batch();
+    for (let i = 0; i < 10; i += 1) {
+      seedBatch.set(
+        adminDb.collection('users').doc(cappedCreator.uid).collection('houseMemberships').doc(`h_${i}`),
+        { houseId: `h_${i}`, nickname: `House ${i}`, role: 'member' }
+      );
+    }
+    await seedBatch.commit();
+
     await expectCallableError(
-      owner.call('createHouse', {
-        nickname: 'Owner Second House',
+      cappedCreator.call('createHouse', {
+        nickname: 'Eleventh House',
         lat: HOME_LAT,
         lng: HOME_LNG,
       }),
-      'functions/already-exists'
+      'functions/resource-exhausted'
     );
     await expectCallableError(
-      member.call('createHouse', {
-        nickname: 'Member Second House',
+      cappedCreator.call('joinHouse', {
+        sixDigitCode,
         lat: HOME_LAT,
         lng: HOME_LNG,
       }),
-      'functions/already-exists'
+      'functions/resource-exhausted'
     );
 
     await expectCallableError(

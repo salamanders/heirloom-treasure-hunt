@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { TreasureRecord } from '../types/treasure';
+import type { HouseMembership, TreasureRecord } from '../types/treasure';
 import { formatPlainDate, getAuthenticityBadgeClass } from '../services/treasureMerge';
 import { BottomActionBar } from './BottomActionBar';
 import { TreasureStoryCard } from './TreasureStoryCard';
@@ -7,6 +7,10 @@ import { TreasureStoryCard } from './TreasureStoryCard';
 interface HouseLeaderboardViewProps {
   houseNickname: string;
   treasures: TreasureRecord[];
+  houses?: HouseMembership[];
+  activeHouseId?: string;
+  onSelectHouse?: (house: HouseMembership) => void;
+  onAddAnotherHouse?: () => void;
   onRemoveTreasure?: (treasureId: string) => Promise<void>;
   onLookAround: () => void;
   onOpenInvite: () => void;
@@ -15,6 +19,10 @@ interface HouseLeaderboardViewProps {
 export function HouseLeaderboardView({
   houseNickname,
   treasures,
+  houses,
+  activeHouseId,
+  onSelectHouse,
+  onAddAnotherHouse,
   onRemoveTreasure,
   onLookAround,
   onOpenInvite,
@@ -46,6 +54,49 @@ export function HouseLeaderboardView({
     <>
       <section className="calm-reveal" aria-labelledby="leaderboard-heading">
         <h1 id="leaderboard-heading">{houseNickname} — Hidden History</h1>
+
+        {((houses && houses.length > 1 && onSelectHouse) || onAddAnotherHouse) && (
+          <nav
+            aria-label="Family houses"
+            className="stack-sm"
+            style={{ marginBlockEnd: '1.25rem' }}
+          >
+            {houses && houses.length > 1 && onSelectHouse && (
+              <div className="bottom-bar-actions">
+                {houses.map((h) => {
+                  const isCurrent = h.houseId === activeHouseId;
+                  return (
+                    <button
+                      key={h.houseId}
+                      type="button"
+                      id={`switch-house-${h.houseId}`}
+                      aria-current={isCurrent ? 'true' : undefined}
+                      className={`btn ${isCurrent ? 'btn-primary' : 'btn-secondary'} bottom-bar-btn`}
+                      onClick={() => {
+                        if (!isCurrent) {
+                          setSelectedId(null);
+                          onSelectHouse(h);
+                        }
+                      }}
+                    >
+                      {isCurrent ? `${h.nickname} (Current)` : `Switch to ${h.nickname}`}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {onAddAnotherHouse && (
+              <button
+                type="button"
+                id="btn-add-another-house"
+                className="btn btn-secondary btn-block"
+                onClick={onAddAnotherHouse}
+              >
+                Join or Start Another House
+              </button>
+            )}
+          </nav>
+        )}
 
         {treasures.length === 0 ? (
           <div className="status-banner status-info">
