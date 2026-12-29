@@ -259,7 +259,7 @@ p, li {
 .bottom-bar-btn {
   flex: 1 1 0;
   min-inline-size: 0;
-  min-block-size: 48px;
+  min-block-size: 56px;
   font-size: 1.06rem;
   line-height: 1.14;
   padding: 0.38rem 0.35rem;

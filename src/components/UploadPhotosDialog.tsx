@@ -452,7 +452,7 @@ export function UploadPhotosDialog({
                       : row.status === 'merged'
                         ? 'Updated'
                         : row.status === 'error'
-                          ? 'Error'
+                          ? 'Not Saved'
                           : 'Working'}
                   </span>
                 </li>

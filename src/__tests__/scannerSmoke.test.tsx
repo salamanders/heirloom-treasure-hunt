@@ -105,27 +105,6 @@ vi.mock('../hooks/useFrameCapture', () => ({
   }),
 }));
 
-vi.mock('../vision/onDeviceVision', async () => {
-  const actual = await vi.importActual<typeof import('../vision/onDeviceVision')>(
-    '../vision/onDeviceVision'
-  );
-  return {
-    ...actual,
-    OnDeviceSceneEmbedder: class {
-      async init() {
-        return false;
-      }
-      embedCanvas() {
-        return null;
-      }
-      cosineSimilarity() {
-        return 0;
-      }
-      close() {}
-    },
-  };
-});
-
 import { CameraScanView } from '../components/CameraScanView';
 
 describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
@@ -177,7 +156,6 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
   it('keeps a spotted lamp box visible across 8s of handheld sway, auto-exposure shift, and an empty re-scout, and captures #1 when tapping the box itself (surviving >5s without focus timeout)', async () => {
     const enqueuedTitles: string[] = [];
     const queue = new BackgroundResearchQueue({
-      closerWaitMs: 0,
       getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
       researchFn: async ({ workingTitle }) => {
         enqueuedTitles.push(workingTitle);
@@ -333,7 +311,6 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
 
   it('fades tags smoothly on a real camera pan and recovers automatically even after multiple empty scouts (never dead-ends)', async () => {
     const queue = new BackgroundResearchQueue({
-      closerWaitMs: 0,
       getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
       researchFn: async () => {
         throw new Error('should not enqueue in exploring');
@@ -436,7 +413,6 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
   it('ignores stale pre-tap AI responses that arrive 2.4s late and does not duplicate jobs on an impatient double-tap', async () => {
     const enqueuedTitles: string[] = [];
     const queue = new BackgroundResearchQueue({
-      closerWaitMs: 0,
       getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
       researchFn: async ({ workingTitle }) => {
         enqueuedTitles.push(workingTitle);
@@ -595,7 +571,6 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
   it('lets the user change their mind and tap a second object on the same shelf without panning away first', async () => {
     const enqueuedTitles: string[] = [];
     const queue = new BackgroundResearchQueue({
-      closerWaitMs: 0,
       getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
       researchFn: async ({ workingTitle }) => {
         enqueuedTitles.push(workingTitle);
@@ -715,7 +690,6 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
 
   it('recovers briskly when panning away mid-2.4s-API-call (not clicking in time) and updates guidance immediately when pulling back to explore', async () => {
     const queue = new BackgroundResearchQueue({
-      closerWaitMs: 0,
       getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
       researchFn: async ({ workingTitle }) => {
         await new Promise((r) => setTimeout(r, 9_000));
@@ -879,7 +853,6 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
 
   it('re-boxes the exact same lamp after bumping away before clicking, and never deadlocks if History List is opened mid-API-call', async () => {
     const queue = new BackgroundResearchQueue({
-      closerWaitMs: 0,
       getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
       researchFn: async ({ workingTitle }) => ({
         title: workingTitle,
@@ -1033,7 +1006,6 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
       const [queue] = useState(
         () =>
           new BackgroundResearchQueue({
-            closerWaitMs: 0,
             getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
             researchFn: async () => {
               // Realistic 11-second Stage 3 Historian + Search Grounding delay
@@ -1190,7 +1162,6 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
     }));
 
     const queue = new BackgroundResearchQueue({
-      closerWaitMs: 0,
       getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
       researchFn: async () => {
         await new Promise((r) => setTimeout(r, 8_000));
@@ -1362,8 +1333,7 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
 
     try {
       const queue = new BackgroundResearchQueue({
-        closerWaitMs: 0,
-        getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
+          getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
         researchFn: async () => {
           throw new Error('not expected');
         },
@@ -1507,7 +1477,6 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
     simProximity.useReal = true;
 
     const queue = new BackgroundResearchQueue({
-      closerWaitMs: 0,
       getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
       researchFn: async () => {
         throw new Error('not expected');
@@ -1651,7 +1620,6 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
       const [queue] = useState(
         () =>
           new BackgroundResearchQueue({
-            closerWaitMs: 0,
             getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
             researchFn: async ({ workingTitle }) => {
               await new Promise((r) => setTimeout(r, 400));
@@ -1850,7 +1818,6 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
       const [queue] = useState(
         () =>
           new BackgroundResearchQueue({
-            closerWaitMs: 0,
             getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
             researchFn: async ({ workingTitle }) => {
               enqueuedTitles.push(workingTitle);
@@ -2162,7 +2129,7 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
     expect(container.querySelector('.captured-still-number')).toBeNull();
   });
 
-  it('rummages a 4-item junk drawer: flushes abandoned close-up wait when tapping a neighbor and upgrades saved photo without re-running historian AI', async () => {
+  it('rummages a 4-item junk drawer: switches cleanly between neighbors and upgrades saved photo without re-running historian AI', async () => {
     const { useState } = await import('react');
     const makePatternGray = (bits: (bucket: number) => boolean) => {
       const arr = new Uint8Array(32 * 32);
@@ -2189,7 +2156,6 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
       const [queue] = useState(
         () =>
           new BackgroundResearchQueue({
-            closerWaitMs: 4_000,
             getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
             researchFn: async ({ workingTitle }) => {
               researchCalls += 1;
@@ -2366,7 +2332,7 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
       expect(parseFloat(pill.style.top)).toBeLessThanOrEqual(68);
     }
 
-    // Tap 1912 Postcard -> #1 thumbnail shows, waiting inside 4s closerWaitMs window (researchCalls still 0).
+    // Tap 1912 Postcard -> #1 thumbnail shows and research starts immediately without a delay window.
     const postcardHitbox = container.querySelector(
       '.world-tag-hitbox[aria-label="1912 Postcard"]'
     ) as HTMLButtonElement;
@@ -2375,9 +2341,9 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
       await vi.advanceTimersByTimeAsync(1_000);
     });
     expect(container.querySelector('.captured-still-number')?.textContent).toBe('#1');
-    expect(researchCalls).toBe(0);
+    expect(researchCalls).toBe(1);
 
-    // Change mind after 1s and tap Brass Skeleton Key right beside it -> Postcard flushes immediately and BOTH save!
+    // Change mind after 1s and tap Brass Skeleton Key right beside it -> BOTH save cleanly!
     const keyHitbox = container.querySelector(
       '.world-tag-hitbox[aria-label="Brass Skeleton Key"]'
     ) as HTMLButtonElement;
@@ -2446,7 +2412,6 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
     });
     const onSwitchFromBlocked = vi.fn();
     const queue = new BackgroundResearchQueue({
-      closerWaitMs: 0,
       getCoordsFn: async () => ({ lat: 37.82, lng: -122.27 }),
       researchFn: async () => {
         throw new Error('should not research');
@@ -2563,7 +2528,6 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
       photos: Array<{ dataUrl: string; sharpness: number; isDetail?: boolean }>;
     }> = [];
     const queue = new BackgroundResearchQueue({
-      closerWaitMs: 0,
       getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
       researchFn: async ({ workingTitle }) => ({
         title: workingTitle,

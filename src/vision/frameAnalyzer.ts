@@ -30,6 +30,47 @@ export interface CandidateSelectionDecision {
 
 const SMALL_GRID_SIZE = 32;
 
+export const MIN_VISUAL_DETAIL_SCORE = 5.0;
+
+/**
+ * Center-weighted mean local gradient across a grayscale image.
+ * Blank walls, ceilings, floors, or covered lenses score well below MIN_VISUAL_DETAIL_SCORE,
+ * filtering empty frames on-device at zero cloud cost.
+ */
+export function computeVisualDetailScore(
+  gray: Uint8Array,
+  width: number,
+  height: number
+): number {
+  if (width < 3 || height < 3 || gray.length < width * height) {
+    return 0;
+  }
+
+  const xMin = width * 0.2;
+  const xMax = width * 0.8;
+  const yMin = height * 0.2;
+  const yMax = height * 0.8;
+
+  let weightedSum = 0;
+  let totalWeight = 0;
+
+  for (let y = 0; y < height - 1; y++) {
+    const row = y * width;
+    const inCenterY = y >= yMin && y <= yMax;
+    for (let x = 0; x < width - 1; x++) {
+      const idx = row + x;
+      const gx = Math.abs(gray[idx + 1] - gray[idx]);
+      const gy = Math.abs(gray[idx + width] - gray[idx]);
+      const weight = inCenterY && x >= xMin && x <= xMax ? 1.5 : 0.75;
+      weightedSum += (gx + gy) * weight;
+      totalWeight += weight;
+    }
+  }
+
+  if (totalWeight <= 0) return 0;
+  return Math.round((weightedSum / totalWeight) * 100) / 100;
+}
+
 /**
  * Computes a normalized 0–100 sharpness score using grayscale 3x3 Laplacian variance.
  * Higher values mean crisper edges and less hand-shake blur.

@@ -12,12 +12,14 @@ import type {
   UserProfile,
 } from '../types/history';
 import {
+  MIN_VISUAL_DETAIL_SCORE,
   RestingPhoneDetector,
   RollingSharpFrameBuffer,
   classifyCandidateSelection,
   computeBoxIoU,
   computeFrameDelta,
   computeScenePerceptualHash,
+  computeVisualDetailScore,
   cropNormalizedBoxWithSharpness,
   didCameraPanFromAnchor,
   extractSmallGrayscale,
@@ -25,11 +27,6 @@ import {
   materializeFrameDataUrl,
   sceneHashDistance,
 } from '../vision/frameAnalyzer';
-import {
-  MIN_VISUAL_DETAIL_SCORE,
-  OnDeviceSceneEmbedder,
-  computeVisualDetailScore,
-} from '../vision/onDeviceVision';
 import { paintOverlayToCanvas, type OverlayBox } from '../vision/overlayRenderer';
 import { scoutRoomWithGemini } from '../services/aiCascade';
 import type { BackgroundResearchQueue } from '../services/backgroundResearch';
@@ -72,7 +69,6 @@ interface ActiveFocusSession {
   capturedHashes: string[];
   bestOverviewSharpness: number;
   photos: CapturedPreviewPhoto[];
-  startedAtMs: number;
   lastUpdatedAtMs: number;
 }
 
@@ -124,7 +120,6 @@ export function useHistoryScanner({
   const onClearBgErrorRef = useRef(onClearBackgroundError);
   onClearBgErrorRef.current = onClearBackgroundError;
 
-  const embedderRef = useRef<OnDeviceSceneEmbedder | null>(null);
   const burstBufferRef = useRef(new RollingSharpFrameBuffer(6));
   const restDetectorRef = useRef(new RestingPhoneDetector(90_000, 2.6));
 
@@ -133,7 +128,6 @@ export function useHistoryScanner({
   const lastPanWatchGrayRef = useRef<Uint8Array | null>(null);
   const fadeClearTimerRef = useRef<number | null>(null);
   const lastScoutHashRef = useRef<string>('');
-  const lastScoutEmbeddingRef = useRef<Float32Array | null>(null);
   const lastScoutAtRef = useRef<number>(0);
   const scoutInFlightRef = useRef<boolean>(false);
   const consecutiveEmptyScoutsRef = useRef<number>(0);
@@ -143,8 +137,6 @@ export function useHistoryScanner({
   const pendingGuideResetRef = useRef<boolean>(false);
   const liveOverlayBoxesRef = useRef<OverlayBox[]>([]);
   const showPrimaryArrowRef = useRef<boolean>(false);
-  const trackedCandidateRef = useRef<ScoutCandidate | null>(null);
-  const trackedCandidatesByIdRef = useRef<Map<string, ScoutCandidate>>(new Map());
   const activeFocusRef = useRef<ActiveFocusSession | null>(null);
   const lastAnnouncedFindIdRef = useRef<string | null>(null);
   const seenSavedIdsRef = useRef<Set<string>>(new Set());
@@ -185,7 +177,6 @@ export function useHistoryScanner({
 
   const clearScoutSceneMemory = useCallback(() => {
     lastScoutHashRef.current = '';
-    lastScoutEmbeddingRef.current = null;
     lastScoutAtRef.current = 0;
   }, []);
 
@@ -198,8 +189,6 @@ export function useHistoryScanner({
     pinnedAnchorGrayRef.current = null;
     lastPanWatchGrayRef.current = null;
     liveOverlayBoxesRef.current = [];
-    trackedCandidateRef.current = null;
-    trackedCandidatesByIdRef.current.clear();
     setOverlaysVisible(false);
     setFloatingTags([]);
     paintOverlay([], false);
@@ -212,8 +201,6 @@ export function useHistoryScanner({
   const fadeOutLiveBoxesOnly = useCallback(() => {
     pinnedAnchorGrayRef.current = null;
     lastPanWatchGrayRef.current = null;
-    trackedCandidateRef.current = null;
-    trackedCandidatesByIdRef.current.clear();
     setOverlaysVisible(false);
     cancelPendingFadeClear();
     fadeClearTimerRef.current = window.setTimeout(() => {
@@ -225,9 +212,6 @@ export function useHistoryScanner({
   }, [cancelPendingFadeClear, paintOverlay]);
 
   const releaseActiveFocus = useCallback(() => {
-    if (activeFocusRef.current?.jobId) {
-      queueRef.current.flushPendingJob(activeFocusRef.current.jobId);
-    }
     activeFocusRef.current = null;
     setCapturedPhotos([]);
   }, []);
@@ -517,7 +501,6 @@ export function useHistoryScanner({
       setGuidanceText(actionable.howToFix);
       guidanceLockedUntilRef.current = Date.now() + MIN_GUIDANCE_DWELL_MS;
       lastScoutHashRef.current = '';
-      lastScoutEmbeddingRef.current = null;
       if (resetStage) {
         setStage('scouting');
       }
@@ -559,17 +542,6 @@ export function useHistoryScanner({
     },
     []
   );
-
-  // Initialize on-device MediaPipe scene embedder once (non-blocking, safe fallback on error/timeout).
-  useEffect(() => {
-    const embedder = new OnDeviceSceneEmbedder();
-    embedderRef.current = embedder;
-    void embedder.init();
-    return () => {
-      embedder.close();
-      embedderRef.current = null;
-    };
-  }, []);
 
   // Passive gyroscope / accelerometer listener to complement camera pixel stillness.
   useEffect(() => {
@@ -698,7 +670,6 @@ export function useHistoryScanner({
       );
       const usedPrevIds = new Set<string>();
 
-      const candidateMap = new Map<string, ScoutCandidate>();
       const overlays: OverlayBox[] = [];
       const nextTags: FloatingWorldTag[] = [];
 
@@ -732,7 +703,6 @@ export function useHistoryScanner({
           id: stabilizedId,
           box2d: stabilizedBox,
         };
-        candidateMap.set(cand.id, cand);
 
         const { tag, overlay } = describeCandidateWorldTag(
           cand,
@@ -757,8 +727,6 @@ export function useHistoryScanner({
       const nextAnchor = sameStationaryView ? prevAnchor : liveGray ?? refGray64;
       pinnedAnchorGrayRef.current = nextAnchor;
       lastPanWatchGrayRef.current = liveGray ?? refGray64;
-      trackedCandidatesByIdRef.current = candidateMap;
-      trackedCandidateRef.current = nextTags[0]?.candidate ?? candidates[0];
       liveOverlayBoxesRef.current = overlays;
       setFloatingTags(nextTags);
       paintOverlay(overlays, showArrowToPrimary);
@@ -939,7 +907,6 @@ export function useHistoryScanner({
             candidate.preliminarySummary || candidate.visualSummary || candidate.label,
           matchedExistingItemId: null,
           initialPhoto: { dataUrl: photoUrl, sharpness: photoSharpness, isDetail: false },
-          needsCloserLook: Boolean(candidate.needsCloserLook),
         });
       }
 
@@ -962,7 +929,6 @@ export function useHistoryScanner({
         capturedHashes: initialHash ? [initialHash] : [],
         bestOverviewSharpness: preferCropForSmallDistantTap ? 0 : photoSharpness,
         photos: firstPreview,
-        startedAtMs: now,
         lastUpdatedAtMs: now,
       };
       activeFocusRef.current = focusSession;
@@ -1606,24 +1572,11 @@ export function useHistoryScanner({
         }
 
         const hash = computeScenePerceptualHash(best.smallGray);
-        const embedCanvas = frameCaptureRef.current.captureViewportCanvas(256);
-        const embedding = embedCanvas
-          ? embedderRef.current?.embedCanvas(embedCanvas) ?? null
-          : null;
 
         // While tags are already pinned in Exploring, only re-scout on a substantial change (e.g. leaning way in);
         // while Focusing, stay sensitive so flipping an item over triggers briskly.
-        const simThreshold = hasFocus ? 0.93 : hasPinnedExploringTags ? 0.86 : 0.90;
         const hashThreshold = hasFocus ? 5 : hasPinnedExploringTags ? 9 : 6;
-
-        let isNewScene: boolean;
-        if (embedding && lastScoutEmbeddingRef.current) {
-          const sim =
-            embedderRef.current?.cosineSimilarity(embedding, lastScoutEmbeddingRef.current) ?? 0;
-          isNewScene = sim < simThreshold;
-        } else {
-          isNewScene = sceneHashDistance(hash, lastScoutHashRef.current) >= hashThreshold;
-        }
+        const isNewScene = sceneHashDistance(hash, lastScoutHashRef.current) >= hashThreshold;
 
         const retryWaitMs =
           consecutiveEmptyScoutsRef.current <= 2 ? EMPTY_SCOUT_RETRY_MS : EMPTY_SCOUT_RETRY_MS * 2;
@@ -1646,7 +1599,6 @@ export function useHistoryScanner({
           const scoutFrameUrl = derivedScout || fullFrameUrl;
 
           lastScoutHashRef.current = hash;
-          lastScoutEmbeddingRef.current = embedding;
           lastScoutAtRef.current = now;
           burstBufferRef.current.clear();
 

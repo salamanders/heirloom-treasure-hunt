@@ -34,9 +34,14 @@ This document records the 25 scope-audit decisions made before connecting a live
 
 ## How Hands-Free Close-Up Guidance Works Now
 
-Instead of a custom "clue" photo model or explicit take/skip buttons:
+Instead of a custom "clue" photo model, explicit take/skip buttons, or an extra wait timer:
 
-1. When a single item fills the frame, the app captures a sharp clean picture and asks Stage 2 (`gemini-helium`) for two things: whether it matches existing hidden history, and whether moving closer to a specific spot would help tell the story.
-2. If moving closer helps, the app draws a calm bounding box and pointer arrow with custom plain-English guidance (no buttons).
-3. Moving closer to a new steady view automatically captures another sharp picture of the item. If the user does not move closer or cannot reach that spot after ~10–15 seconds, the app automatically proceeds to research using the picture(s) already captured.
-4. All pictures captured for an item are stored uniformly: the sharpest photo becomes the main picture (`heroPhotoUrl`), and the remaining photos are kept in `additionalPhotos` (`"More Pictures of This Item"`).
+1. When a single unfound item fills the frame (or the user taps a floating world tag), the app captures a sharp still (`#1`), shows its thumbnail in the bottom bar, and starts Stage 3 background research immediately while keeping the live camera open.
+2. While active focus lasts (up to 45s without losing track during lifting/flipping), `gemini-helium` compares the item's reference frame against the next steady view to attach flipped undersides/stamps or clearer overviews to the same item — or glide straight back to Exploring when the user pulls back wide or aims at a new item.
+3. All pictures captured for an item are stored uniformly: `gemini-4-neon` reviews the cluster in one call, picks `bestHeroPhotoIndex` for the cover photo (`heroPhotoUrl`), curates `keepPhotoIndices` to drop blurred duplicates, and keeps sharp distinct angles/stamps in `additionalPhotos` (`"More Pictures of This Item"`, capped at 5).
+
+## Later Approved Changes & Power-Wash Cuts
+
+- **Added by explicit request:** Multi-house switching (noted in #10), Upload Photos (up to 20 photos, AI bucketing, wake lock), Remove Item on the story card, Combine Two Houses inside Invite Family, and List-first home with `<5`-item at-house scanner shortcut.
+- **Removed in power-wash:** `@mediapipe/tasks-vision` / `OnDeviceSceneEmbedder` (19 MB WASM download replaced by the existing 64-bit perceptual hash + blank-scene detail check in `frameAnalyzer.ts`), dead `closerWaitMs` / `delayTimer` / `flushPendingJob` timer plumbing, and unused scanner refs (`trackedCandidateRef`, `trackedCandidatesByIdRef`, `startedAtMs`).
+

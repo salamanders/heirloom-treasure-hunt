@@ -6,27 +6,27 @@
 
 - **Hands-Free "Magic Glasses" Camera (or Photo Upload)**: Spots multiple items at once on live video; lean closer (or upload up to 20 photos) and it auto-captures sharp frames, survives hand shake while you flip an item over, and coaches where hidden maker's marks live.
 - **Built for Older Eyes, Ears, and Hands**: Completely silent, zero icons or slang, large plain-English buttons, and nothing that disappears before you finish reading.
-- **Stories Over Dollar Signs**: Grounded historical research and family conversation starters, ranked `#1`, `#2`, `#3` by age, authenticity, and story spark — resale value is **never** shown or counted (and reproductions with great stories can still rank high).
+- **Stories Over Dollar Signs**: Grounded historical research (facts, maker/era clues, and how items were used), ranked `#1`, `#2`, `#3` by age, authenticity, and story spark — resale value is **never** shown or counted (and reproductions with great stories can still rank high).
 - **Private Physical-House List**: Shared family History List gated by Google Sign-In, a 6-digit house code, and a 150-meter on-site GPS check (no street addresses stored; readable anywhere after driving home).
 
 ### Why Not Just Teach Grandparents the Gemini App?
 
 - **Zero prompting, shutter tapping, or voice chatter**: No typing questions, snapping one photo at a time, or having AI voice talk over a living-room conversation (or trip up low hearing).
 - **One shared family keepsake, not a buried chat log**: Every find lands on a persistent house list the whole family builds together and keeps after going home, instead of vanishing into one person's private chat thread.
-- **No awkward estate-sale vibe**: General AI chats default to antique appraisals and eBay prices; Hidden History strips out dollar values and prompts family stories while everyone is still in the room.
+- **No awkward estate-sale vibe**: General AI chats default to antique appraisals and eBay prices; Hidden History strips out dollar values and sticks to real history without guessing your family's memories.
 - **Grandparent-proof UX**: No cryptic icons, no chat boxes, and no mode traps if someone never reads instructions.
 
 ## MVP Scope & Architecture
 
 See [docs/mvp-scope.md](docs/mvp-scope.md) for the full record of what was kept and removed during the MVP audit.
 
-- **No Icons, No Slang, Big Readable Text**: Plain everyday English buttons (`Look Around`, `History List`, `Invite Family`, `Close This Window`) in 20px+ `Atkinson Hyperlegible` with 64px+ full-width touch bars.
+- **No Icons, No Slang, Big Readable Text**: Plain everyday English buttons (`Look Around`, `History List`, `Invite Family`, `Close This Window`) in 20px+ `Atkinson Hyperlegible` with `56px+` single-row bottom bar buttons and `64px+` full-width touch targets.
 - **Silent, Zero-Mode "Magic Glasses" UX**: Zero AI voice, zero sound effects, and zero mode traps — built assuming the user may have low vision, low hearing, and never read prompts. The live camera stays continuously open while floating callouts light up potential finds (even small knick-knacks in a drawer) and pin `#1`, `#2` inline with finished titles directly onto objects in the room.
 - **Hands-Free Exploring <-> Focusing AI Cascade** (`src/vision/frameAnalyzer.ts` + `src/hooks/useHistoryScanner.ts` + `src/services/aiCascade.ts`):
-  - **Stage 0 (On-Device, 0 tokens)**: 3x3 Laplacian sharpness burst buffer, calm stationary-anchor pinning (holds world tags steady while ignoring people moving in front of a still lens, fades tags smoothly when the camera pans, and re-pins on the next steady view), MediaPipe MobileNetV3 scene-embedding + 64-bit perceptual hash deduplication, and 90-second resting-phone sleep (pixel stillness + passive `devicemotion`).
+  - **Stage 0 (On-Device, 0 tokens)**: 3x3 Laplacian sharpness burst buffer at 960px, blank-scene detail gate, calm stationary-anchor pinning (holds world tags steady while ignoring people moving in front of a still lens, fades tags smoothly when the camera pans, and re-pins on the next steady view), 64-bit perceptual hash deduplication, and 90-second resting-phone sleep (pixel stillness + passive `devicemotion`).
   - **Exploring -> Focusing (`gemini-helium`, fallback `gemini-3.5-flash-lite`)**: Multiple items in a shelf or drawer stay lit up simultaneously on the live video (already-captured items never hijack focus from unfound items beside them). Physically leaning in to one item (or touching its floating world tag) switches smoothly into **Focusing**: captures `#1`, shows crisp captured-still thumbnails (`#1`, `#2`, ...) in the bottom bar so you see the exact frames AI received, starts background research immediately, and coaches where hidden marks live (such as flipping for an underside stamp).
   - **Shake-Resilient Multimodal Mind-Reading (`gemini-helium`)**: Active focus survives hand/camera movement while lifting and flipping an item over. On the next steady view, `gemini-helium` compares the active item's 512px reference frame against the live view to automatically attach flipped undersides or clearer portraits to the same item — or glide straight back to Exploring when you pull back wide or aim at something new.
-  - **Stage 3 (`gemini-4-neon` + Google Search Grounding)**: Researches verifiable historical facts, maker/material details, and authenticity clues across the item's photo cluster, automatically picking `bestHeroPhotoIndex` (the clearest full-item cover portrait) while keeping smooth-porcelain underside stamps in `additionalPhotos`.
+  - **Stage 3 (`gemini-4-neon` + Google Search Grounding)**: Researches verifiable historical facts, maker/material details, and authenticity clues across the item's photo cluster, automatically picking `bestHeroPhotoIndex` (the clearest full-item cover portrait) and curating `keepPhotoIndices` so smooth-porcelain underside stamps stay in `additionalPhotos` while blurred duplicates drop out.
   - Model names can be overridden via Firebase Remote Config without redeploying.
 - **Zero-Neighbor-Peeking Vault** (`firestore.rules`, `storage.rules`, `functions/src/index.ts`):
   - Each Google account can connect to multiple family houses (auto-opening whichever house you are standing in within 150 meters, and switching from home in History List).

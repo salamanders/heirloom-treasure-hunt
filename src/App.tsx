@@ -224,7 +224,6 @@ function App() {
   if (!researchQueueRef.current) {
     researchQueueRef.current = new BackgroundResearchQueue({
       maxConcurrency: 2,
-      closerWaitMs: 0,
       checkQuotaFn: reserveHouseResearchQuota,
       onItemSaved: ({ completedFind }) => {
         setLatestCompletedFind(completedFind);

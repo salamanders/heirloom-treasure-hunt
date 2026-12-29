@@ -516,7 +516,6 @@ describe('History score and uniform multi-photo sharpest merge', () => {
     }> = [];
 
     const queue = new BackgroundResearchQueue({
-      closerWaitMs: 0,
       getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
       researchFn: async ({ photoDataUrls }) => ({
         title: 'Roseville Freesia Vase',
@@ -639,7 +638,6 @@ describe('History score and uniform multi-photo sharpest merge', () => {
       replaceExistingHero?: boolean;
     }> = [];
     const porcelainQueue = new BackgroundResearchQueue({
-      closerWaitMs: 0,
       getCoordsFn: async () => ({ lat: 37.77, lng: -122.41 }),
       researchFn: async ({ photoDataUrls }) => {
         stage3SeenUrls.push(photoDataUrls);

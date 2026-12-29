@@ -36,7 +36,6 @@ export interface EnqueueHistoryResearchInput {
   matchedExistingItemId: string | null;
   initialPhoto?: CapturedScanPhoto;
   initialPhotos?: CapturedScanPhoto[];
-  needsCloserLook?: boolean;
   photoOnly?: boolean;
   fromPhotoUpload?: boolean;
   replaceExistingHero?: boolean;
@@ -50,7 +49,6 @@ export interface AttachCloseUpOptions {
 export interface BackgroundResearchQueueDeps {
   maxConcurrency?: number;
   recentDedupeGraceMs?: number;
-  closerWaitMs?: number;
   now?: () => number;
   researchFn?: (params: {
     photoDataUrls: string[];
@@ -98,7 +96,6 @@ interface ResearchJobState {
   savedItemId: string | null;
   completedAtMs: number | null;
   failed: boolean;
-  delayTimer: ReturnType<typeof setTimeout> | null;
 }
 
 const MIN_CAMERA_CANDIDATE_SHARPNESS = 25;
@@ -130,7 +127,6 @@ const PHOTO_ONLY_PLACEHOLDER_RESEARCH: HistorianResearchResult = {
 export class BackgroundResearchQueue {
   private readonly maxConcurrency: number;
   private readonly recentDedupeGraceMs: number;
-  private readonly closerWaitMs: number;
   private readonly now: () => number;
   private readonly researchFn: NonNullable<BackgroundResearchQueueDeps['researchFn']>;
   private readonly checkQuotaFn?: BackgroundResearchQueueDeps['checkQuotaFn'];
@@ -160,7 +156,6 @@ export class BackgroundResearchQueue {
   constructor(deps: BackgroundResearchQueueDeps) {
     this.maxConcurrency = Math.max(1, deps.maxConcurrency ?? 2);
     this.recentDedupeGraceMs = deps.recentDedupeGraceMs ?? 25_000;
-    this.closerWaitMs = Math.max(0, deps.closerWaitMs ?? 0);
     this.now = deps.now ?? (() => Date.now());
     this.researchFn =
       deps.researchFn ??
@@ -291,36 +286,11 @@ export class BackgroundResearchQueue {
       savedItemId: null,
       completedAtMs: null,
       failed: false,
-      delayTimer: null,
     };
 
     this.jobs.set(jobId, job);
-
-    if (!photoOnly && input.needsCloserLook && this.closerWaitMs > 0) {
-      job.delayTimer = setTimeout(() => {
-        job.delayTimer = null;
-        if (this.jobs.has(jobId) && job.revision === 1 && job.queuedRevision < 1) {
-          this.scheduleRevision(jobId, 1);
-        }
-      }, this.closerWaitMs);
-    } else {
-      this.scheduleRevision(jobId, 1);
-    }
+    this.scheduleRevision(jobId, 1);
     return jobId;
-  }
-
-  /**
-   * Immediately schedules a job waiting in its close-up grace window (e.g., user panned away early).
-   */
-  flushPendingJob(jobId: string | null | undefined): void {
-    if (!jobId) return;
-    const job = this.jobs.get(jobId);
-    if (!job || !job.delayTimer) return;
-    clearTimeout(job.delayTimer);
-    job.delayTimer = null;
-    if (job.queuedRevision < job.revision && job.runningRevision < job.revision) {
-      this.scheduleRevision(jobId, job.revision);
-    }
   }
 
   /**
@@ -336,11 +306,6 @@ export class BackgroundResearchQueue {
     const job = this.jobs.get(jobId);
     if (!job || !photo.dataUrl) {
       return false;
-    }
-
-    if (job.delayTimer) {
-      clearTimeout(job.delayTimer);
-      job.delayTimer = null;
     }
 
     const isDetail = photo.isDetail ?? true;
@@ -432,10 +397,6 @@ export class BackgroundResearchQueue {
         job.savedItemId === idOrJobId ||
         job.matchedExistingItemId === idOrJobId
       ) {
-        if (job.delayTimer) {
-          clearTimeout(job.delayTimer);
-          job.delayTimer = null;
-        }
         job.revision += 1;
         this.jobs.delete(jobId);
       }
@@ -446,10 +407,6 @@ export class BackgroundResearchQueue {
     const t = this.now();
     for (const [id, job] of this.jobs.entries()) {
       if (job.completedAtMs !== null && t - job.completedAtMs > 180_000) {
-        if (job.delayTimer) {
-          clearTimeout(job.delayTimer);
-          job.delayTimer = null;
-        }
         this.jobs.delete(id);
       }
     }
