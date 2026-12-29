@@ -43,6 +43,7 @@ interface UploadPhotosDialogProps {
   onPickDifferentPhotos: () => void;
   onViewLeaderboard: () => void;
   onClose: () => void;
+  returnLabel?: string;
   deps?: UploadPhotosDialogDeps;
 }
 
@@ -75,6 +76,7 @@ export function UploadPhotosDialog({
   onPickDifferentPhotos,
   onViewLeaderboard,
   onClose,
+  returnLabel = 'Back to List',
   deps,
 }: UploadPhotosDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -333,7 +335,7 @@ export function UploadPhotosDialog({
             ? 100
             : 15;
 
-  let headingText = `Upload Photos to ${house.nickname}`;
+  let headingText = `Add Photos to ${house.nickname}`;
   if (phase === 'over-limit') {
     headingText = 'Too Many Photos Selected';
   } else if (phase === 'preparing') {
@@ -345,7 +347,7 @@ export function UploadPhotosDialog({
   } else if (phase === 'done') {
     headingText = `Saved ${savedCount} Item${savedCount === 1 ? '' : 's'} to ${house.nickname}`;
   } else if (phase === 'error') {
-    headingText = 'Could Not Upload Photos';
+    headingText = 'Could Not Add Photos';
   }
 
   return (
@@ -387,7 +389,7 @@ export function UploadPhotosDialog({
               className="btn btn-secondary bottom-bar-btn"
               onClick={handleDismiss}
             >
-              Cancel
+              {returnLabel}
             </button>
           </nav>
         </div>
@@ -467,7 +469,7 @@ export function UploadPhotosDialog({
           )}
 
           <nav aria-label="Upload progress choices" className="bottom-bar-actions">
-            {(phase === 'researching' || phase === 'done') && (
+            {(phase === 'researching' || phase === 'done') && returnLabel !== 'Back to List' && (
               <button
                 type="button"
                 id="btn-upload-view-list"
@@ -483,10 +485,14 @@ export function UploadPhotosDialog({
             <button
               type="button"
               id="btn-upload-close-progress"
-              className="btn btn-secondary bottom-bar-btn"
+              className={`btn ${
+                (phase === 'researching' || phase === 'done') && returnLabel === 'Back to List'
+                  ? 'btn-primary'
+                  : 'btn-secondary'
+              } bottom-bar-btn`}
               onClick={handleDismiss}
             >
-              {phase === 'preparing' || phase === 'grouping' ? 'Cancel' : 'Close'}
+              {returnLabel}
             </button>
           </nav>
         </div>
@@ -514,7 +520,7 @@ export function UploadPhotosDialog({
               className="btn btn-secondary bottom-bar-btn"
               onClick={handleDismiss}
             >
-              Close
+              {returnLabel}
             </button>
           </nav>
         </div>

@@ -42,7 +42,7 @@ export function WelcomeAuthScreen({
         onClick={onGoogleSignIn}
         disabled={busy || !liveReady}
       >
-        {busy ? 'Opening Google Sign-In...' : 'Sign In With Your Google Account'}
+        {busy ? 'Opening Google Sign-In...' : 'Sign In'}
       </button>
     </section>
   );

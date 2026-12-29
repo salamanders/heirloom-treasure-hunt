@@ -180,7 +180,7 @@ export function HistoryStoryCard({
                 confirmDialogRef.current?.showModal();
               }}
             >
-              Remove This Item From Our List
+              Remove Item
             </button>
           </div>
         )}
@@ -225,7 +225,7 @@ export function HistoryStoryCard({
                 className="btn btn-secondary btn-block"
                 disabled={removing}
               >
-                Keep This Item
+                Keep It
               </button>
             </form>
             <button
@@ -235,7 +235,7 @@ export function HistoryStoryCard({
               disabled={removing}
               onClick={() => void handleConfirmRemove()}
             >
-              {removing ? 'Removing This Item...' : 'Yes, Remove This Item'}
+              {removing ? 'Removing...' : 'Yes, Remove'}
             </button>
           </div>
         </dialog>

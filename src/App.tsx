@@ -434,7 +434,7 @@ function App() {
       setErrorMessage(
         toActionableError(err, {
           whatHappened: 'Sign-in could not finish.',
-          howToFix: 'Please tap Sign In With Your Google Account and try again.',
+          howToFix: 'Please tap Sign In and try again.',
         })
       );
     } finally {
@@ -611,6 +611,7 @@ function App() {
           onPickDifferentPhotos={openPhotoPicker}
           onViewLeaderboard={navigateToList}
           onClose={() => setUploadFiles([])}
+          returnLabel={screen === 'scan' ? 'Back to Camera' : 'Back to List'}
         />
       )}
 
@@ -618,6 +619,7 @@ function App() {
         <InviteFamilyDialog
           open={inviteOpen}
           house={activeHouse}
+          returnLabel={screen === 'scan' ? 'Back to Camera' : 'Back to List'}
           onClose={() => setInviteOpen(false)}
           onHouseUpdated={(updated) => {
             setActiveHouse(updated);

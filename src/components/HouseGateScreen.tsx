@@ -139,7 +139,7 @@ export function HouseGateScreen({
             className="btn btn-primary btn-block"
             disabled={busy}
           >
-            {busy ? 'Checking Code and Distance...' : 'Join This Family House'}
+            {busy ? 'Checking Code and Distance...' : 'Join House'}
           </button>
         </form>
       </section>
@@ -176,7 +176,7 @@ export function HouseGateScreen({
             className="btn btn-secondary btn-block"
             disabled={busy}
           >
-            {busy ? 'Creating Private Family House...' : 'Create This Family House'}
+            {busy ? 'Creating Private Family House...' : 'Start House'}
           </button>
         </form>
       </section>

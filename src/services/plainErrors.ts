@@ -36,11 +36,11 @@ const KNOWN_ERROR_CODE_ENTRIES: Record<string, ActionableErrorFallback> = {
   // Firebase Auth
   'auth/popup-closed-by-user': {
     whatHappened: 'Sign-in was closed before finishing.',
-    howToFix: 'Please tap Sign In With Your Google Account to try again.',
+    howToFix: 'Please tap Sign In to try again.',
   },
   'auth/cancelled-popup-request': {
     whatHappened: 'Sign-in was cancelled.',
-    howToFix: 'Please tap Sign In With Your Google Account to try again.',
+    howToFix: 'Please tap Sign In to try again.',
   },
   'auth/popup-blocked': {
     whatHappened: 'Your browser blocked the sign-in window.',
@@ -202,7 +202,7 @@ export function toActionableError(
   if (code.startsWith('auth/')) {
     return createActionableError(
       'Sign-in could not finish.',
-      'Please tap Sign In With Your Google Account and try again.',
+      'Please tap Sign In and try again.',
       code
     );
   }

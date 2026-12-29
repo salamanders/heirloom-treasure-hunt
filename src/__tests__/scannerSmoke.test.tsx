@@ -2402,7 +2402,7 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
       joinedAtIso: '2026-12-26T01:00:00Z',
     };
 
-    // 1. Outside-150m screen exposes "Join or Start Another House"
+    // 1. Outside-150m screen exposes "Add House"
     simProximity.useReal = true;
     getCoordsMock.mockResolvedValue({ lat: 37.82, lng: -122.27 });
     checkProximityMock.mockResolvedValue({
@@ -2445,7 +2445,7 @@ describe('CameraScanView & useHistoryScanner end-to-end smoke tests', () => {
       '#btn-outside-switch-house'
     ) as HTMLButtonElement | null;
     expect(switchFromBlockedBtn).toBeTruthy();
-    expect(switchFromBlockedBtn!.textContent).toBe('Join or Start Another House');
+    expect(switchFromBlockedBtn!.textContent).toBe('Add House');
     await act(async () => {
       switchFromBlockedBtn!.click();
     });

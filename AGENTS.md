@@ -39,6 +39,7 @@ See [docs/mvp-scope.md](docs/mvp-scope.md) for the list of 25 extras that were a
 
 - **Assume bad vision, bad hearing, didn't read the prompt, and not good with phones.** Keep it effortless and fun in ways only possible with multimodal AI (AI knowing where hidden hints live on an object, and AI doing deep historical research).
 - **Zero icons and zero ambiguous slang.** Use plain, literal everyday English readable by someone under 90 who predates computers and email (e.g., "History List," not cryptic symbols or jargon).
+- **Intent-oriented buttons (1–3 words, never vague).** Every button label must tell the user *why* they would tap it (its real outcome or destination) — never computer words like "window", "Close", or "Cancel" (e.g., "Back to List", "Back to Camera", "Add Photos", "Sign In"). Specific restrictions that help the user act accurately (like "Choose Up to 20") are good and should stay concrete.
 - **Completely silent and slow.** No AI voice, no audio, no flashing UI, and nothing that disappears or times out before the user finishes reading.
 - **Never rank or mention resale value / dollar price, and never show numeric ranking points text in the UI.** Rank internally by `historyScore` (1–100: age and authenticity first, conversation spark second, historical story third), and display only `#1`, `#2`, `#3` inline with the item's title.
 - **Zero mode traps — "Free Guy Magic Glasses" Exploring <-> Focusing:**

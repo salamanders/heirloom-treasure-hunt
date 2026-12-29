@@ -20,7 +20,7 @@
 
 See [docs/mvp-scope.md](docs/mvp-scope.md) for the full record of what was kept and removed during the MVP audit.
 
-- **No Icons, No Slang, Big Readable Text**: Plain everyday English buttons (`Look Around`, `History List`, `Invite Family`, `Close This Window`) in 20px+ `Atkinson Hyperlegible` with `56px+` single-row bottom bar buttons and `64px+` full-width touch targets.
+- **No Icons, No Slang, Big Readable Text**: Plain everyday English, intent-oriented 1–3 word buttons (`Look Around`, `History List`, `Add Photos`, `Invite Family`, `Back to List`) in 20px+ `Atkinson Hyperlegible` with `56px+` single-row bottom bar buttons and `64px+` full-width touch targets.
 - **Silent, Zero-Mode "Magic Glasses" UX**: Zero AI voice, zero sound effects, and zero mode traps — built assuming the user may have low vision, low hearing, and never read prompts. The live camera stays continuously open while floating callouts light up potential finds (even small knick-knacks in a drawer) and pin `#1`, `#2` inline with finished titles directly onto objects in the room.
 - **Hands-Free Exploring <-> Focusing AI Cascade** (`src/vision/frameAnalyzer.ts` + `src/hooks/useHistoryScanner.ts` + `src/services/aiCascade.ts`):
   - **Stage 0 (On-Device, 0 tokens)**: 3x3 Laplacian sharpness burst buffer at 960px, blank-scene detail gate, calm stationary-anchor pinning (holds world tags steady while ignoring people moving in front of a still lens, fades tags smoothly when the camera pans, and re-pins on the next steady view), 64-bit perceptual hash deduplication, and 90-second resting-phone sleep (pixel stillness + passive `devicemotion`).

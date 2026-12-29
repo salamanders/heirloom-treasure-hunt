@@ -122,7 +122,7 @@ export function HouseLeaderboardView({
                 className="btn btn-secondary btn-block"
                 onClick={onAddAnotherHouse}
               >
-                Join or Start Another House
+                Add House
               </button>
             )}
           </nav>
@@ -183,7 +183,7 @@ export function HouseLeaderboardView({
             ? [
                 {
                   id: 'nav-upload-btn',
-                  label: 'Upload Photos',
+                  label: 'Add Photos',
                   variant: 'secondary' as const,
                   onClick: onOpenUpload,
                 },

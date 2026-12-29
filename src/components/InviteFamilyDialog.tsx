@@ -15,6 +15,7 @@ import {
 interface InviteFamilyDialogProps {
   open: boolean;
   house: HouseMembership | null;
+  returnLabel?: string;
   onClose: () => void;
   onHouseUpdated: (nextHouse: HouseMembership) => void;
 }
@@ -22,6 +23,7 @@ interface InviteFamilyDialogProps {
 export function InviteFamilyDialog({
   open,
   house,
+  returnLabel = 'Back to List',
   onClose,
   onHouseUpdated,
 }: InviteFamilyDialogProps) {
@@ -236,7 +238,7 @@ export function InviteFamilyDialog({
           id="btn-close-invite-dialog"
           className="btn btn-primary btn-block"
         >
-          Close This Window
+          {returnLabel}
         </button>
       </form>
     </dialog>

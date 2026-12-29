@@ -269,7 +269,7 @@ export function CameraScanView({
                 className="btn btn-secondary bottom-bar-btn"
                 onClick={onOpenUpload}
               >
-                Upload Photos
+                Add Photos
               </button>
             )}
             <button
@@ -312,7 +312,7 @@ export function CameraScanView({
                 ? [
                     {
                       id: 'btn-outside-upload',
-                      label: 'Upload Photos',
+                      label: 'Add Photos',
                       variant: 'secondary' as const,
                       onClick: onOpenUpload,
                     },
@@ -322,7 +322,7 @@ export function CameraScanView({
                 ? [
                     {
                       id: 'btn-outside-switch-house',
-                      label: 'Join or Start Another House',
+                      label: 'Add House',
                       variant: 'secondary' as const,
                       onClick: onSwitchOrAddHouse,
                     },
