@@ -83,48 +83,34 @@ export function HouseLeaderboardView({
       <section className="calm-reveal" aria-labelledby="leaderboard-heading">
         <h1 id="leaderboard-heading">{houseNickname} — Hidden History</h1>
 
-        {((houses && houses.length > 1 && onSelectHouse) || onAddAnotherHouse) && (
+        {houses && houses.length > 1 && onSelectHouse && (
           <nav
             aria-label="Family houses"
-            className="stack-sm"
-            style={{ marginBlockEnd: '1.25rem' }}
+            className="house-switcher-actions"
+            style={{ marginBlockEnd: '1rem' }}
           >
-            {houses && houses.length > 1 && onSelectHouse && (
-              <div className="house-switcher-actions">
-                {houses.map((h) => {
-                  const isCurrent = h.houseId === activeHouseId;
-                  return (
-                    <button
-                      key={h.houseId}
-                      type="button"
-                      id={`switch-house-${h.houseId}`}
-                      aria-current={isCurrent ? 'true' : undefined}
-                      className={`btn ${isCurrent ? 'btn-primary' : 'btn-secondary'} house-switcher-btn`}
-                      onClick={() => {
-                        if (!isCurrent) {
-                          if (!isControlled) {
-                            setUncontrolledSelectedId(null);
-                          }
-                          onSelectHouse(h);
-                        }
-                      }}
-                    >
-                      {isCurrent ? `${h.nickname} (Current)` : `Switch to ${h.nickname}`}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-            {onAddAnotherHouse && (
-              <button
-                type="button"
-                id="btn-add-another-house"
-                className="btn btn-secondary btn-block"
-                onClick={onAddAnotherHouse}
-              >
-                Add House
-              </button>
-            )}
+            {houses.map((h) => {
+              const isCurrent = h.houseId === activeHouseId;
+              return (
+                <button
+                  key={h.houseId}
+                  type="button"
+                  id={`switch-house-${h.houseId}`}
+                  aria-current={isCurrent ? 'true' : undefined}
+                  className={`btn ${isCurrent ? 'btn-primary' : 'btn-secondary'} house-switcher-btn`}
+                  onClick={() => {
+                    if (!isCurrent) {
+                      if (!isControlled) {
+                        setUncontrolledSelectedId(null);
+                      }
+                      onSelectHouse(h);
+                    }
+                  }}
+                >
+                  {isCurrent ? `${h.nickname} (Current)` : `Switch to ${h.nickname}`}
+                </button>
+              );
+            })}
           </nav>
         )}
 
@@ -168,6 +154,19 @@ export function HouseLeaderboardView({
               );
             })}
           </ol>
+        )}
+
+        {onAddAnotherHouse && (
+          <div className="section-divider" style={{ marginBlockStart: '1.5rem' }}>
+            <button
+              type="button"
+              id="btn-add-another-house"
+              className="btn btn-secondary btn-block"
+              onClick={onAddAnotherHouse}
+            >
+              Add House
+            </button>
+          </div>
         )}
       </section>
 
