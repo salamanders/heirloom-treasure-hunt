@@ -177,20 +177,34 @@ export function computeFrameDelta(
   return total / len;
 }
 
+export interface CameraPanInspection {
+  panned: boolean;
+  cornerCount: number;
+  stationaryCornerCount: number;
+  changedTilesCount: number;
+  totalTiles: number;
+}
+
 /**
  * Determines whether the whole camera view panned or tilted away from a steady anchor frame,
  * while ignoring localized foreground movement (such as a person moving their head or hand
  * in front of a still camera), camera auto-exposure brightness shifts on bright lamps,
  * and natural ±3-cell (~4.7%) handheld phone sway when reaching to tap.
  */
-export function didCameraPanFromAnchor(
+export function inspectCameraPanFromAnchor(
   anchorGray: Uint8Array,
   currGray: Uint8Array,
   gridSize: number = 64
-): boolean {
+): CameraPanInspection {
   const expected = gridSize * gridSize;
   if (gridSize < 16 || anchorGray.length < expected || currGray.length < expected) {
-    return false;
+    return {
+      panned: false,
+      cornerCount: 0,
+      stationaryCornerCount: 0,
+      changedTilesCount: 0,
+      totalTiles: 0,
+    };
   }
 
   const tileSpan = Math.max(4, Math.floor(gridSize / 8));
@@ -299,6 +313,7 @@ export function didCameraPanFromAnchor(
     }
   }
 
+  let panned: boolean;
   if (cornerCount >= 1) {
     if (
       (cornerCount === 1 &&
@@ -307,12 +322,29 @@ export function didCameraPanFromAnchor(
       (stationaryCornerCount >= 2 && changedTilesCount < totalTiles * 0.65) ||
       (stationaryCornerCount >= 3 && stationaryCornerCount / cornerCount >= 0.18)
     ) {
-      return false;
+      panned = false;
+    } else {
+      panned = true;
     }
-    return true;
+  } else {
+    panned = changedTilesCount >= Math.ceil(totalTiles * 0.4);
   }
 
-  return changedTilesCount >= Math.ceil(totalTiles * 0.4);
+  return {
+    panned,
+    cornerCount,
+    stationaryCornerCount,
+    changedTilesCount,
+    totalTiles,
+  };
+}
+
+export function didCameraPanFromAnchor(
+  anchorGray: Uint8Array,
+  currGray: Uint8Array,
+  gridSize: number = 64
+): boolean {
+  return inspectCameraPanFromAnchor(anchorGray, currGray, gridSize).panned;
 }
 
 export function computeBoxIoU(a: BoundingBox2D, b: BoundingBox2D): number {

@@ -281,7 +281,6 @@ export function UploadPhotosDialog({
     } catch (err) {
       if (runIdRef.current !== myRunId) return;
       logClientError('uploadPhotosPipeline', err, {
-        houseId: activeHouse.houseId,
         fileCount: batchFiles.length,
       });
       setErrorMessage(

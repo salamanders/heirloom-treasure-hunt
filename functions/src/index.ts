@@ -1383,7 +1383,7 @@ export const reportClientDiagnostic = onCall(
       typeof val === 'string' ? val.slice(0, max) : '';
 
     const sharedMeta = {
-      uid: request.auth?.uid ?? 'anonymous',
+      signedIn: Boolean(request.auth?.uid),
       ua: safe(env.ua, 240),
       screen: safe(env.screen, 40),
       online: typeof env.online === 'boolean' ? env.online : undefined,

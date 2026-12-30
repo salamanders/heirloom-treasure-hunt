@@ -49,7 +49,7 @@ export function useHouseProximity({
         if (!active) return;
         const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
         setProximityStatus('error');
-        logClientError('scan_proximity_check', err, { houseId });
+        logClientError('scan_proximity_check', err);
         if (code === 'geo/permission-denied') {
           callbacksRef.current.onError(
             'Location Access Needed',

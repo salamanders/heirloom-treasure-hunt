@@ -219,8 +219,7 @@ export async function houseHasFewItems(
   } catch (err) {
     logClientWarn(
       'houseHasFewItems',
-      err instanceof Error ? err.message : String(err),
-      { houseId }
+      err instanceof Error ? err.message : String(err)
     );
     return false;
   }

@@ -24,6 +24,7 @@ import {
   didCameraPanFromAnchor,
   extractSmallGrayscale,
   getBoxAreaRatio,
+  inspectCameraPanFromAnchor,
   materializeFrameDataUrl,
   sceneHashDistance,
 } from '../vision/frameAnalyzer';
@@ -70,6 +71,13 @@ interface ActiveFocusSession {
   bestOverviewSharpness: number;
   photos: CapturedPreviewPhoto[];
   lastUpdatedAtMs: number;
+}
+
+interface PinnedBoxTraceMeta {
+  pinnedAtMs: number;
+  boxes: number;
+  greenBoxes: number;
+  completedBoxes: number;
 }
 
 interface UseHistoryScannerOptions {
@@ -141,6 +149,8 @@ export function useHistoryScanner({
   const lastAnnouncedFindIdRef = useRef<string | null>(null);
   const seenSavedIdsRef = useRef<Set<string>>(new Set());
   const deletedSavedIdsRef = useRef<Set<string>>(new Set());
+  const boxTraceSeqRef = useRef<number>(0);
+  const pinnedTraceMetaRef = useRef<PinnedBoxTraceMeta | null>(null);
 
   const lastAccelMagRef = useRef<number | null>(null);
   const latestAccelDeltaRef = useRef<number>(0);
@@ -159,6 +169,33 @@ export function useHistoryScanner({
   const overlaysVisibleRef = useRef<boolean>(false);
   overlaysVisibleRef.current = overlaysVisible;
   const [errorBanner, setErrorBanner] = useState<ActionableError | null>(null);
+
+  // Emits strictly anonymous numeric/enum box transitions (never item labels, room text, or IDs).
+  const logBoxTrace = useCallback(
+    (event: string, stats: Record<string, number | boolean | string>) => {
+      const seq = ++boxTraceSeqRef.current;
+      logClientWarn('box_lifecycle', `#${seq} ${event}`, { event, ...stats });
+    },
+    []
+  );
+
+  const consumePinnedTraceForClear = useCallback(
+    (reason: string, extra?: Record<string, number | boolean | string>) => {
+      const prev = pinnedTraceMetaRef.current;
+      if (!prev) return;
+      pinnedTraceMetaRef.current = null;
+      logBoxTrace(reason, {
+        msVisible: Math.max(0, Date.now() - prev.pinnedAtMs),
+        prevBoxes: prev.boxes,
+        prevGreen: prev.greenBoxes,
+        prevCompleted: prev.completedBoxes,
+        hasFocus: Boolean(activeFocusRef.current),
+        stage: stageRef.current,
+        ...extra,
+      });
+    },
+    [logBoxTrace]
+  );
 
   const cancelPendingFadeClear = useCallback(() => {
     if (fadeClearTimerRef.current !== null) {
@@ -184,42 +221,56 @@ export function useHistoryScanner({
    * Immediately clears 2D boxes on the viewfinder while preserving `activeFocusRef`
    * so hand shake while picking up and flipping an object never causes camera-shake amnesia.
    */
-  const clearLiveBoxesOnly = useCallback(() => {
-    cancelPendingFadeClear();
-    pinnedAnchorGrayRef.current = null;
-    lastPanWatchGrayRef.current = null;
-    liveOverlayBoxesRef.current = [];
-    setOverlaysVisible(false);
-    setFloatingTags([]);
-    paintOverlay([], false);
-  }, [cancelPendingFadeClear, paintOverlay]);
+  const clearLiveBoxesOnly = useCallback(
+    (reason: string = 'cleared_immediate') => {
+      consumePinnedTraceForClear(reason);
+      cancelPendingFadeClear();
+      pinnedAnchorGrayRef.current = null;
+      lastPanWatchGrayRef.current = null;
+      liveOverlayBoxesRef.current = [];
+      setOverlaysVisible(false);
+      setFloatingTags([]);
+      paintOverlay([], false);
+    },
+    [cancelPendingFadeClear, consumePinnedTraceForClear, paintOverlay]
+  );
 
   /**
    * Smoothly fades out currently pinned tags and outlines via CSS opacity when the camera pans,
    * then clears stale DOM/canvas nodes after the fade completes.
    */
-  const fadeOutLiveBoxesOnly = useCallback(() => {
-    pinnedAnchorGrayRef.current = null;
-    lastPanWatchGrayRef.current = null;
-    setOverlaysVisible(false);
-    cancelPendingFadeClear();
-    fadeClearTimerRef.current = window.setTimeout(() => {
-      fadeClearTimerRef.current = null;
-      liveOverlayBoxesRef.current = [];
-      setFloatingTags([]);
-      paintOverlay([], false);
-    }, OVERLAY_FADE_MS);
-  }, [cancelPendingFadeClear, paintOverlay]);
+  const fadeOutLiveBoxesOnly = useCallback(
+    (
+      reason: string = 'faded_unspecified',
+      extra?: Record<string, number | boolean | string>
+    ) => {
+      consumePinnedTraceForClear(reason, extra);
+      pinnedAnchorGrayRef.current = null;
+      lastPanWatchGrayRef.current = null;
+      setOverlaysVisible(false);
+      cancelPendingFadeClear();
+      fadeClearTimerRef.current = window.setTimeout(() => {
+        fadeClearTimerRef.current = null;
+        liveOverlayBoxesRef.current = [];
+        setFloatingTags([]);
+        paintOverlay([], false);
+      }, OVERLAY_FADE_MS);
+    },
+    [cancelPendingFadeClear, consumePinnedTraceForClear, paintOverlay]
+  );
 
   const releaseActiveFocus = useCallback(() => {
     activeFocusRef.current = null;
     setCapturedPhotos([]);
   }, []);
 
-  const clearAllTrackingAndFocus = useCallback(() => {
-    releaseActiveFocus();
-    clearLiveBoxesOnly();
-  }, [clearLiveBoxesOnly, releaseActiveFocus]);
+  const clearAllTrackingAndFocus = useCallback(
+    (reason: string = 'cleared_reset') => {
+      releaseActiveFocus();
+      clearLiveBoxesOnly(reason);
+    },
+    [clearLiveBoxesOnly, releaseActiveFocus]
+  );
 
   const resolveSavedItemForId = useCallback(
     (id: string | null | undefined): HistoryItem | null => {
@@ -455,7 +506,7 @@ export function useHistoryScanner({
       stageRef.current === 'guide-closer' ||
       stageRef.current === 'tagged-live'
     ) {
-      clearAllTrackingAndFocus();
+      clearAllTrackingAndFocus('cleared_page_hidden');
       flowTokenRef.current += 1;
       scoutInFlightRef.current = false;
     }
@@ -477,7 +528,7 @@ export function useHistoryScanner({
       guidanceLockedUntilRef.current = 0;
       pendingGuideResetRef.current = false;
       clearScoutSceneMemory();
-      clearAllTrackingAndFocus();
+      clearAllTrackingAndFocus('cleared_wake_reset');
       setStage('scouting');
       setGuidanceHeading(INITIAL_GUIDE_HEADING);
       setGuidanceText(INITIAL_GUIDE_TEXT);
@@ -512,7 +563,7 @@ export function useHistoryScanner({
   const handleProximityBlocked = useCallback(
     (distanceMeters: number, maxRadiusMeters: number = 150) => {
       setErrorBanner(null);
-      clearAllTrackingAndFocus();
+      clearAllTrackingAndFocus('cleared_outside_house');
       setStage('outside-house-blocked');
       setGuidanceHeading('Outside the Family House Area');
       setGuidanceText(
@@ -614,7 +665,7 @@ export function useHistoryScanner({
       flowTokenRef.current += 1;
       scoutInFlightRef.current = false;
       clearScoutSceneMemory();
-      clearAllTrackingAndFocus();
+      clearAllTrackingAndFocus('cleared_view_inactive');
       burstBufferRef.current.clear();
       if (stageRef.current !== 'outside-house-blocked') {
         setStage('scouting');
@@ -644,20 +695,37 @@ export function useHistoryScanner({
       verifyAgainstLiveCamera: boolean = false
     ): boolean => {
       if (candidates.length === 0) {
-        clearLiveBoxesOnly();
+        clearLiveBoxesOnly('cleared_empty_candidates');
         return false;
       }
 
       const liveGray = frameCaptureRef.current.sampleGray64FromVideo();
-      if (
-        verifyAgainstLiveCamera &&
-        refGray64 &&
-        liveGray &&
-        didCameraPanFromAnchor(refGray64, liveGray, TRACKER_GRID_SIZE)
-      ) {
-        fadeOutLiveBoxesOnly();
-        clearScoutSceneMemory();
-        return false;
+      if (verifyAgainstLiveCamera && refGray64 && liveGray) {
+        const pan = inspectCameraPanFromAnchor(refGray64, liveGray, TRACKER_GRID_SIZE);
+        if (pan.panned) {
+          const hadVisible = Boolean(pinnedTraceMetaRef.current);
+          fadeOutLiveBoxesOnly('pin_aborted_live_pan', {
+            incomingBoxes: candidates.length,
+            corners: pan.cornerCount,
+            stillCorners: pan.stationaryCornerCount,
+            changedTiles: pan.changedTilesCount,
+          });
+          if (!hadVisible) {
+            logBoxTrace('pin_aborted_live_pan', {
+              msVisible: 0,
+              prevBoxes: 0,
+              prevGreen: 0,
+              incomingBoxes: candidates.length,
+              hasFocus: Boolean(activeFocusRef.current),
+              stage: stageRef.current,
+              corners: pan.cornerCount,
+              stillCorners: pan.stationaryCornerCount,
+              changedTiles: pan.changedTilesCount,
+            });
+          }
+          clearScoutSceneMemory();
+          return false;
+        }
       }
 
       const prevAnchor = pinnedAnchorGrayRef.current;
@@ -723,6 +791,35 @@ export function useHistoryScanner({
         });
       }
 
+      const greenBoxes = nextTags.filter(
+        (t) => t.status === 'focusing' || t.status === 'researching'
+      ).length;
+      const completedBoxes = nextTags.filter((t) => t.status === 'completed').length;
+      const prevMeta = pinnedTraceMetaRef.current;
+      const wasVisible = overlaysVisibleRef.current && Boolean(prevMeta);
+      if (
+        !wasVisible ||
+        prevMeta!.boxes !== nextTags.length ||
+        prevMeta!.greenBoxes !== greenBoxes ||
+        prevMeta!.completedBoxes !== completedBoxes
+      ) {
+        logBoxTrace('pinned', {
+          boxes: nextTags.length,
+          greenBoxes,
+          completedBoxes,
+          prevBoxes: prevMeta?.boxes ?? 0,
+          sameView: sameStationaryView,
+          hasFocus: Boolean(activeFocusRef.current),
+          stage: stageRef.current,
+        });
+      }
+      pinnedTraceMetaRef.current = {
+        pinnedAtMs: wasVisible ? prevMeta!.pinnedAtMs : Date.now(),
+        boxes: nextTags.length,
+        greenBoxes,
+        completedBoxes,
+      };
+
       cancelPendingFadeClear();
       const nextAnchor = sameStationaryView ? prevAnchor : liveGray ?? refGray64;
       pinnedAnchorGrayRef.current = nextAnchor;
@@ -739,6 +836,7 @@ export function useHistoryScanner({
       clearScoutSceneMemory,
       describeCandidateWorldTag,
       fadeOutLiveBoxesOnly,
+      logBoxTrace,
       paintOverlay,
     ]
   );
@@ -1080,7 +1178,23 @@ export function useHistoryScanner({
             matchedExistingItemId: focus.jobId ?? focus.matchedSavedId,
           };
 
-      pinSteadyCandidates([primaryBoxCandidate], params.refGray64, false, null, true);
+      const prevBoxesBeforeFollowup = pinnedTraceMetaRef.current?.boxes ?? 0;
+      const prevGreenBeforeFollowup = pinnedTraceMetaRef.current?.greenBoxes ?? 0;
+      const pinnedOk = pinSteadyCandidates(
+        [primaryBoxCandidate],
+        params.refGray64,
+        false,
+        null,
+        true
+      );
+      logBoxTrace('followup_photo', {
+        kind: params.isDetail ? 'new_clue' : 'better_overview',
+        prevBoxes: prevBoxesBeforeFollowup,
+        prevGreen: prevGreenBeforeFollowup,
+        scoutBoxes: params.trackedItems.length,
+        pinnedOk,
+        photoCount: focus.photos.length,
+      });
 
       guidanceLockedUntilRef.current = now + MIN_GUIDANCE_DWELL_MS;
       setStage('tagged-live');
@@ -1097,7 +1211,7 @@ export function useHistoryScanner({
       );
       return true;
     },
-    [pinSteadyCandidates]
+    [logBoxTrace, pinSteadyCandidates]
   );
 
   const runScoutPass = useCallback(
@@ -1196,28 +1310,43 @@ export function useHistoryScanner({
             logClientWarn(
               'repeated_empty_scout',
               '3 consecutive room scouts returned 0 items',
-              { model: result.modelUsed, roomSummary: result.roomSummary }
+              { model: result.modelUsed }
             );
           }
 
           // Never erase already-pinned tags if a background re-check comes back empty while the camera is still aimed at the same view!
-          const stillAimedAtPinnedView =
+          const emptyPan =
             overlaysVisibleRef.current &&
             floatingTagsRef.current.length > 0 &&
-            Boolean(
-              pinnedAnchorGrayRef.current &&
-                !didCameraPanFromAnchor(
+            pinnedAnchorGrayRef.current
+              ? inspectCameraPanFromAnchor(
                   pinnedAnchorGrayRef.current,
                   params.refGray64,
                   TRACKER_GRID_SIZE
                 )
-            );
+              : null;
+          const stillAimedAtPinnedView = Boolean(emptyPan && !emptyPan.panned);
           if (stillAimedAtPinnedView) {
+            const prevMeta = pinnedTraceMetaRef.current;
+            logBoxTrace('empty_scout_kept', {
+              msVisible: prevMeta ? Math.max(0, Date.now() - prevMeta.pinnedAtMs) : 0,
+              boxes: prevMeta?.boxes ?? floatingTagsRef.current.length,
+              greenBoxes: prevMeta?.greenBoxes ?? 0,
+              hasFocus: Boolean(liveFocus),
+              relation,
+              emptyStreak: consecutiveEmptyScoutsRef.current,
+            });
             return;
           }
 
           // Keep activeFocusRef intact on empty frames (e.g., setting phone on table to use two hands to flip a heavy bowl!).
-          fadeOutLiveBoxesOnly();
+          fadeOutLiveBoxesOnly('cleared_empty_scout', {
+            relation,
+            emptyStreak: consecutiveEmptyScoutsRef.current,
+            corners: emptyPan?.cornerCount ?? -1,
+            stillCorners: emptyPan?.stationaryCornerCount ?? -1,
+            changedTiles: emptyPan?.changedTilesCount ?? -1,
+          });
           if (!activeFocusRef.current) {
             setStage('scouting');
             if (Date.now() >= guidanceLockedUntilRef.current) {
@@ -1386,7 +1515,6 @@ export function useHistoryScanner({
         if (flowTokenRef.current !== myToken) return;
         logClientError('runScoutPass', err, {
           stage: stageRef.current,
-          houseId: houseRef.current.houseId,
           model: getActiveModelNames().stage2Coach,
         });
         recoverToScoutingOnError(
@@ -1409,6 +1537,7 @@ export function useHistoryScanner({
       clearScoutSceneMemory,
       fadeOutLiveBoxesOnly,
       focusOnCandidate,
+      logBoxTrace,
       pinSteadyCandidates,
       recoverToScoutingOnError,
       releaseActiveFocus,
@@ -1430,9 +1559,9 @@ export function useHistoryScanner({
 
     let consecutivePanTicks = 0;
 
-    const handleCameraPanned = () => {
+    const handleCameraPanned = (extra: Record<string, number | boolean | string>) => {
       // Fade out only 2D boxes; keep activeFocusRef so hand movement while flipping an object never loses focus!
-      fadeOutLiveBoxesOnly();
+      fadeOutLiveBoxesOnly('cleared_pan_watcher', extra);
       clearScoutSceneMemory();
       if (!activeFocusRef.current) {
         pendingGuideResetRef.current = true;
@@ -1455,14 +1584,21 @@ export function useHistoryScanner({
       lastPanWatchGrayRef.current = gray64;
 
       const anchor = pinnedAnchorGrayRef.current;
-      const panned = anchor
-        ? didCameraPanFromAnchor(anchor, gray64, TRACKER_GRID_SIZE)
-        : stepDelta >= WHIP_PAN_STEP_DELTA;
+      const panStats = anchor
+        ? inspectCameraPanFromAnchor(anchor, gray64, TRACKER_GRID_SIZE)
+        : null;
+      const panned = panStats ? panStats.panned : stepDelta >= WHIP_PAN_STEP_DELTA;
 
       if (panned) {
         consecutivePanTicks += 1;
         if (stepDelta >= WHIP_PAN_STEP_DELTA || consecutivePanTicks >= 2) {
-          handleCameraPanned();
+          handleCameraPanned({
+            stepDelta: Math.round(stepDelta * 10) / 10,
+            panTicks: consecutivePanTicks,
+            corners: panStats?.cornerCount ?? -1,
+            stillCorners: panStats?.stationaryCornerCount ?? -1,
+            changedTiles: panStats?.changedTilesCount ?? -1,
+          });
         }
       } else {
         consecutivePanTicks = 0;
@@ -1501,7 +1637,7 @@ export function useHistoryScanner({
 
       const restStatus = restDetectorRef.current.update(delta, tickNow, accelDelta);
       if (restStatus.justPaused) {
-        clearAllTrackingAndFocus();
+        clearAllTrackingAndFocus('cleared_resting_pause');
         setStage('idle-resting');
         setGuidanceHeading('Paused While Phone Is Resting');
         setGuidanceText(

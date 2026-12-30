@@ -644,8 +644,6 @@ export class BackgroundResearchQueue {
       job.failed = true;
       job.completedAtMs = this.now();
       logClientError('backgroundResearchQueue', err, {
-        houseId: job.house.houseId,
-        workingTitle: job.workingTitle,
         model: isPhotoOnly ? 'photo-only' : getActiveModelNames().stage3Historian,
         photoCount: candidatePhotos.length,
       });

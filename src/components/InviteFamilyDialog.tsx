@@ -66,7 +66,7 @@ export function InviteFamilyDialog({
         onHouseUpdated({ ...house, sixDigitCode });
       } catch (err) {
         if (!active) return;
-        logClientError('fetchHouseInviteCode', err, { houseId: house.houseId });
+        logClientError('fetchHouseInviteCode', err);
         setCodeError(
           toActionableError(err, {
             whatHappened: 'Could not load the six-digit house code right now.',
@@ -115,7 +115,7 @@ export function InviteFamilyDialog({
       setOtherCodeInput('');
       setMergeSuccess(`Both houses are now combined under ${mergedHouse.nickname}.`);
     } catch (err) {
-      logClientError('mergeFamilyHouses', err, { houseId: house.houseId });
+      logClientError('mergeFamilyHouses', err);
       setMergeError(
         toActionableError(err, {
           whatHappened: 'Could not combine those two houses.',

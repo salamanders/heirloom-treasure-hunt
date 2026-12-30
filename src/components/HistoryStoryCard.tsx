@@ -69,7 +69,7 @@ export function HistoryStoryCard({
       await onRemoveItem();
       confirmDialogRef.current?.close();
     } catch (err) {
-      logClientError('removeHouseItem', err, { itemId: item.id });
+      logClientError('removeHouseItem', err);
       setRemoveError(
         toActionableError(err, {
           whatHappened: 'Could not remove this item right now.',

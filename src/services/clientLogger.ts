@@ -178,6 +178,7 @@ function getBatcher(): DiagnosticBatcher {
   if (!sharedBatcher) {
     sharedBatcher = new DiagnosticBatcher({
       send: async (payload) => {
+        if (import.meta.env.MODE === 'test') return;
         const services = getLiveFirebaseServices();
         if (!services) return;
         const fn = httpsCallable<DiagnosticBatchPayload, { logged: boolean }>(

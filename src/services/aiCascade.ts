@@ -102,7 +102,7 @@ function extractJsonObject(rawText: string, stageName: string): Record<string, u
     if (firstBrace >= 0 && lastBrace > firstBrace) {
       try {
         logClientWarn('malformed_ai_json', `${stageName} needed brace extraction fallback`, {
-          preview: trimmed.slice(0, 120),
+          length: trimmed.length,
         });
         return JSON.parse(candidate.slice(firstBrace, lastBrace + 1)) as Record<string, unknown>;
       } catch {
@@ -110,7 +110,7 @@ function extractJsonObject(rawText: string, stageName: string): Record<string, u
       }
     }
     logClientWarn('malformed_ai_json', `${stageName} returned unparseable JSON`, {
-      preview: trimmed.slice(0, 120),
+      length: trimmed.length,
     });
     return null;
   }
