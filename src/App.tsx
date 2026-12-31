@@ -601,7 +601,9 @@ function App() {
               setItems((prev) => removeItemFromList(prev, itemId));
               setLatestCompletedFind((prev) => (prev?.id === itemId ? null : prev));
             }}
-            onLookAround={openCameraOverList}
+            onLookAround={
+              inRangeHouseId === activeHouse.houseId ? openCameraOverList : undefined
+            }
             onOpenUpload={openPhotoPicker}
             onOpenInvite={
               inRangeHouseId === activeHouse.houseId ? () => setInviteOpen(true) : undefined

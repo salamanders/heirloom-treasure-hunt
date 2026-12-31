@@ -1,4 +1,4 @@
-import { act } from 'react';
+import { act, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HouseMembership, HistoryItem, UserProfile } from '../types/history';
@@ -79,16 +79,25 @@ vi.mock('../services/houseService', async () => {
 
 vi.mock('../components/CameraScanView', () => ({
   CameraScanView: ({
+    house,
     onViewLeaderboard,
+    onProximityChange,
   }: {
+    house: HouseMembership;
     onViewLeaderboard: () => void;
-  }) => (
-    <div data-testid="camera-scan-mock">
-      <button type="button" id="nav-leaderboard-btn" onClick={onViewLeaderboard}>
-        History List
-      </button>
-    </div>
-  ),
+    onProximityChange?: (houseId: string, inRange: boolean) => void;
+  }) => {
+    useEffect(() => {
+      onProximityChange?.(house.houseId, !mockState.allOutside);
+    }, [house.houseId, onProximityChange]);
+    return (
+      <div data-testid="camera-scan-mock">
+        <button type="button" id="nav-leaderboard-btn" onClick={onViewLeaderboard}>
+          History List
+        </button>
+      </div>
+    );
+  },
 }));
 
 import { resolveStartingHouse } from '../services/houseService';

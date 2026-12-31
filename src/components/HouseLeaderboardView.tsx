@@ -12,7 +12,7 @@ interface HouseLeaderboardViewProps {
   onSelectHouse?: (house: HouseMembership) => void;
   onAddAnotherHouse?: () => void;
   onRemoveItem?: (itemId: string) => Promise<void>;
-  onLookAround: () => void;
+  onLookAround?: () => void;
   onOpenUpload?: () => void;
   onOpenInvite?: () => void;
   selectedItemId?: string | null;
@@ -64,7 +64,7 @@ export function HouseLeaderboardView({
         item={selectedItem}
         primaryBottomActionLabel="History List"
         onPrimaryBottomAction={closeItem}
-        secondaryBottomActionLabel="Look Around"
+        secondaryBottomActionLabel={onLookAround ? 'Look Around' : undefined}
         onSecondaryBottomAction={onLookAround}
         onRemoveItem={
           onRemoveItem
@@ -172,18 +172,22 @@ export function HouseLeaderboardView({
 
       <BottomActionBar
         actions={[
-          {
-            id: 'nav-scan-btn',
-            label: 'Look Around',
-            variant: 'primary',
-            onClick: onLookAround,
-          },
+          ...(onLookAround
+            ? [
+                {
+                  id: 'nav-scan-btn',
+                  label: 'Look Around',
+                  variant: 'primary' as const,
+                  onClick: onLookAround,
+                },
+              ]
+            : []),
           ...(onOpenUpload
             ? [
                 {
                   id: 'nav-upload-btn',
                   label: 'Add Photos',
-                  variant: 'secondary' as const,
+                  variant: (onLookAround ? 'secondary' : 'primary') as 'primary' | 'secondary',
                   onClick: onOpenUpload,
                 },
               ]
