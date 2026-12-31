@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import type {
   CompletedFindSummary,
   FloatingWorldTag,
@@ -25,6 +25,7 @@ interface CameraScanViewProps {
   onViewLeaderboard: () => void;
   onOpenUpload?: () => void;
   onOpenInvite: () => void;
+  onProximityChange?: (houseId: string, inRange: boolean) => void;
   onSwitchOrAddHouse?: () => void;
 }
 
@@ -85,6 +86,7 @@ export function CameraScanView({
   onViewLeaderboard,
   onOpenUpload,
   onOpenInvite,
+  onProximityChange,
   onSwitchOrAddHouse,
 }: CameraScanViewProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -108,6 +110,15 @@ export function CameraScanView({
     onAllowed: scanner.handleProximityAllowed,
     onError: scanner.handleProximityError,
   });
+
+  const onProximityChangeRef = useRef(onProximityChange);
+  onProximityChangeRef.current = onProximityChange;
+
+  useEffect(() => {
+    if (proximityStatus === 'allowed' || proximityStatus === 'blocked' || proximityStatus === 'error') {
+      onProximityChangeRef.current?.(house.houseId, proximityStatus === 'allowed');
+    }
+  }, [house.houseId, proximityStatus]);
 
   const { cameraError } = useCameraStream({
     videoRef,
@@ -272,14 +283,16 @@ export function CameraScanView({
                 Add Photos
               </button>
             )}
-            <button
-              type="button"
-              id="nav-invite-btn"
-              className="btn btn-secondary bottom-bar-btn"
-              onClick={onOpenInvite}
-            >
-              Invite Family
-            </button>
+            {proximityStatus === 'allowed' && (
+              <button
+                type="button"
+                id="nav-invite-btn"
+                className="btn btn-secondary bottom-bar-btn"
+                onClick={onOpenInvite}
+              >
+                Invite Family
+              </button>
+            )}
           </nav>
         </div>
       </div>

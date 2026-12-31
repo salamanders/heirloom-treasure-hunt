@@ -14,7 +14,7 @@ interface HouseLeaderboardViewProps {
   onRemoveItem?: (itemId: string) => Promise<void>;
   onLookAround: () => void;
   onOpenUpload?: () => void;
-  onOpenInvite: () => void;
+  onOpenInvite?: () => void;
   selectedItemId?: string | null;
   onSelectItem?: (itemId: string) => void;
   onCloseItem?: () => void;
@@ -188,12 +188,16 @@ export function HouseLeaderboardView({
                 },
               ]
             : []),
-          {
-            id: 'nav-invite-btn',
-            label: 'Invite Family',
-            variant: 'secondary',
-            onClick: onOpenInvite,
-          },
+          ...(onOpenInvite
+            ? [
+                {
+                  id: 'nav-invite-btn',
+                  label: 'Invite Family',
+                  variant: 'secondary' as const,
+                  onClick: onOpenInvite,
+                },
+              ]
+            : []),
         ]}
       />
     </>

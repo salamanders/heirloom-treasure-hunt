@@ -82,6 +82,7 @@ function App() {
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [houses, setHouses] = useState<HouseMembership[]>([]);
   const [activeHouse, setActiveHouse] = useState<HouseMembership | null>(null);
+  const [inRangeHouseId, setInRangeHouseId] = useState<string | null>(null);
   const [returnScreenAfterGate, setReturnScreenAfterGate] = useState<'scan' | 'leaderboard'>('leaderboard');
   const [checkingHouse, setCheckingHouse] = useState(false);
   const [items, setItems] = useState<HistoryItem[]>([]);
@@ -348,6 +349,7 @@ function App() {
         setUser(null);
         setHouses([]);
         setActiveHouse(null);
+        setInRangeHouseId(null);
         setCheckingHouse(false);
         replaceHistoryView('welcome', null);
         return;
@@ -450,6 +452,7 @@ function App() {
       const coords = await requestBrowserCoordinates();
       const joined = await joinFamilyHouse(sixDigitCode, coords);
       setHouses((prev) => [joined, ...prev.filter((h) => h.houseId !== joined.houseId)]);
+      setInRangeHouseId(joined.houseId);
       selectHouse(joined, 'scan');
     } catch (err) {
       logClientError('join_house', err);
@@ -472,6 +475,7 @@ function App() {
       const coords = await requestBrowserCoordinates();
       const created = await createFamilyHouse(nickname, coords);
       setHouses((prev) => [created, ...prev.filter((h) => h.houseId !== created.houseId)]);
+      setInRangeHouseId(created.houseId);
       selectHouse(created, 'scan');
       setInviteOpen(true);
     } catch (err) {
@@ -559,6 +563,11 @@ function App() {
               onViewLeaderboard={navigateToList}
               onOpenUpload={openPhotoPicker}
               onOpenInvite={() => setInviteOpen(true)}
+              onProximityChange={(houseId, inRange) => {
+                setInRangeHouseId((prev) =>
+                  inRange ? houseId : prev === houseId ? null : prev
+                );
+              }}
               onSwitchOrAddHouse={() => {
                 setErrorMessage(null);
                 setReturnScreenAfterGate('scan');
@@ -594,7 +603,9 @@ function App() {
             }}
             onLookAround={openCameraOverList}
             onOpenUpload={openPhotoPicker}
-            onOpenInvite={() => setInviteOpen(true)}
+            onOpenInvite={
+              inRangeHouseId === activeHouse.houseId ? () => setInviteOpen(true) : undefined
+            }
           />
         )}
       </main>
