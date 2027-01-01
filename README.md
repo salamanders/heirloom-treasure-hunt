@@ -50,6 +50,7 @@ npm --prefix functions install && npm --prefix functions run build
 - **Firebase Web App ID**: `1:518158985522:web:d0492ad6e4dfb25ee6cf2b` (`Hidden History`)
 - **Region**: `us-central1`
 - **Hosting URL**: https://vibe-coding-sandbox.web.app
+- **Vision test pages**: `/test-vision` and `/test-ar` ship from `public/` with every deploy — see [docs/vision-lab.md](docs/vision-lab.md).
 
 If `.env.local` is missing on a fresh VM, write it directly (all values are public client config, no secrets):
 

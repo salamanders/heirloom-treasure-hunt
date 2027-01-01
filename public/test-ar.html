@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Pixel 4 WebXR AR Test</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      background: #000; color: #fff; font-family: system-ui, -apple-system, sans-serif;
+      overflow: hidden;
+    }
+    #gl-canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+    #xr-overlay {
+      position: fixed; inset: 0; width: 100%; height: 100%;
+      pointer-events: none; z-index: 25;
+    }
+    #box-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    #hud {
+      position: fixed; left: 10px; right: 10px; bottom: max(12px, env(safe-area-inset-bottom));
+      background: rgba(0, 0, 0, 0.75); color: #fff; border: 1px solid rgba(255,255,255,0.22);
+      border-radius: 10px; padding: 8px 12px; font-size: 12px; line-height: 1.35;
+      backdrop-filter: blur(6px); z-index: 30; pointer-events: auto;
+      font-variant-numeric: tabular-nums;
+    }
+    #hud.ok { border-color: rgba(34,197,94,0.85); }
+    #hud.err { border-color: rgba(239,68,68,0.9); color: #fecaca; }
+    #start-wrap {
+      position: fixed; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 14px; background: #000; z-index: 20;
+      padding: 24px; text-align: center;
+    }
+    #btn-start {
+      font: inherit; font-size: 17px; font-weight: 700; padding: 14px 28px; border-radius: 12px;
+      border: 0; background: #22c55e; color: #052e16; cursor: pointer;
+    }
+    #btn-start:disabled { opacity: 0.5; }
+    #btn-start:active { transform: scale(0.98); }
+    .hint { font-size: 13px; color: #a1a1aa; max-width: 340px; }
+  </style>
+</head>
+<body>
+  <canvas id="gl-canvas"></canvas>
+
+  <div id="xr-overlay">
+    <canvas id="box-canvas"></canvas>
+    <div id="hud">Ready. Tap Start AR on a Pixel 4 (or ARCore Chrome phone).</div>
+  </div>
+
+  <div id="start-wrap">
+    <button id="btn-start">Start AR</button>
+    <div class="hint">WebXR ARCore 6DoF + stereo depth + YOLOE-11s-PF + SigLIP 2 + DINOv3 (~111 MB, cached; skips Depth V2). Tap HUD anytime to reset 3D map.</div>
+  </div>
+
+  <script type="module">
+    const glCanvas = document.getElementById('gl-canvas');
+    const xrOverlay = document.getElementById('xr-overlay');
+    const boxCanvas = document.getElementById('box-canvas');
+    const ctx = boxCanvas.getContext('2d');
+    const hud = document.getElementById('hud');
+    const startWrap = document.getElementById('start-wrap');
+    const btnStart = document.getElementById('btn-start');
+
+    const worker = new Worker('/test-vision-assets/test-vision-worker.js?v=4', { type: 'module' });
+
+    let session = null;
+    let gl = null;
+    let glBinding = null;
+    let refSpace = null;
+    let camProg = null;
+    let camPosLoc = -1;
+    let camSamplerLoc = null;
+    let camQuadBuf = null;
+    let readFbo = null;
+    let readTex = null;
+    let readW = 0, readH = 0;
+    let readPixelsBuf = null;
+
+    let workerBusy = false;
+    let lastCapTime = 0;
+    let pendingMeta = null; // { camToWorld, proj, invProj, depthGrid, gridN, hasDepth }
+    let gpuText = 'Checking...';
+    let lastEp = '';
+    let lastDetMs = 0;
+    let lastModelStatus = '';
+
+    // 3D persistent object map
+    const map3d = []; // [{ id, pos:[x,y,z], halfW, halfH, name, mat, detLabel, emb:Float32Array|null, count, lastSeen }]
+    let nextId = 1;
+
+    // Live diagnostics
+    let arFrames = 0, arFps = 0, lastFpsT = performance.now();
+    let hasPose = false, hasDepthNow = false, hasCamNow = false;
+
+    function setHud(text, cls = '') {
+      hud.textContent = text;
+      hud.className = cls;
+    }
+
+    hud.addEventListener('click', () => {
+      if (!session) return;
+      map3d.length = 0;
+      nextId = 1;
+      worker.postMessage({ type: 'clearGallery' });
+      lastModelStatus = '3D map cleared';
+    });
+
+    // -------- Pure JS 4x4 Column-Major Matrix Helpers --------
+    function invert4x4(m) {
+      const inv = new Float32Array(16);
+      inv[0] = m[5]*m[10]*m[15] - m[5]*m[11]*m[14] - m[9]*m[6]*m[15] + m[9]*m[7]*m[14] + m[13]*m[6]*m[11] - m[13]*m[7]*m[10];
+      inv[4] = -m[4]*m[10]*m[15] + m[4]*m[11]*m[14] + m[8]*m[6]*m[15] - m[8]*m[7]*m[14] - m[12]*m[6]*m[11] + m[12]*m[7]*m[10];
+      inv[8] = m[4]*m[9]*m[15] - m[4]*m[11]*m[13] - m[8]*m[5]*m[15] + m[8]*m[7]*m[13] + m[12]*m[5]*m[11] - m[12]*m[7]*m[9];
+      inv[12] = -m[4]*m[9]*m[14] + m[4]*m[10]*m[13] + m[8]*m[5]*m[14] - m[8]*m[6]*m[13] - m[12]*m[5]*m[10] + m[12]*m[6]*m[9];
+      inv[1] = -m[1]*m[10]*m[15] + m[1]*m[11]*m[14] + m[9]*m[2]*m[15] - m[9]*m[3]*m[14] - m[13]*m[2]*m[11] + m[13]*m[3]*m[10];
+      inv[5] = m[0]*m[10]*m[15] - m[0]*m[11]*m[14] - m[8]*m[2]*m[15] + m[8]*m[3]*m[14] + m[12]*m[2]*m[11] - m[12]*m[3]*m[10];
+      inv[9] = -m[0]*m[9]*m[15] + m[0]*m[11]*m[13] + m[8]*m[1]*m[15] - m[8]*m[3]*m[13] - m[12]*m[1]*m[11] + m[12]*m[3]*m[9];
+      inv[13] = m[0]*m[9]*m[14] - m[0]*m[10]*m[13] - m[8]*m[1]*m[14] + m[8]*m[2]*m[13] + m[12]*m[1]*m[10] - m[12]*m[2]*m[9];
+      inv[2] = m[1]*m[6]*m[15] - m[1]*m[7]*m[14] - m[5]*m[2]*m[15] + m[5]*m[3]*m[14] + m[13]*m[2]*m[7] - m[13]*m[3]*m[6];
+      inv[6] = -m[0]*m[6]*m[15] + m[0]*m[7]*m[14] + m[4]*m[2]*m[15] - m[4]*m[3]*m[14] - m[12]*m[2]*m[7] + m[12]*m[3]*m[6];
+      inv[10] = m[0]*m[5]*m[15] - m[0]*m[7]*m[13] - m[4]*m[1]*m[15] + m[4]*m[3]*m[13] + m[12]*m[1]*m[7] - m[12]*m[3]*m[5];
+      inv[14] = -m[0]*m[5]*m[14] + m[0]*m[6]*m[13] + m[4]*m[1]*m[14] - m[4]*m[2]*m[13] - m[12]*m[1]*m[6] + m[12]*m[2]*m[5];
+      inv[3] = -m[1]*m[6]*m[11] + m[1]*m[7]*m[10] + m[5]*m[2]*m[11] - m[5]*m[3]*m[10] - m[9]*m[2]*m[7] + m[9]*m[3]*m[6];
+      inv[7] = m[0]*m[6]*m[11] - m[0]*m[7]*m[10] - m[4]*m[2]*m[11] + m[4]*m[3]*m[10] + m[8]*m[2]*m[7] - m[8]*m[3]*m[6];
+      inv[11] = -m[0]*m[5]*m[11] + m[0]*m[7]*m[9] + m[4]*m[1]*m[11] - m[4]*m[3]*m[9] - m[8]*m[1]*m[7] + m[8]*m[3]*m[5];
+      inv[15] = m[0]*m[5]*m[10] - m[0]*m[6]*m[9] - m[4]*m[1]*m[10] + m[4]*m[2]*m[9] + m[8]*m[1]*m[6] - m[8]*m[2]*m[5];
+      let det = m[0]*inv[0] + m[1]*inv[4] + m[2]*inv[8] + m[3]*inv[12];
+      if (!det || Math.abs(det) < 1e-12) return null;
+      det = 1 / det;
+      for (let i = 0; i < 16; i++) inv[i] *= det;
+      return inv;
+    }
+
+    function transformVec4(m, x, y, z, w) {
+      return [
+        m[0]*x + m[4]*y + m[8]*z + m[12]*w,
+        m[1]*x + m[5]*y + m[9]*z + m[13]*w,
+        m[2]*x + m[6]*y + m[10]*z + m[14]*w,
+        m[3]*x + m[7]*y + m[11]*z + m[15]*w,
+      ];
+    }
+
+    function dotVec(a, b) {
+      let s = 0;
+      for (let i = 0; i < a.length; i++) s += a[i] * b[i];
+      return s;
+    }
+
+    function dist3(a, b) {
+      const dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+      return Math.sqrt(dx*dx + dy*dy + dz*dz);
+    }
+
+    // -------- WebGL2 Camera Texture Readback --------
+    function initCameraReadbackShader() {
+      const vsSrc = `#version 300 es
+        in vec2 aPos;
+        out vec2 vUv;
+        void main() {
+          vUv = vec2(aPos.x * 0.5 + 0.5, 0.5 - aPos.y * 0.5);
+          gl_Position = vec4(aPos, 0.0, 1.0);
+        }`;
+      const fsSrc = `#version 300 es
+        precision mediump float;
+        in vec2 vUv;
+        uniform sampler2D uCam;
+        out vec4 fragColor;
+        void main() {
+          fragColor = texture(uCam, vUv);
+        }`;
+      const compile = (type, src) => {
+        const sh = gl.createShader(type);
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+          throw new Error('Shader error: ' + gl.getShaderInfoLog(sh));
+        }
+        return sh;
+      };
+      camProg = gl.createProgram();
+      gl.attachShader(camProg, compile(gl.VERTEX_SHADER, vsSrc));
+      gl.attachShader(camProg, compile(gl.FRAGMENT_SHADER, fsSrc));
+      gl.linkProgram(camProg);
+      if (!gl.getProgramParameter(camProg, gl.LINK_STATUS)) {
+        throw new Error('Program link error: ' + gl.getProgramInfoLog(camProg));
+      }
+      camPosLoc = gl.getAttribLocation(camProg, 'aPos');
+      camSamplerLoc = gl.getUniformLocation(camProg, 'uCam');
+      camQuadBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, camQuadBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    }
+
+    function ensureReadFbo(srcW, srcH) {
+      const maxDim = 512;
+      const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+      const tw = Math.max(64, Math.round(srcW * scale));
+      const th = Math.max(64, Math.round(srcH * scale));
+      if (readFbo && readW === tw && readH === th) return;
+      if (readTex) gl.deleteTexture(readTex);
+      if (readFbo) gl.deleteFramebuffer(readFbo);
+      readW = tw; readH = th;
+      readTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, readTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, tw, th, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      readFbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, readFbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, readTex, 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      readPixelsBuf = new Uint8ClampedArray(tw * th * 4);
+    }
+
+    function captureCameraToImageData(camTex, camW, camH) {
+      ensureReadFbo(camW, camH);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, readFbo);
+      gl.viewport(0, 0, readW, readH);
+      gl.useProgram(camProg);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, camTex);
+      gl.uniform1i(camSamplerLoc, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, camQuadBuf);
+      gl.enableVertexAttribArray(camPosLoc);
+      gl.vertexAttribPointer(camPosLoc, 2, gl.FLOAT, false, 0, 0);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.readPixels(0, 0, readW, readH, gl.RGBA, gl.UNSIGNED_BYTE, readPixelsBuf);
+      // Immediately detach opaque WebXR camera texture (NEVER call deleteTexture on camTex)
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.bindBuffer(gl.ARRAY_BUFFER, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return new ImageData(new Uint8ClampedArray(readPixelsBuf), readW, readH);
+    }
+
+    function sampleDepthGrid(frame, view, N = 24) {
+      if (!frame.getDepthInformation) return null;
+      let depthInfo = null;
+      try { depthInfo = frame.getDepthInformation(view); } catch { return null; }
+      if (!depthInfo) return null;
+      const grid = new Float32Array(N * N);
+      let valid = 0;
+      for (let r = 0; r < N; r++) {
+        for (let c = 0; c < N; c++) {
+          let d = 0;
+          try { d = depthInfo.getDepthInMeters((c + 0.5) / N, (r + 0.5) / N); } catch { d = 0; }
+          if (d > 0.1 && d < 10.0) { grid[r * N + c] = d; valid++; }
+        }
+      }
+      return valid > 16 ? { grid, N } : null;
+    }
+
+    function medianDepthForBox(depthPack, box) {
+      if (!depthPack) return 1.5;
+      const { grid, N } = depthPack;
+      const x1 = Math.max(0, Math.floor(box[0] * N));
+      const y1 = Math.max(0, Math.floor(box[1] * N));
+      const x2 = Math.min(N - 1, Math.ceil(box[2] * N));
+      const y2 = Math.min(N - 1, Math.ceil(box[3] * N));
+      const vals = [];
+      for (let y = y1; y <= y2; y++) {
+        for (let x = x1; x <= x2; x++) {
+          const v = grid[y * N + x];
+          if (v > 0.1) vals.push(v);
+        }
+      }
+      if (!vals.length) return 1.5;
+      vals.sort((a, b) => a - b);
+      const med = vals[Math.floor(vals.length / 2)];
+      return Math.max(0.3, Math.min(6.0, med));
+    }
+
+    function fuseInto3DMap(dets, meta) {
+      if (!meta || !meta.invProj) return;
+      const { camToWorld, proj, invProj, depthPack } = meta;
+      const fx = Math.abs(proj[0]) || 1.5;
+      const fy = Math.abs(proj[5]) || 1.5;
+
+      for (const d of dets) {
+        const [x1, y1, x2, y2] = d.box;
+        const cx = (x1 + x2) * 0.5;
+        const cy = (y1 + y2) * 0.5;
+        const depthM = medianDepthForBox(depthPack, d.box);
+
+        // Unproject normalized top-down [0,1] center through invProj to camera space at z = -depthM
+        const ndcX = cx * 2 - 1;
+        const ndcY = 1 - cy * 2;
+        const rp = transformVec4(invProj, ndcX, ndcY, -1, 1);
+        const rw = rp[3] || 1;
+        const rx = rp[0] / rw, ry = rp[1] / rw, rz = rp[2] / rw;
+        const scale = Math.abs(rz) > 1e-4 ? (depthM / -rz) : depthM;
+        const wp = transformVec4(camToWorld, rx * scale, ry * scale, rz * scale, 1);
+        const worldPos = [wp[0], wp[1], wp[2]];
+        const halfW = Math.max(0.04, (x2 - x1) * depthM / fx);
+        const halfH = Math.max(0.04, (y2 - y1) * depthM / fy);
+        const emb = d.emb ? new Float32Array(d.emb) : null;
+
+        // Match by 3D proximity (<0.45 m) OR (0.45-0.75 m + DINOv3 >= 0.80)
+        let best = null, bestScore = Infinity;
+        for (const obj of map3d) {
+          const dist = dist3(worldPos, obj.pos);
+          if (dist < 0.45) {
+            if (dist < bestScore) { bestScore = dist; best = obj; }
+          } else if (dist < 0.75 && emb && obj.emb && dotVec(emb, obj.emb) >= 0.80) {
+            if (dist < bestScore) { bestScore = dist; best = obj; }
+          }
+        }
+
+        if (best) {
+          best.pos = [
+            0.75 * best.pos[0] + 0.25 * worldPos[0],
+            0.75 * best.pos[1] + 0.25 * worldPos[1],
+            0.75 * best.pos[2] + 0.25 * worldPos[2],
+          ];
+          best.halfW = 0.75 * best.halfW + 0.25 * halfW;
+          best.halfH = 0.75 * best.halfH + 0.25 * halfH;
+          if (d.siglipName) best.name = d.siglipName;
+          if (d.siglipMat) best.mat = d.siglipMat;
+          if (!best.emb && emb) best.emb = emb;
+          best.count += 1;
+          best.lastSeen = performance.now();
+        } else {
+          map3d.push({
+            id: `OBJ-${String(nextId++).padStart(2, '0')}`,
+            pos: worldPos,
+            halfW,
+            halfH,
+            name: d.siglipName || d.detLabel,
+            mat: d.siglipMat || '',
+            detLabel: d.detLabel,
+            emb,
+            count: 1,
+            lastSeen: performance.now(),
+          });
+        }
+      }
+    }
+
+    function draw3DBoxes(worldToCam, proj) {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const cw = Math.round(xrOverlay.clientWidth * dpr);
+      const ch = Math.round(xrOverlay.clientHeight * dpr);
+      if (boxCanvas.width !== cw || boxCanvas.height !== ch) {
+        boxCanvas.width = cw;
+        boxCanvas.height = ch;
+      }
+      ctx.clearRect(0, 0, cw, ch);
+      if (!map3d.length) return;
+
+      const fs = Math.max(12 * dpr, Math.round(Math.min(cw, ch) / 36));
+      const padX = Math.round(5 * dpr), padY = Math.round(3 * dpr);
+      ctx.font = `700 ${fs}px system-ui, -apple-system, sans-serif`;
+
+      for (const obj of map3d) {
+        const c = transformVec4(worldToCam, obj.pos[0], obj.pos[1], obj.pos[2], 1);
+        const cz = c[2];
+        if (cz >= -0.15) continue; // Behind camera
+        const depthM = -cz;
+        const p = transformVec4(proj, c[0], c[1], cz, 1);
+        if (Math.abs(p[3]) < 1e-5) continue;
+        const ndcX = p[0] / p[3];
+        const ndcY = p[1] / p[3];
+        if (ndcX < -1.4 || ndcX > 1.4 || ndcY < -1.4 || ndcY > 1.4) continue;
+
+        const sx = (ndcX * 0.5 + 0.5) * cw;
+        const sy = (0.5 - ndcY * 0.5) * ch;
+        const sw = Math.max(18 * dpr, Math.abs(obj.halfW * proj[0] / depthM) * (cw * 0.5));
+        const sh = Math.max(18 * dpr, Math.abs(obj.halfH * proj[5] / depthM) * (ch * 0.5));
+
+        const haz = /power strip|cord|cable|wire|slipper|shoe|rug|pet bowl|water bowl/i.test(`${obj.detLabel} ${obj.name}`);
+        const color = haz ? '#ef4444' : '#22c55e';
+        ctx.strokeStyle = color;
+        ctx.lineWidth = Math.max(2, Math.round(2 * dpr));
+        ctx.strokeRect(sx - sw, sy - sh, sw * 2, sh * 2);
+
+        const lbl = `${obj.id} ${obj.name}${obj.mat ? ' · ' + obj.mat : ''} · ${depthM.toFixed(1)}m`;
+        const tw = ctx.measureText(lbl).width;
+        const bh = fs + padY * 2;
+        const lx = Math.max(2, Math.min(cw - tw - padX * 2 - 2, sx - sw));
+        const ly = sy - sh > bh + 2 ? sy - sh - bh : sy - sh + 2;
+        ctx.fillStyle = color;
+        ctx.fillRect(lx, ly, tw + padX * 2, bh);
+        ctx.fillStyle = '#050505';
+        ctx.fillText(lbl, lx + padX, ly + fs + 1);
+      }
+    }
+
+    function onXRFrame(time, frame) {
+      session.requestAnimationFrame(onXRFrame);
+      arFrames++;
+      const now = performance.now();
+      if (now - lastFpsT >= 1000) {
+        arFps = Math.round(arFrames * 1000 / (now - lastFpsT));
+        arFrames = 0;
+        lastFpsT = now;
+      }
+
+      const layer = session.renderState.baseLayer;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+      const pose = frame.getViewerPose(refSpace);
+      if (!pose || !pose.views.length) {
+        hasPose = false;
+        setHud(`AR ${arFps} fps | pose: lost | objs: ${map3d.length} | ${lastModelStatus || gpuText}`);
+        return;
+      }
+      hasPose = true;
+      const view = pose.views[0];
+
+      // 30-60 fps smooth 3D reprojection
+      draw3DBoxes(view.transform.inverse.matrix, view.projectionMatrix);
+
+      // Async camera grab for Core Vision worker (only when idle & >=250ms apart)
+      if (!workerBusy && (now - lastCapTime) >= 250 && view.camera) {
+        const camTex = glBinding.getCameraImage(view.camera);
+        if (camTex) {
+          hasCamNow = true;
+          lastCapTime = now;
+          const depthPack = sampleDepthGrid(frame, view, 24);
+          hasDepthNow = !!depthPack;
+          try {
+            const imgData = captureCameraToImageData(camTex, view.camera.width, view.camera.height);
+            // Rebind XR base layer framebuffer cleanly
+            gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+            const camToWorld = new Float32Array(view.transform.matrix);
+            const proj = new Float32Array(view.projectionMatrix);
+            const invProj = invert4x4(proj);
+            pendingMeta = { camToWorld, proj, invProj, depthPack };
+            workerBusy = true;
+            createImageBitmap(imgData).then(bitmap => {
+              worker.postMessage({
+                type: 'scan',
+                bitmap,
+                detMode: 'pf',
+                useSiglip2: true,
+                useDinov3: true,
+                useDepth: false,
+                returnEmb: true,
+                maxEnrich: 4,
+                confThr: 0.25,
+              }, [bitmap]);
+            }).catch(e => {
+              workerBusy = false;
+              lastModelStatus = 'bitmap err: ' + e.message;
+            });
+          } catch (e) {
+            lastModelStatus = 'cam read err: ' + e.message;
+          }
+        } else {
+          hasCamNow = false;
+        }
+      } else if (!view.camera) {
+        hasCamNow = false;
+      }
+
+      const dTxt = hasDepthNow ? 'ok' : 'init/1.5m';
+      const cTxt = hasCamNow ? 'ok' : 'no';
+      const epTxt = lastEp || gpuText;
+      const msTxt = lastDetMs ? `det ${lastDetMs}ms` : (lastModelStatus || 'loading');
+      setHud(`AR ${arFps}fps | pose:ok | depth:${dTxt} | cam:${cTxt} | ${epTxt} | ${map3d.length} 3D objs | ${msTxt}`, 'ok');
+    }
+
+    worker.addEventListener('message', ({ data }) => {
+      if (data.type === 'caps') {
+        gpuText = data.hasWebGPU ? `WebGPU${data.hasF16 ? '+f16' : ''}` : 'WASM';
+        return;
+      }
+      if (data.type === 'status') {
+        lastModelStatus = data.text;
+        return;
+      }
+      if (data.type === 'progress') {
+        const pct = data.total ? Math.round((data.loaded / data.total) * 100) : 100;
+        lastModelStatus = `${data.label.split(' ')[0]} ${data.cached ? 'cached' : pct + '%'}`;
+        return;
+      }
+      if (data.type === 'boxes') {
+        lastEp = (data.detEp || '').toUpperCase();
+        lastDetMs = data.detMs;
+        return;
+      }
+      if (data.type === 'result') {
+        workerBusy = false;
+        lastDetMs = data.timings.detMs;
+        if (data.backends && data.backends.det) lastEp = data.backends.det.toUpperCase();
+        fuseInto3DMap(data.dets, pendingMeta);
+        pendingMeta = null;
+        return;
+      }
+      if (data.type === 'error') {
+        workerBusy = false;
+        pendingMeta = null;
+        lastModelStatus = 'ML err: ' + data.message;
+        console.error(data.message);
+      }
+    });
+
+    btnStart.addEventListener('click', async () => {
+      btnStart.disabled = true;
+      if (!navigator.xr) {
+        setHud('FAIL: WebXR (navigator.xr) missing. Open in Android Chrome on an ARCore phone (e.g. Pixel 4).', 'err');
+        btnStart.disabled = false;
+        return;
+      }
+      let supported = false;
+      try {
+        supported = await navigator.xr.isSessionSupported('immersive-ar');
+      } catch (e) {
+        setHud('FAIL: isSessionSupported threw: ' + e.message, 'err');
+        btnStart.disabled = false;
+        return;
+      }
+      if (!supported) {
+        setHud('FAIL: immersive-ar not supported on this browser/device (needs ARCore Android Chrome).', 'err');
+        btnStart.disabled = false;
+        return;
+      }
+      try {
+        session = await navigator.xr.requestSession('immersive-ar', {
+          requiredFeatures: ['local', 'camera-access', 'dom-overlay'],
+          optionalFeatures: ['depth-sensing'],
+          domOverlay: { root: xrOverlay },
+          depthSensing: {
+            usagePreference: ['cpu-optimized'],
+            dataFormatPreference: ['luminance-alpha', 'float32'],
+          },
+        });
+      } catch (e) {
+        setHud('FAIL: requestSession(immersive-ar + camera-access) rejected: ' + e.message, 'err');
+        btnStart.disabled = false;
+        return;
+      }
+
+      try {
+        gl = glCanvas.getContext('webgl2', { xrCompatible: true, alpha: true, antialias: false });
+        if (!gl) throw new Error('WebGL2 context unavailable.');
+        await gl.makeXRCompatible();
+        initCameraReadbackShader();
+        glBinding = new XRWebGLBinding(session, gl);
+        session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
+        refSpace = await session.requestReferenceSpace('local');
+        session.addEventListener('end', () => {
+          session = null;
+          startWrap.style.display = 'flex';
+          btnStart.disabled = false;
+          setHud('AR session ended.');
+        });
+        startWrap.style.display = 'none';
+        setHud(`AR started (${gpuText}) — loading Core models...`, 'ok');
+        session.requestAnimationFrame(onXRFrame);
+      } catch (e) {
+        setHud('FAIL: XR/WebGL2 init error: ' + e.message, 'err');
+        try { await session.end(); } catch {}
+        btnStart.disabled = false;
+      }
+    });
+
+    worker.postMessage({ type: 'init' });
+  </script>
+</body>
+</html>
